@@ -53,9 +53,10 @@ Overview
   │            ├─ Timeline / Messages / Tool Actions / Errors
   │            ├─ Session / Artifact / Usage / Approval drill-down
   │            └─ Pause / Resume / Stop / Retry / Instruction
-  └─ Notifications / Artifacts -> Source entity -> Related context
-
-Skills/Tools và Usage -> Settings chỉ hiển thị đầy đủ capability tương ứng
+  ├─ Notifications / Artifacts -> Source entity -> Related context
+  ├─ Skills/Tools -> Skills/Tools page
+  ├─ Usage -> Usage page
+  └─ Settings -> Settings page
 ```
 
 Điểm nhập P1 như search/history có thể là overlay hoặc khu vực trong từng trang, không được thay điều hướng P0 cơ bản.
