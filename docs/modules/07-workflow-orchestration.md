@@ -33,7 +33,7 @@ Workflow & Orchestration biến mục tiêu đã được người dùng xác nh
 3. Người dùng xác nhận kế hoạch và cấu hình run. Chỉ sau xác nhận, hệ thống tạo run cùng snapshot definition, agent/configuration, dependency và giới hạn.
 4. Orchestrator thực hiện bước tuần tự hoặc song song nhưng không vượt concurrency người dùng cấu hình; bước phụ thuộc chỉ bắt đầu khi prerequisites thỏa mãn.
 5. Mỗi transition được ghi bằng event có nguồn/thời điểm; run/node/task/agent/session giữ trạng thái riêng. Approval checkpoint dừng bước cần quyết định theo MOD-09.
-6. Người dùng có thể yêu cầu pause, resume, stop hoặc retry. Kết quả chỉ được phản ánh sau bằng chứng; retry tạo attempt/history mới liên kết run gốc.
+6. Người dùng có thể gửi chỉ dẫn bổ sung tới agent/run đang hoạt động khi runtime hỗ trợ; kết quả gửi chỉ được phản ánh theo bằng chứng. Nếu capability không được hỗ trợ/chưa xác minh, hệ thống nêu giới hạn và trạng thái, không tuyên bố đã gửi/đã nhận. Người dùng cũng có thể yêu cầu pause, resume, stop hoặc retry; retry tạo attempt/history mới liên kết run gốc và mọi kết quả chỉ được phản ánh sau bằng chứng.
 7. Definition thay đổi sau khi run bắt đầu chỉ ảnh hưởng run mới; run hiện tại tiếp tục dùng snapshot đã xác nhận.
 
 ## 5. Yêu cầu chi tiết
@@ -53,6 +53,7 @@ Workflow & Orchestration biến mục tiêu đã được người dùng xác nh
 | WO-011 | P0 | Hỗ trợ giới hạn thời gian nếu được cấu hình; concurrency và retry do người dùng đặt/xác nhận cho mỗi run, không có giá trị mặc định cố định và không được âm thầm vượt giới hạn. | FR-045 |
 | WO-012 | P1 | Visual workflow editor với node/edge/condition/node configuration; không bắt buộc cho MVP. | FR-032 |
 | WO-013 | P1 | Tạo task/agent khi đang chạy và hiển thị thay đổi động; không bắt buộc cho MVP. | FR-033 |
+| WO-014 | P0 | Cho phép người dùng gửi chỉ dẫn bổ sung tới agent/run đang hoạt động khi runtime hỗ trợ. Chỉ báo gửi/nhận thành công theo bằng chứng; nếu capability không hỗ trợ hoặc chưa xác minh, hiển thị giới hạn/trạng thái và không claim đã gửi. | FR-038 |
 
 ## 6. Trạng thái, dữ liệu và quy tắc xác thực
 
@@ -63,6 +64,7 @@ Workflow & Orchestration biến mục tiêu đã được người dùng xác nh
 - Cấu hình concurrency/retry phải được người dùng đặt hoặc xác nhận cho mỗi run. Thiếu giá trị bắt buộc thì dừng tại bước xác nhận và hỏi, không tự chọn default.
 - Run `completed` chỉ khi mọi bước bắt buộc được xác minh hoàn tất và acceptance criteria task đã verified. Message, terminal text hoặc snapshot không phải bằng chứng hoàn tất tự thân.
 - Runtime `start/output/stop` chỉ được dùng sau capability check; pause/resume hoặc control khác chỉ được báo thành công nếu có capability và evidence phù hợp.
+- Chỉ dẫn bổ sung là hành động riêng với pause/resume/stop. Gửi khi run/agent đang hoạt động và capability đã xác minh; nếu không hỗ trợ/chưa xác minh, không gọi như thể thành công, không claim delivery/receipt và hiển thị limitation cùng trạng thái chưa gửi/không xác minh.
 - `stop` run không đồng nghĩa mọi session đã kết thúc; module chỉ đánh dấu run `cancelled` sau khi kết quả dừng được xác minh hoặc hiển thị trạng thái chưa xác định/đang xử lý.
 - Pause/resume thay đổi điều phối; nếu không thể xác minh trạng thái của bước đang chạy hoặc runtime control không hỗ trợ, không tuyên bố run đã pause/resume thành công.
 
@@ -101,6 +103,14 @@ Then R giữ snapshot ban đầu còn run mới dùng definition đã sửa sau 
 Given runtime chưa xác minh hỗ trợ pause
 When người dùng yêu cầu pause run đang hoạt động
 Then hệ thống không tuyên bố paused thành công và hiển thị trạng thái/giới hạn đã xác minh
+
+Given agent/run đang hoạt động và runtime đã xác minh hỗ trợ gửi chỉ dẫn bổ sung
+When người dùng gửi chỉ dẫn mới tới agent/run đó
+Then hệ thống gửi chỉ dẫn và chỉ hiển thị sent/received theo bằng chứng runtime tương ứng
+
+Given agent/run đang hoạt động nhưng runtime không hỗ trợ hoặc chưa xác minh capability gửi chỉ dẫn bổ sung
+When người dùng yêu cầu gửi chỉ dẫn
+Then hệ thống không claim đã gửi/đã nhận và hiển thị trạng thái chưa gửi/không xác minh cùng giới hạn capability
 
 Given bước run lỗi và giới hạn retry đã được người dùng đặt
 When người dùng xác nhận retry
