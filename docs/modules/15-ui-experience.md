@@ -35,7 +35,7 @@ Module chủ yếu biến dữ liệu và hành vi do MOD-01–MOD-14 và MOD-16
 5. Từ **Sessions**, người dùng xem session riêng, output/lỗi, runtime và project/task/run liên kết; control runtime chỉ xuất hiện sau capability check.
 6. Từ **Runs**, người dùng mở Run Center/Canvas để xem mục tiêu, plan/run snapshot, tiến độ, agent/task/node, timeline, approval, artifact, usage và action khả dụng.
 7. Trước khi chạy, UI yêu cầu người dùng xác nhận run và đặt giới hạn concurrency/retry cần thiết. Thiếu xác nhận hoặc cấu hình bắt buộc thì không bắt đầu.
-8. Trong run, UI cho pause/resume/stop/retry/instruction khi evidence/capability cho phép; approval destructive hoặc ngoài workspace được hiển thị như checkpoint riêng.
+8. Trong run, UI cho pause/resume ở cấp điều phối khi run state cho phép và scheduler xác nhận dispatch gate; pause/resume trực tiếp session hoặc bước runtime chỉ khả dụng sau capability check. Stop/retry/instruction theo evidence/capability; approval destructive hoặc ngoài workspace được hiển thị như checkpoint riêng.
 9. Notification hoặc artifact chỉ dẫn về run/task/session/message/approval/artifact nguồn bằng liên kết có định danh; người dùng có thể quay lại ngữ cảnh hiện tại.
 10. Khi kết nối/storage/runtime gián đoạn, UI giữ bằng chứng cuối biết, hiển thị disconnected/unknown/out-of-sync và không suy ra completed/failed/cancelled.
 
@@ -77,7 +77,7 @@ Overview
 | UX-010 | P0 | Message drill-down hiển thị sender/recipient, type, timestamp, send/receive state, task/run/session context và handoff fields còn thiếu/có dữ liệu. | FR-027–FR-029 |
 | UX-011 | P0 | Artifact drill-down hiển thị ID/đường dẫn hoặc origin đã lưu, project/context, source actor/action, trạng thái available/missing/moved/inaccessible/conflict và liên kết run/task/session. | FR-020, FR-036 |
 | UX-012 | P0 | Approval drill-down hiển thị requester/action/target/scope/run, hậu quả đã biết, trạng thái quyết định và audit context; approve/deny không claim action thành công. | FR-042–FR-046 |
-| UX-013 | P0 | Pause/resume/stop/retry/instruction chỉ hiển thị hoặc enabled khi capability/evidence/state cho phép; người dùng xác nhận run ban đầu, concurrency/retry; yêu cầu control cần phản hồi pending, success hoặc failure theo bằng chứng. | UI-002, FR-037–FR-038, FR-045 |
+| UX-013 | P0 | Pause/resume run ở cấp điều phối không phụ thuộc native runtime pause: UI phản ánh scheduler gate, bước/session đang chạy và trạng thái pending/paused/resumed theo evidence. Pause/resume trực tiếp session/bước runtime cần capability; stop/retry/instruction cần evidence/capability phù hợp. Người dùng xác nhận run ban đầu và concurrency/retry. | UI-002, FR-037–FR-038, FR-045 |
 | UX-014 | P0 | Trạng thái retry hiển thị attempt mới liên kết lần trước, nguyên nhân và giới hạn người dùng đã đặt; không tạo retry ngầm hoặc xóa lịch sử. | FR-037, FR-045, FR-059 |
 | UX-015 | P0 | Hiển thị bằng nhãn văn bản rõ cho lỗi, awaiting approval, disconnected, out of sync, permission denied, unknown và usage estimated/unavailable. | UI-004, FR-050, FR-058, FR-060 |
 | UX-016 | P0 | Notification dẫn đến nguồn entity và giữ liên kết ngược về context; chỉ được đánh dấu delivered/read theo bằng chứng tương ứng. | FR-028, FR-036 |
@@ -99,7 +99,7 @@ Overview
 - **Evidence cue:** mọi success chỉ hiển thị sau acknowledgement/evidence. `sent`, `received`, `saved`, `stopped`, `paused`, `resumed`, `approved`, `completed`, `disconnected`, `estimated`, `unavailable` không được dùng thay nhau.
 - **State cue không phụ thuộc màu:** nhãn text, icon có tên/alt, pattern hoặc vị trí trong list; màu chỉ bổ sung. Trạng thái lỗi/approval/disconnect/permission/usage estimate luôn có text.
 - **Tải dữ liệu:** loading/partial/empty/complete được phân biệt. Timeline/output/history có giới hạn tải, phân trang hoặc window và nêu phần chưa tải; không hiển thị như lịch sử đầy đủ.
-- **Kiểm tra control:** control được enable/disable/kèm lý do theo evidence. Capability runtime không xác minh hoặc state không tương thích giữ unavailable/unknown, không giả runtime có `pause/resume/fork/instruction`.
+- **Kiểm tra control:** control được enable/disable/kèm lý do theo evidence. Scheduler pause/resume phụ thuộc run state và xác nhận dispatch gate; thiếu evidence thì pending/unknown. Capability runtime không xác minh giữ native session/bước `pause/resume`, `fork` hoặc `instruction` unavailable/unknown; không giả runtime hỗ trợ.
 - **Optimistic update:** chỉ update UI cục bộ cho thao tác có thể rollback an toàn; không update trạng thái nghiệp vụ hoặc terminal state trước bằng chứng; persist failure phải rollback, nêu lỗi và giữ entity không chắc chắn.
 - **Đồng bộ:** reconnect/sync hiển thị trạng thái rõ. Event dedup theo ID và không lùi state; data cũ được giữ khi reconciliation thiếu thứ tự/evidence.
 

@@ -117,7 +117,7 @@ Mỗi đặc tả module dùng cấu trúc đã duyệt:
 |---|---|---|
 | SC-001 | MOD-01, MOD-02, MOD-03, MOD-07, MOD-15 | Phát hiện runtime, tạo agent/project và khởi chạy run qua luồng cấu hình; xác nhận usability đầu cuối với tối đa ba màn hình cấu hình chính. |
 | SC-002 | MOD-07, MOD-08, MOD-15 | Trạng thái run/agent/task hiển thị từ event thực tế; kiểm thử usability xác nhận ít nhất 90% người tham gia phân biệt đúng running, waiting và failed từ màn hình run, không cần đọc terminal output thô. |
-| SC-003 | MOD-08, MOD-15, MOD-16 | Event nội bộ được tiếp nhận, đồng bộ realtime và hiển thị trên timeline/run; đo độ trễ đầu-cuối dưới một giây. |
+| SC-003 | MOD-08, MOD-15, MOD-16 | Với event nội bộ đã được nhận, ít nhất 95% cập nhật trạng thái hiển thị trong vòng 1 giây trên máy thử nghiệm mục tiêu; đo từ lúc tiếp nhận event đến lúc UI hiển thị. |
 | SC-004 | MOD-08, MOD-15 | Điều hướng, lọc metadata và cập nhật trạng thái cục bộ đạt p95 dưới 300 ms trong bộ kiểm thử hiệu năng. |
 | SC-005 | MOD-07, MOD-15, MOD-16 | Người dùng có thể pause/stop run và thấy xác nhận trạng thái trong vòng 2 giây ở 95% trường hợp ứng dụng kiểm soát được; ngoại lệ runtime phải hiển thị rõ. |
 | SC-006 | MOD-03, MOD-04, MOD-08, MOD-16 | Cấu hình/task/run/event/approval đã lưu truy cập sau restart; run không thể khôi phục được đánh dấu cần xử lý thay vì completed. |

@@ -19,7 +19,8 @@
 - Added the measurable SC-001–SC-012 mapping to `docs/modules/README.md`.
 - Added the module-detail quality section to `docs/checklists/requirements.md`.
 - Clarified MOD-13's missing budget configuration requirement without changing its P1 priority or scope.
-- Restored the exact measurable thresholds from SC-002 and SC-005 in the success-criteria matrix.
+- Restored the exact measurable thresholds from SC-002, SC-003 and SC-005 in the success-criteria matrix.
+- Final review clarified in MOD-07 that P0 run pause/resume gates scheduler dispatch independently of optional native runtime pause; MOD-15 now reflects the same distinction.
 
 ## Validation commands
 
