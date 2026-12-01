@@ -81,23 +81,23 @@ interface WorkflowScheduler {
 
 Scheduler request/result fields named above are module-owned: `StartRunInput`, `Run`, `RunControlOutcome`, and `RetryOutcome`. MOD-07 defines those fields once. `pauseRun` pauses scheduler dispatch of new nodes. It is distinct from native runtime/session pause or native session `pause/resume` capability. Active sessions remain their own runtime state and must be reported separately.
 
-## State ownership
+## State ownership and entity references
 
-| Entity | Owner |
-|---|---|
-| Runtime/CapabilityEvidence | MOD-01 |
-| Agent/AgentSnapshot | MOD-02 |
-| Project/WorkspaceGrant | MOD-03 |
-| Task/Dependency/AcceptanceCriterion | MOD-04 |
-| Session | MOD-05 |
-| Message/Handoff | MOD-06 |
-| WorkflowDefinition/Run/RunSnapshot/Node/Attempt | MOD-07 |
-| Event projection/subscription | MOD-08 reads owner events; no alternate business-state owner |
-| Approval/AuditRecord | MOD-09 |
-| UsageRecord | MOD-12 |
-| Artifact | MOD-14 |
-| PersistenceState/RecoveryDecision | MOD-16 |
-| DomainEvent | emitted by the owner of the affected entity and persisted in append-only journal |
+| Entity family | Owner | References and lifecycle boundary |
+|---|---|---|
+| Runtime / CapabilityEvidence | MOD-01 | Identity: runtimeId. Discovery/evidence records reference a runtime; lifecycle is unregistered → registered/discovered, ready/unready and capability unknown/verified/unsupported, with evidence timestamped by MOD-01. |
+| Agent / AgentSnapshot | MOD-02 | Identity: agentId; optional runtimeId and project/workspace scope. Active configuration may change, but each run snapshot is immutable and references the agent identity plus runtime/capability evidence used. Lifecycle: draft/active/disabled/deleted; deletion preserves historical snapshots. |
+| Project / WorkspaceGrant | MOD-03 | Identity: projectId; workspace grant references projectId and resource scope. Lifecycle is active/archived; workspace access, symlinks and approval scope are verified before use. |
+| Task / Dependency / AcceptanceCriterion | MOD-04 | Identity: taskId, dependencyId, acceptanceCriterionId. Task references projectId, owner and optional session/run IDs; dependencies reference predecessor/successor task IDs; completion is blocked until required acceptance evidence is verified. Lifecycle boundaries: pending/blocked/running/waiting/failed/completed/cancelled. |
+| Session | MOD-05 | Identity: sessionId; references agentId and optional projectId/taskId/runId. Lifecycle: creating/running/waiting/stopped/failed/archived, with runtime capability and stop evidence separate. |
+| Message / Handoff | MOD-06 | Identity: messageId/handoffId; references sender, recipient, taskId/runId/sessionId and correlationId. Lifecycle distinguishes unsent/pending/sent/received/failed and never uses message text as task or delivery evidence. |
+| WorkflowDefinition / Run / RunSnapshot / Node / Attempt | MOD-07 | DefinitionId, runId, snapshotId, nodeId and attemptId are identities. Run references project/workflow/snapshot/agent snapshots; nodes reference run/task/attempt; attempts reference prior attempt and node. Terminal run state is immutable; retry creates a linked attempt. |
+| Event projection/subscription | MOD-08 | Event projections reference entityType/entityId, eventId and sequence/timestamp; they are derived, owner-sourced views and create no alternate business state. |
+| Approval / AuditRecord | MOD-09 | Approval references agentId, action, target, scope and runId/action request; audit record references actor, approval/audit action, entityId and occurredAt. Lifecycle is pending/approved/denied/expired/cancelled; approval persistence is distinct from action success. |
+| UsageRecord | MOD-12 | Identity: usageRecordId; references runtime/session/task/project/run/agent as available. Lifecycle is source-observed and classified reported/estimated/unavailable; an unavailable record is not converted to a zero or estimate. |
+| Artifact | MOD-14 | Identity: artifactId; references projectId and at least taskId, sessionId or runId when that context exists. Lifecycle is created/available/missing/conflicted/archived, with source lineage and optional checksum/version evidence. |
+| PersistenceState / RecoveryDecision | MOD-16 | Recovery state references the affected entityId, run/session/task scope and evidence event IDs. Lifecycle is persisted/unknown/disconnected/interrupted/user-action-required/reconciled; it may not redefine owner terminal state. |
+| DomainEvent | Owner module | Event references entityType/entityId, correlationId and optional sequence; it is append-only and emitted by the affected entity's owner, never as a substitute for entity state evidence. |
 
 MOD-15 has no business-state ownership. MOD-10/MOD-11 are future extension owners; MOD-13 is a future context-source owner. MOD-16 owns recovery mechanics, not the resulting task/run/session semantics.
 
@@ -109,6 +109,7 @@ MOD-15 has no business-state ownership. MOD-10/MOD-11 are future extension owner
 - Event projections deduplicate by `eventId`, apply sequence or owner timestamps only as metadata, and never roll a newer state backward from an older or duplicate event.
 - Out-of-order events remain persisted and are reconciled into the latest owner-verified projection.
 - Unknown, pending, failed, denied, unavailable and disconnected are separate states. Empty/default/zero values must not represent missing evidence.
+- A user-confirmed run policy is required before dispatch. It records the selected concurrency limit and retry policy for that run; no hidden default may start or expand execution.
 
 ## Transaction and publication rules
 
@@ -125,6 +126,8 @@ MOD-15 has no business-state ownership. MOD-10/MOD-11 are future extension owner
 
 - Entity dependency graphs are acyclic; prerequisites in error or blocked state prevent dispatch.
 - Run snapshots are immutable after a run starts; changing workflow or agent definitions creates a new run snapshot or explicit versioned data, never silent mutation.
+- Before starting each run, the user confirms the run and its policy, including the concurrency limit and retry policy for that run. The application must not select a concurrency or retry default silently.
+- Concurrency and retry limits are explicit per-run inputs, and retry behavior requires the user's confirmed policy for the run. Scheduler limits are never derived from unrelated application defaults.
 - Permission and approval bind to agent, action, target, scope and run where applicable. Unknown permission is deny-or-await approval, never implicit permission.
 - Runtime capability unsupported or unknown means the action is unavailable, not best-effort success.
 - Retry creates a linked attempt and never deletes prior attempt history.

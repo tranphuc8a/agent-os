@@ -50,7 +50,7 @@ Startup and shutdown:
 
 - Startup initializes configuration and logging, opens SQLite only in main, runs versioned migrations, validates persisted state, then performs recovery reconciliation.
 - MOD-16 does not mark tasks or runs completed from missing evidence. It exposes unknown, disconnected, interrupted or user-action-required states based on owner evidence.
-- Recovered runs remain non-running until the owner module and runtime adapter can verify reconnectable state.
+- Recovered runs remain non-running until the owner module and runtime adapter verify reconnectable state. Auto-resume is permitted only for a preidentified step already classified as safe-resume by MOD-16; otherwise the system requires explicit user decision before dispatch.
 - Shutdown rejects new IPC commands, stops accepting work, requests runtime shutdown according to adapter evidence and closes SQLite only after queued persistence commits finish.
 - Crash recovery is based on committed state/events, not on UI assumptions or terminal text.
 
