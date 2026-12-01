@@ -54,5 +54,5 @@ Evidence-based validation of `docs/modules/README.md` and `docs/modules/*.md`:
 - [x] **Stable module IDs and acceptance evidence:** each module has a stable `MOD-*` heading, module-local `*-NNN` requirements with P0/P1 priority and source FR links, plus Given/When/Then acceptance scenarios.
 - [x] **Priority consistency:** module P0/P1/P2 labels preserve the source FR priorities; P1/P2 features are explicitly excluded from MVP acceptance.
 - [x] **Cross-module policy consistency:** capability checks, evidence-only status, approval, destructive/out-of-workspace approval, retry/limits, dependency blocking, completion evidence, safe resume, and realtime reconnect are consistent across modules.
-- [x] **No blocking placeholder/TODO/clarification marker remains:** no TODO, TBD, FIXME or `[NEEDS CLARIFICATION]` marker remains in source/module/checklist documents.
-- [!] **Deferred minor — memory budget/person wording:** `docs/modules/13-memory-context.md:50` says “thiếu budget/person”; Task 6 intentionally leaves it unchanged and records it for final review triage.
+- [x] **No active placeholder remains:** no unresolved placeholder is present in `docs/spec.md` or the module specifications; marker names mentioned for documentation purposes are not active placeholders.
+- [x] **Memory context-limit wording clarified:** `docs/modules/13-memory-context.md` now states that missing budget configuration requires explicit configuration rather than a fixed default; the requirement remains P1.

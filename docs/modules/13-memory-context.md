@@ -37,7 +37,7 @@ Memory & Context quản lý nguồn nhớ theo phạm vi và kiểm soát contex
 | MX-001 | P1 | Hỗ trợ memory theo scope global/project/agent/workflow/task/session khi triển khai. | FR-054 |
 | MX-002 | P1 | Mỗi memory có source gốc, thời điểm/độ mới và trạng thái scope/availability. | FR-054 |
 | MX-003 | P1 | Chọn source context theo task/run; không âm thầm thêm toàn bộ lịch sử ngoài scope. | FR-055 |
-| MX-004 | P1 | Cho phép giới hạn context theo task và budget; thiếu budget/person yêu cầu cấu hình không tự chọn cố định. | FR-055 |
+| MX-004 | P1 | Cho phép giới hạn context theo task và budget; nếu chưa có cấu hình budget, yêu cầu cấu hình thay vì tự chọn giá trị cố định. | FR-055 |
 | MX-005 | P1 | Hiển thị source đã đưa vào, source bị loại và lý do không phù hợp/thiếu; không hiển thị memory không được truy cập. | FR-054, FR-055 |
 | MX-006 | P1 | Xử lý nguồn mâu thuẫn hoặc cũ bằng provenance/conflict state; không lấp chỗ trống bằng inference. | FR-054 |
 | MX-007 | P1 | Khi không có source phù hợp, agent nhận biết thiếu context hoặc chỉ nhận task context được xác nhận. | FR-055 |
