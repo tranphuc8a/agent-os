@@ -122,3 +122,87 @@ Self-review confirmed:
 - Scheduler pause and native session pause remain distinct.
 - Recovered work does not auto-dispatch unless MOD-16 preidentifies and verifies a safe-resume step.
 - Existing shared names remain uniquely owned.
+
+## Fix Round 2
+
+### Implementation
+
+Added a compact shared lifecycle state and transition map to `docs/design/contracts.md` for every approved entity family named in technical design §7.3:
+
+- Runtime/CapabilityEvidence
+- Agent/AgentSnapshot
+- Project/WorkspaceGrant
+- Task/Dependency/AcceptanceCriterion
+- WorkflowDefinition/Run/RunSnapshot/Node/Attempt
+- Session
+- Message/Handoff
+- Approval/AuditRecord
+- Artifact
+- UsageRecord
+- DomainEvent
+
+The map explicitly lists states and permitted transitions. It preserves immutable agent/run snapshots, terminal-state rules, evidence-only completion, approval versus action success, append-only audit/event behavior, and scheduler/native-session separation. Module-owned DTO fields remain outside this shared map.
+
+### Validation commands and exact outputs
+
+```text
+$ git diff --check
+# no output; exit status 0
+```
+
+```text
+$ python3 - <<'PY'
+from pathlib import Path
+import re
+root=Path('/mnt/Study/repositories/agent-os')
+files=[root/'docs/design/README.md',root/'docs/design/architecture.md',root/'docs/design/contracts.md']
+missing=[]
+for f in files:
+    text=f.read_text()
+    for target in re.findall(r'\[[^\]]*\]\(([^)#]+(?:#[^)]+)?)\)', text):
+        clean=target.split('#',1)[0]
+        if clean:
+            p=(f.parent/clean).resolve()
+            if not p.exists(): missing.append((str(f.relative_to(root)),target))
+print('live_relative_markdown_links: PASS' if not missing else f'FAIL: {missing}')
+PY
+live_relative_markdown_links: PASS
+```
+
+```text
+$ python3 - <<'PY'
+from pathlib import Path
+import re
+root=Path('/mnt/Study/repositories/agent-os')
+files=[root/'docs/design/README.md',root/'docs/design/architecture.md',root/'docs/design/contracts.md']
+names=['DomainEvent','IpcRequest','IpcResult','EvidenceRef','ErrorEnvelope','RuntimeAdapter','WorkflowScheduler']
+patterns={'DomainEvent':r'type\s+DomainEvent<T>\s*=','IpcRequest':r'type\s+IpcRequest<T>\s*=','IpcResult':r'type\s+IpcResult<T>\s*=','EvidenceRef':r'type\s+EvidenceRef\s*=','ErrorEnvelope':r'type\s+ErrorEnvelope\s*=','RuntimeAdapter':r'interface\s+RuntimeAdapter\s*\{','WorkflowScheduler':r'interface\s+WorkflowScheduler\s*\{'}
+failed=[]
+for name in names:
+    count=sum(len(re.findall(patterns[name],f.read_text())) for f in files)
+    print(f'{name}: {count}')
+    if count != 1: failed.append(name)
+print('contract_name_uniqueness: PASS' if not failed else f'FAIL: {failed}')
+PY
+DomainEvent: 1
+IpcRequest: 1
+IpcResult: 1
+EvidenceRef: 1
+ErrorEnvelope: 1
+RuntimeAdapter: 1
+WorkflowScheduler: 1
+contract_name_uniqueness: PASS
+```
+
+### Commit and self-review
+
+Changed file:
+
+- `docs/design/contracts.md`
+
+Self-review confirmed:
+
+- Every entity family in the approved §7.3 list has an explicit state list and allowed transitions.
+- Workflow run, node and attempt transitions are specified separately, and retry creates a linked attempt.
+- Terminal task/run/node/attempt/session/approval/artifact/event states do not transition backward.
+- The lifecycle map remains concise and does not invent detailed module DTO fields.
