@@ -481,5 +481,6 @@ Các ngưỡng dưới đây là mục tiêu nghiệm thu MVP trên máy đáp �
 
 - **Làm rõ (Clarify):** xác nhận giả định MVP, mức quyền mặc định, các runtime ưu tiên và tiêu chí hiệu năng trên máy mục tiêu.
 - **Lập kế hoạch (Plan):** chia yêu cầu P0 thành vertical slice, thiết kế trạng thái/event và tạo kế hoạch kiểm thử.
+- **Đặc tả theo module:** xem [danh mục module và ma trận truy vết FR](modules/README.md).
 
 Các quyết định về framework, lưu trữ cụ thể, cấu trúc code, API chi tiết, workflow DSL và cơ chế sandbox thuộc tài liệu thiết kế/plan tiếp theo, không phải tiêu chí sản phẩm trong đặc tả này.
