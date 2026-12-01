@@ -7,7 +7,7 @@ Tài liệu này là mục lục và ma trận truy vết cho các đặc tả m
 - Mã `MOD-01`–`MOD-16` là định danh ổn định của module; không đổi mã khi đổi tên hoặc sắp xếp lại tài liệu.
 - Giữ nguyên ID và mức ưu tiên FR trong `docs/spec.md`. FR được nhiều module thực hiện sẽ ghi rõ module sở hữu chính và các module phối hợp trong ma trận.
 - Mức ưu tiên ở danh mục mô tả phạm vi module: P0 là bắt buộc cho MVP; các phần P1/P2 (nếu có) vẫn nằm ngoài tiêu chí nghiệm thu MVP.
-- Các liên kết module là đường dẫn tương đối tới tài liệu sẽ được tạo ở các bước tiếp theo; Task 1 chỉ tạo mục lục, chưa tạo đặc tả module.
+- Thiết kế kỹ thuật tương ứng được duy trì trong [bộ thiết kế Agent OS](../design/README.md).
 
 ## Cấu trúc thống nhất của đặc tả module
 
@@ -27,22 +27,22 @@ Mỗi đặc tả module dùng cấu trúc đã duyệt:
 
 | ID | Module | Ưu tiên | FR liên quan | Phụ thuộc / tích hợp | Đặc tả |
 |---|---|---|---|---|---|
-| MOD-01 | Runtime Manager | P0 | FR-001–FR-003, FR-012 | — | [01-runtime-manager.md](01-runtime-manager.md) |
-| MOD-02 | Agent Registry | P0; template và skill/tool P1 | FR-009–FR-014 | MOD-01 | [02-agent-registry.md](02-agent-registry.md) |
-| MOD-03 | Project Management | P0 | FR-015–FR-016, FR-041 | — | [03-project-management.md](03-project-management.md) |
-| MOD-04 | Task Management | P0 | FR-017–FR-019, FR-025 | MOD-03 | [04-task-management.md](04-task-management.md) |
-| MOD-05 | Session & Terminal | P0; điều khiển riêng runtime tùy capability | FR-004–FR-008, FR-038–FR-039 | MOD-01–MOD-04 | [05-session-terminal.md](05-session-terminal.md) |
-| MOD-06 | Collaboration Engine | P0 | FR-026–FR-029 | MOD-02, MOD-04–MOD-05 | [06-collaboration-engine.md](06-collaboration-engine.md) |
-| MOD-07 | Workflow & Orchestration | P0; visual editor và dynamic orchestration P1 | FR-023–FR-025, FR-030–FR-033, FR-037–FR-038, FR-045 | MOD-04–MOD-06; tích hợp MOD-09, MOD-16 | [07-workflow-orchestration.md](07-workflow-orchestration.md) |
-| MOD-08 | Observability | P0; tìm kiếm lịch sử nâng cao P1 | FR-034–FR-036, FR-039–FR-040, FR-060 | MOD-05–MOD-07, MOD-16 | [08-observability.md](08-observability.md) |
-| MOD-09 | Permissions & Approval | P0; cấu hình quyền chi tiết và mức tự chủ P1 | FR-041–FR-048 | MOD-03, MOD-07; enforcement tích hợp MOD-10–MOD-11 | [09-permissions-approval.md](09-permissions-approval.md) |
-| MOD-10 | Skills & Tools | P1 | FR-014, FR-042, FR-053 | MOD-02, MOD-09 | [10-skills-tools.md](10-skills-tools.md) |
-| MOD-11 | MCP Manager | P1 | FR-047, FR-053 | MOD-09–MOD-10 | [11-mcp-manager.md](11-mcp-manager.md) |
-| MOD-12 | Usage Analytics | P0 ghi nhận và phân loại usage; báo cáo chi tiết/ngân sách P1 | FR-049–FR-052 | MOD-01, MOD-05, MOD-07–MOD-08 | [12-usage-analytics.md](12-usage-analytics.md) |
-| MOD-13 | Memory & Context | P1 | FR-054–FR-055 | MOD-02, MOD-04, MOD-06 | [13-memory-context.md](13-memory-context.md) |
-| MOD-14 | Artifacts & Files | P0 liên kết artifact; phiên bản/xem trước/diff P1 | FR-020–FR-022 | MOD-03–MOD-05, MOD-07 | [14-artifacts-files.md](14-artifacts-files.md) |
-| MOD-15 | UI Experience | P0 trải nghiệm cốt lõi | FR-034–FR-040; UI-001–UI-008 | Tích hợp MOD-01–MOD-14 và MOD-16 | [15-ui-experience.md](15-ui-experience.md) |
-| MOD-16 | Reliability & Recovery | P0 | FR-056–FR-060 | MOD-01, MOD-05, MOD-07–MOD-09, MOD-14 | [16-reliability-recovery.md](16-reliability-recovery.md) |
+| MOD-01 | Runtime Manager | P0 | FR-001–FR-003, FR-012 | — | [Thiết kế MOD-01](../design/modules/01-runtime-manager.md) |
+| MOD-02 | Agent Registry | P0; template và skill/tool P1 | FR-009–FR-014 | MOD-01 | [Thiết kế MOD-02](../design/modules/02-agent-registry.md) |
+| MOD-03 | Project Management | P0 | FR-015–FR-016, FR-041 | — | [Thiết kế MOD-03](../design/modules/03-project-management.md) |
+| MOD-04 | Task Management | P0 | FR-017–FR-019, FR-025 | MOD-03 | [Thiết kế MOD-04](../design/modules/04-task-management.md) |
+| MOD-05 | Session & Terminal | P0; điều khiển riêng runtime tùy capability | FR-004–FR-008, FR-038–FR-039 | MOD-01–MOD-04 | [Thiết kế MOD-05](../design/modules/05-session-terminal.md) |
+| MOD-06 | Collaboration Engine | P0 | FR-026–FR-029 | MOD-02, MOD-04–MOD-05 | [Thiết kế MOD-06](../design/modules/06-collaboration-engine.md) |
+| MOD-07 | Workflow & Orchestration | P0; visual editor và dynamic orchestration P1 | FR-023–FR-025, FR-030–FR-033, FR-037–FR-038, FR-045 | MOD-04–MOD-06; tích hợp MOD-09, MOD-16 | [Thiết kế MOD-07](../design/modules/07-workflow-orchestration.md) |
+| MOD-08 | Observability | P0; tìm kiếm lịch sử nâng cao P1 | FR-034–FR-036, FR-039–FR-040, FR-060 | MOD-05–MOD-07, MOD-16 | [Thiết kế MOD-08](../design/modules/08-observability.md) |
+| MOD-09 | Permissions & Approval | P0; cấu hình quyền chi tiết và mức tự chủ P1 | FR-041–FR-048 | MOD-03, MOD-07; enforcement tích hợp MOD-10–MOD-11 | [Thiết kế MOD-09](../design/modules/09-permissions-approval.md) |
+| MOD-10 | Skills & Tools | P1 | FR-014, FR-042, FR-053 | MOD-02, MOD-09 | [Thiết kế MOD-10](../design/modules/10-skills-tools.md) |
+| MOD-11 | MCP Manager | P1 | FR-047, FR-053 | MOD-09–MOD-10 | [Thiết kế MOD-11](../design/modules/11-mcp-manager.md) |
+| MOD-12 | Usage Analytics | P0 ghi nhận và phân loại usage; báo cáo chi tiết/ngân sách P1 | FR-049–FR-052 | MOD-01, MOD-05, MOD-07–MOD-08 | [Thiết kế MOD-12](../design/modules/12-usage-analytics.md) |
+| MOD-13 | Memory & Context | P1 | FR-054–FR-055 | MOD-02, MOD-04, MOD-06 | [Thiết kế MOD-13](../design/modules/13-memory-context.md) |
+| MOD-14 | Artifacts & Files | P0 liên kết artifact; phiên bản/xem trước/diff P1 | FR-020–FR-022 | MOD-03–MOD-05, MOD-07 | [Thiết kế MOD-14](../design/modules/14-artifacts-files.md) |
+| MOD-15 | UI Experience | P0 trải nghiệm cốt lõi | FR-034–FR-040; UI-001–UI-008 | Tích hợp MOD-01–MOD-14 và MOD-16 | [Thiết kế MOD-15](../design/modules/15-ui-experience.md) |
+| MOD-16 | Reliability & Recovery | P0 | FR-056–FR-060 | MOD-01, MOD-05, MOD-07–MOD-09, MOD-14 | [Thiết kế MOD-16](../design/modules/16-reliability-recovery.md) |
 
 ## Ma trận truy vết FR
 

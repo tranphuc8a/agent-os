@@ -23,28 +23,125 @@ Technical documents add implementation boundaries; they do not change, reinterpr
 - **P2** is future scope; documents may state exclusion only and must not imply that it is a selected implementation.
 - P0/P1/P2 labels come from the source requirement documents and are never promoted or demoted by convenience.
 
-## Planned module designs
+## Module designs
 
-These code paths are planned design targets, not broken Markdown links. Task 7 may convert them to links after the files exist.
-
-| ID | Module | Priority | Planned path | Status |
+| ID | Module | Priority | Technical design | Status |
 |---|---|---|---|---|
-| MOD-01 | Runtime Manager | P0 | `docs/design/modules/01-runtime-manager.md` | planned |
-| MOD-02 | Agent Registry | P0 | `docs/design/modules/02-agent-registry.md` | planned |
-| MOD-03 | Project Management | P0 | `docs/design/modules/03-project-management.md` | planned |
-| MOD-04 | Task Management | P0 | `docs/design/modules/04-task-management.md` | planned |
-| MOD-05 | Session & Terminal | P0 | `docs/design/modules/05-session-terminal.md` | planned |
-| MOD-06 | Collaboration Engine | P0 | `docs/design/modules/06-collaboration-engine.md` | planned |
-| MOD-07 | Workflow & Orchestration | P0 | `docs/design/modules/07-workflow-orchestration.md` | planned |
-| MOD-08 | Observability | P0 | `docs/design/modules/08-observability.md` | planned |
-| MOD-09 | Permissions & Approval | P0 | `docs/design/modules/09-permissions-approval.md` | planned |
-| MOD-10 | Skills & Tools | P1 | `docs/design/modules/10-skills-tools.md` | planned |
-| MOD-11 | MCP Manager | P1 | `docs/design/modules/11-mcp-manager.md` | planned |
-| MOD-12 | Usage Analytics | P0/P1 | `docs/design/modules/12-usage-analytics.md` | planned |
-| MOD-13 | Memory & Context | P1 | `docs/design/modules/13-memory-context.md` | planned |
-| MOD-14 | Artifacts & Files | P0/P1 | `docs/design/modules/14-artifacts-files.md` | planned |
-| MOD-15 | UI Experience | P0 | `docs/design/modules/15-ui-experience.md` | planned |
-| MOD-16 | Reliability & Recovery | P0 | `docs/design/modules/16-reliability-recovery.md` | planned |
+| MOD-01 | Runtime Manager | P0 | [01-runtime-manager.md](modules/01-runtime-manager.md) | complete |
+| MOD-02 | Agent Registry | P0; templates P1 | [02-agent-registry.md](modules/02-agent-registry.md) | complete |
+| MOD-03 | Project Management | P0 | [03-project-management.md](modules/03-project-management.md) | complete |
+| MOD-04 | Task Management | P0 | [04-task-management.md](modules/04-task-management.md) | complete |
+| MOD-05 | Session & Terminal | P0; native fork/pause P1 | [05-session-terminal.md](modules/05-session-terminal.md) | complete |
+| MOD-06 | Collaboration Engine | P0 | [06-collaboration-engine.md](modules/06-collaboration-engine.md) | complete |
+| MOD-07 | Workflow & Orchestration | P0; visual/dynamic P1 | [07-workflow-orchestration.md](modules/07-workflow-orchestration.md) | complete |
+| MOD-08 | Observability | P0; advanced history P1 | [08-observability.md](modules/08-observability.md) | complete |
+| MOD-09 | Permissions & Approval | P0; detailed grants/autonomy P1 | [09-permissions-approval.md](modules/09-permissions-approval.md) | complete |
+| MOD-10 | Skills & Tools | P1 | [10-skills-tools.md](modules/10-skills-tools.md) | complete |
+| MOD-11 | MCP Manager | P1 | [11-mcp-manager.md](modules/11-mcp-manager.md) | complete |
+| MOD-12 | Usage Analytics | P0 capture; P1 reporting/budget | [12-usage-analytics.md](modules/12-usage-analytics.md) | complete |
+| MOD-13 | Memory & Context | P1 | [13-memory-context.md](modules/13-memory-context.md) | complete |
+| MOD-14 | Artifacts & Files | P0 links; P1 version/isolation | [14-artifacts-files.md](modules/14-artifacts-files.md) | complete |
+| MOD-15 | UI Experience | P0; theme P1 | [15-ui-experience.md](modules/15-ui-experience.md) | complete |
+| MOD-16 | Reliability & Recovery | P0 | [16-reliability-recovery.md](modules/16-reliability-recovery.md) | complete |
+
+## Functional requirement traceability
+
+The priority is the source priority and is never promoted or demoted. Cross-cutting entries link every responsible technical design.
+
+| FR | Priority | Responsible technical design |
+|---|---|---|
+| FR-001 | P0 | [MOD-01 Runtime Manager](modules/01-runtime-manager.md) |
+| FR-002 | P0 | [MOD-01 Runtime Manager](modules/01-runtime-manager.md) |
+| FR-003 | P0 | [MOD-01 Runtime Manager](modules/01-runtime-manager.md), [MOD-05 Session & Terminal](modules/05-session-terminal.md) |
+| FR-004 | P0 | [MOD-05 Session & Terminal](modules/05-session-terminal.md) |
+| FR-005 | P0 | [MOD-05 Session & Terminal](modules/05-session-terminal.md), [MOD-02 Agent Registry](modules/02-agent-registry.md), [MOD-03 Project Management](modules/03-project-management.md), [MOD-04 Task Management](modules/04-task-management.md) |
+| FR-006 | P0 | [MOD-05 Session & Terminal](modules/05-session-terminal.md), [MOD-08 Observability](modules/08-observability.md) |
+| FR-007 | P0 | [MOD-05 Session & Terminal](modules/05-session-terminal.md), [MOD-15 UI Experience](modules/15-ui-experience.md) |
+| FR-008 | P1 | [MOD-05 Session & Terminal](modules/05-session-terminal.md), [MOD-01 Runtime Manager](modules/01-runtime-manager.md) |
+| FR-009 | P0 | [MOD-02 Agent Registry](modules/02-agent-registry.md) |
+| FR-010 | P0 | [MOD-02 Agent Registry](modules/02-agent-registry.md), [MOD-10 Skills & Tools](modules/10-skills-tools.md) |
+| FR-011 | P0 | [MOD-02 Agent Registry](modules/02-agent-registry.md) |
+| FR-012 | P0 | [MOD-02 Agent Registry](modules/02-agent-registry.md), [MOD-01 Runtime Manager](modules/01-runtime-manager.md) |
+| FR-013 | P1 | [MOD-02 Agent Registry](modules/02-agent-registry.md) |
+| FR-014 | P1 | [MOD-02 Agent Registry](modules/02-agent-registry.md), [MOD-10 Skills & Tools](modules/10-skills-tools.md), [MOD-09 Permissions & Approval](modules/09-permissions-approval.md) |
+| FR-015 | P0 | [MOD-03 Project Management](modules/03-project-management.md) |
+| FR-016 | P0 | [MOD-03 Project Management](modules/03-project-management.md), [MOD-04 Task Management](modules/04-task-management.md) |
+| FR-017 | P0 | [MOD-04 Task Management](modules/04-task-management.md) |
+| FR-018 | P0 | [MOD-04 Task Management](modules/04-task-management.md) |
+| FR-019 | P0 | [MOD-04 Task Management](modules/04-task-management.md), [MOD-02 Agent Registry](modules/02-agent-registry.md) |
+| FR-020 | P0 | [MOD-14 Artifacts & Files](modules/14-artifacts-files.md) |
+| FR-021 | P1 | [MOD-14 Artifacts & Files](modules/14-artifacts-files.md) |
+| FR-022 | P1 | [MOD-14 Artifacts & Files](modules/14-artifacts-files.md) |
+| FR-023 | P0 | [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md), [MOD-06 Collaboration Engine](modules/06-collaboration-engine.md) |
+| FR-024 | P0 | [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md) |
+| FR-025 | P0 | [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md), [MOD-04 Task Management](modules/04-task-management.md) |
+| FR-026 | P0 | [MOD-06 Collaboration Engine](modules/06-collaboration-engine.md), [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md) |
+| FR-027 | P0 | [MOD-06 Collaboration Engine](modules/06-collaboration-engine.md) |
+| FR-028 | P0 | [MOD-06 Collaboration Engine](modules/06-collaboration-engine.md) |
+| FR-029 | P0 | [MOD-06 Collaboration Engine](modules/06-collaboration-engine.md), [MOD-14 Artifacts & Files](modules/14-artifacts-files.md) |
+| FR-030 | P0 | [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md) |
+| FR-031 | P0 | [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md) |
+| FR-032 | P1 | [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md), [MOD-15 UI Experience](modules/15-ui-experience.md) |
+| FR-033 | P1 | [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md), [MOD-06 Collaboration Engine](modules/06-collaboration-engine.md) |
+| FR-034 | P0 | [MOD-08 Observability](modules/08-observability.md), [MOD-15 UI Experience](modules/15-ui-experience.md), [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md) |
+| FR-035 | P0 | [MOD-08 Observability](modules/08-observability.md), [MOD-15 UI Experience](modules/15-ui-experience.md) |
+| FR-036 | P0 | [MOD-08 Observability](modules/08-observability.md), [MOD-15 UI Experience](modules/15-ui-experience.md) |
+| FR-037 | P0 | [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md), [MOD-15 UI Experience](modules/15-ui-experience.md), [MOD-16 Reliability & Recovery](modules/16-reliability-recovery.md) |
+| FR-038 | P0 | [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md), [MOD-05 Session & Terminal](modules/05-session-terminal.md), [MOD-15 UI Experience](modules/15-ui-experience.md) |
+| FR-039 | P0 | [MOD-08 Observability](modules/08-observability.md), [MOD-05 Session & Terminal](modules/05-session-terminal.md), [MOD-15 UI Experience](modules/15-ui-experience.md) |
+| FR-040 | P1 | [MOD-08 Observability](modules/08-observability.md), [MOD-15 UI Experience](modules/15-ui-experience.md) |
+| FR-041 | P0 | [MOD-09 Permissions & Approval](modules/09-permissions-approval.md), [MOD-03 Project Management](modules/03-project-management.md) |
+| FR-042 | P0 | [MOD-09 Permissions & Approval](modules/09-permissions-approval.md), [MOD-10 Skills & Tools](modules/10-skills-tools.md), [MOD-11 MCP Manager](modules/11-mcp-manager.md) |
+| FR-043 | P0 | [MOD-09 Permissions & Approval](modules/09-permissions-approval.md), [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md) |
+| FR-044 | P0 | [MOD-09 Permissions & Approval](modules/09-permissions-approval.md), [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md) |
+| FR-045 | P0 | [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md), [MOD-09 Permissions & Approval](modules/09-permissions-approval.md) |
+| FR-046 | P0 | [MOD-09 Permissions & Approval](modules/09-permissions-approval.md), [MOD-16 Reliability & Recovery](modules/16-reliability-recovery.md) |
+| FR-047 | P1 | [MOD-09 Permissions & Approval](modules/09-permissions-approval.md), [MOD-10 Skills & Tools](modules/10-skills-tools.md), [MOD-11 MCP Manager](modules/11-mcp-manager.md) |
+| FR-048 | P1 | [MOD-09 Permissions & Approval](modules/09-permissions-approval.md) |
+| FR-049 | P0 | [MOD-12 Usage Analytics](modules/12-usage-analytics.md) |
+| FR-050 | P0 | [MOD-12 Usage Analytics](modules/12-usage-analytics.md), [MOD-15 UI Experience](modules/15-ui-experience.md) |
+| FR-051 | P1 | [MOD-12 Usage Analytics](modules/12-usage-analytics.md), [MOD-15 UI Experience](modules/15-ui-experience.md) |
+| FR-052 | P1 | [MOD-12 Usage Analytics](modules/12-usage-analytics.md), [MOD-09 Permissions & Approval](modules/09-permissions-approval.md) |
+| FR-053 | P1 | [MOD-10 Skills & Tools](modules/10-skills-tools.md), [MOD-11 MCP Manager](modules/11-mcp-manager.md), [MOD-09 Permissions & Approval](modules/09-permissions-approval.md) |
+| FR-054 | P1 | [MOD-13 Memory & Context](modules/13-memory-context.md) |
+| FR-055 | P1 | [MOD-13 Memory & Context](modules/13-memory-context.md), [MOD-12 Usage Analytics](modules/12-usage-analytics.md) |
+| FR-056 | P0 | [MOD-16 Reliability & Recovery](modules/16-reliability-recovery.md) |
+| FR-057 | P0 | [MOD-16 Reliability & Recovery](modules/16-reliability-recovery.md), [MOD-08 Observability](modules/08-observability.md) |
+| FR-058 | P0 | [MOD-16 Reliability & Recovery](modules/16-reliability-recovery.md), [MOD-01 Runtime Manager](modules/01-runtime-manager.md), [MOD-05 Session & Terminal](modules/05-session-terminal.md), [MOD-15 UI Experience](modules/15-ui-experience.md) |
+| FR-059 | P0 | [MOD-16 Reliability & Recovery](modules/16-reliability-recovery.md) |
+| FR-060 | P0 | [MOD-16 Reliability & Recovery](modules/16-reliability-recovery.md), [MOD-08 Observability](modules/08-observability.md) |
+
+## UI requirement traceability
+
+| UI | Priority | Responsible technical design | Future test |
+|---|---|---|---|
+| UI-001 | P0 | [MOD-15 UI Experience](modules/15-ui-experience.md) | Navigation reaches all core destinations and non-ready P1 entries are visibly unavailable. |
+| UI-002 | P0 | [MOD-15 UI Experience](modules/15-ui-experience.md), [MOD-07 Workflow & Orchestration](modules/07-workflow-orchestration.md) | Run overview remains owner-evidenced and exposes only available controls. |
+| UI-003 | P0 | [MOD-15 UI Experience](modules/15-ui-experience.md), [MOD-08 Observability](modules/08-observability.md) | Canvas/timeline uses labels and relationships, not color alone. |
+| UI-004 | P0 | [MOD-15 UI Experience](modules/15-ui-experience.md), [MOD-16 Reliability & Recovery](modules/16-reliability-recovery.md), [MOD-12 Usage Analytics](modules/12-usage-analytics.md) | Error, approval, disconnect and usage-unknown states are text-labelled. |
+| UI-005 | P0 | [MOD-15 UI Experience](modules/15-ui-experience.md), [MOD-09 Permissions & Approval](modules/09-permissions-approval.md) | Confirmation shows target, scope and known consequences. |
+| UI-006 | P1 | [MOD-15 UI Experience](modules/15-ui-experience.md), [MOD-08 Observability](modules/08-observability.md) | P1 history search/filter navigation is tested only after P1 implementation. |
+| UI-007 | P0 | [MOD-15 UI Experience](modules/15-ui-experience.md), [MOD-16 Reliability & Recovery](modules/16-reliability-recovery.md) | Failed persistence rolls back or shows an error and never claims completion. |
+| UI-008 | P1 | [MOD-15 UI Experience](modules/15-ui-experience.md) | P1 light/dark or OS theme behavior is tested as non-blocking scope. |
+
+## Success criterion traceability
+
+All success criteria belong to the MVP validation set; P1/P2 implementation scope does not change these P0 source validations.
+
+| SC | Priority | Responsible technical design | Evidence/future test |
+|---|---|---|---|
+| SC-001 | P0 | [MOD-01](modules/01-runtime-manager.md), [MOD-02](modules/02-agent-registry.md), [MOD-03](modules/03-project-management.md), [MOD-07](modules/07-workflow-orchestration.md), [MOD-15](modules/15-ui-experience.md) | Usability scenario: runtime discovery, agent/project creation and run start in no more than three main configuration screens. |
+| SC-002 | P0 | [MOD-07](modules/07-workflow-orchestration.md), [MOD-08](modules/08-observability.md), [MOD-15](modules/15-ui-experience.md) | Run usability: at least 90% distinguish running/waiting/failed from owner-evidenced run states. |
+| SC-003 | P0 | [MOD-08](modules/08-observability.md), [MOD-15](modules/15-ui-experience.md), [MOD-16](modules/16-reliability-recovery.md) | Event-acceptance-to-rendered-state timing: at least 95% within 1 second on target test machines. |
+| SC-004 | P0 | [MOD-08](modules/08-observability.md), [MOD-15](modules/15-ui-experience.md) | Navigation and local metadata update p95 below 300 ms in the performance suite. |
+| SC-005 | P0 | [MOD-07](modules/07-workflow-orchestration.md), [MOD-15](modules/15-ui-experience.md), [MOD-16](modules/16-reliability-recovery.md) | Pause/stop confirmation within 2 seconds in at least 95% of application-controlled cases; runtime exceptions remain visible. |
+| SC-006 | P0 | [MOD-03](modules/03-project-management.md), [MOD-04](modules/04-task-management.md), [MOD-07](modules/07-workflow-orchestration.md), [MOD-09](modules/09-permissions-approval.md), [MOD-16](modules/16-reliability-recovery.md) | Restart recovery exposes every confirmed configuration/state and labels unrecoverable runs as user-action-required, never completed. |
+| SC-007 | P0 | [MOD-04](modules/04-task-management.md), [MOD-07](modules/07-workflow-orchestration.md) | Five-agent/ten-dependency scenario validates exact dependency and concurrency behavior. |
+| SC-008 | P0 | [MOD-09](modules/09-permissions-approval.md), [MOD-16](modules/16-reliability-recovery.md) | Approval/denial/permission-change events record actor, action, object and timestamp. |
+| SC-009 | P0 | [MOD-12](modules/12-usage-analytics.md), [MOD-15](modules/15-ui-experience.md) | Every displayed usage value is labelled reported, estimated or unavailable. |
+| SC-010 | P0 | [MOD-09](modules/09-permissions-approval.md), [MOD-15](modules/15-ui-experience.md) | Rejected action identifies agent/action/scope, executes no side effect and produces visible audit evidence. |
+| SC-011 | P0 | [MOD-08](modules/08-observability.md), [MOD-15](modules/15-ui-experience.md), [MOD-16](modules/16-reliability-recovery.md) | Realtime reconnect synchronizes the latest owner state and deduplicates eventId. |
+| SC-012 | P0 | [MOD-08](modules/08-observability.md), [MOD-14](modules/14-artifacts-files.md), [MOD-15](modules/15-ui-experience.md), [MOD-16](modules/16-reliability-recovery.md) | End-to-end report traces artifacts to task/run and never claims completion without required evidence. |
 
 ## Module document template
 
