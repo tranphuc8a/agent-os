@@ -51,13 +51,23 @@ type UsageRecord = {
   confidence?: "high" | "medium" | "low";
   methodology?: string;
   occurredAt: string;
-  recordedAt: string;
+  receivedAt: string;
   links: UsageEntityLinks;
   evidence: EvidenceRef[];
   reconciliation?: "none" | "duplicate" | "conflict";
   correlationId: string;
 };
+```
 
+Timestamp semantics:
+
+- `source.observedAt` is the provider/runtime-reported observation time.
+- `occurredAt` identifies the usage period or usage event time when the provider supplies or the owner context establishes it; it must not be invented from ingestion.
+- `receivedAt` is captured by MOD-12 before the SQLite transaction and is the ingestion time that is persisted atomically with the usage record and owner event.
+
+No `recordedAt` field is added after commit. Persistence `confirmed` is returned only after the transaction commits; it does not mean that a post-commit timestamp was written in that transaction.
+
+```ts
 type UsageCaptureResult =
   | {
       ok: true;
@@ -81,7 +91,7 @@ This module owns only MOD-12 DTO fields. `UsageRecord` is the canonical usage re
    - `estimated`: the implementation derived a value from disclosed evidence. `methodology`, source and confidence must be preserved when known; a missing method does not become official.
    - `unavailable`: no valid evidence/value exists. It has no numeric value or unit assumption. It is not zero.
 3. `value` is optional. An unavailable record must not contain a zero/default value.
-4. Preserve `kind`, unit, source, observed/recorded time, confidence/classification and available canonical entity links.
+4. Preserve `kind`, unit, source, source observation time, usage occurrence time when evidenced, ingestion `receivedAt`, confidence/classification and available canonical entity links.
 5. A runtime/provider record may link to `runId` by verifying the session's canonical `runId` reference or by using the run-owned capture context. It must not fabricate a run, session, task or project.
 6. Missing source/unit/type means unavailable. Missing only an optional method on an otherwise provider-reported value still preserves `reported`; it must not be relabeled estimated.
 7. An estimate is never presented as an official or reported measurement. UI/P0 report text must label `estimated` and disclose method/source if available.
@@ -91,7 +101,7 @@ This module owns only MOD-12 DTO fields. `UsageRecord` is the canonical usage re
 1. MOD-05/MOD-07 context identifies a session and canonical `runId`/task/project/agent context already owned by their modules.
 2. At runtime output/end or session/run capture, MOD-01/MOD-05 adapter evidence asks for usage from the runtime/provider or reports no observation.
 3. MOD-12 validates source, timestamp, kind/unit and numeric value. No provider data means an unavailable record for the relevant usage kind only; absence of data is not one global zero total.
-4. MOD-12 persists a usage record and owner event in a transaction with the correlation/run/session context. `recordedAt` is set only after commit.
+4. Before starting the transaction, MOD-12 captures `receivedAt` in UTC. MOD-12 then atomically persists the usage record and owner `DomainEvent<T>` with `receivedAt`, the correlation/run/session context and other evidence. It returns persistence `confirmed` only after the commit succeeds. It does not perform a follow-up timestamp update or claim that a post-commit timestamp was included in the commit.
 5. Final run reporting queries usage records attributable to the canonical `runId` and its verified session/task links. It includes only actual report/estimate records and explicitly lists unavailable kinds.
 6. If two records share a source and sourceRecordId, one is deduplicated. If records conflict across sources, preserve both records and set reconciliation to `conflict`; no implicit winner is selected.
 
