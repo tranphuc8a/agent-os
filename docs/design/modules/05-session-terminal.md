@@ -95,6 +95,8 @@ Shared session transitions: creating → running/waiting/failed/cancelled/stoppe
 
 Session state is independent of agent/task/run state. Native runtime stop evidence is separate from scheduler stop outcome. Realtime text or an output string containing a word such as “completed” is never task/run/session completion evidence.
 
+MOD-16 owns connection/recovery projections. A lost realtime connection or unverified runtime/session evidence is projected as `disconnected` or `unknown`; these are recovery-status values, not additional MOD-05 lifecycle states. The UI may combine a recovery projection with the last owner-verified MOD-05 session lifecycle value, but it must not write `disconnected` or `unknown` into that lifecycle.
+
 Output is paginated/cursor bounded. Persistence and UI state use owner eventId/sequence; duplicate output and events are deduplicated.
 
 ## 5. Behavior sequence
@@ -114,21 +116,21 @@ Renderer components receive only allow-listed results/subscriptions and render s
 
 ## 6. Error/permission/recovery
 
-Stable outcomes include `SESSION_START_CAPABILITY_UNKNOWN`, `SESSION_START_CAPABILITY_UNSUPPORTED`, `SESSION_RUNTIME_NOT_READY`, `SESSION_START_FAILED`, `SESSION_STOP_FAILED`, `SESSION_STOP_UNKNOWN`, `SESSION_DISCONNECTED`, `SESSION_RESUME_UNAVAILABLE`, `SESSION_ARCHIVE_FAILED`, `SESSION_LINK_INVALID`.
+Stable outcomes include `SESSION_START_CAPABILITY_UNKNOWN`, `SESSION_START_CAPABILITY_UNSUPPORTED`, `SESSION_RUNTIME_NOT_READY`, `SESSION_START_FAILED`, `SESSION_STOP_FAILED`, `SESSION_STOP_UNKNOWN`, `SESSION_RESUME_UNAVAILABLE`, `SESSION_ARCHIVE_FAILED`, `SESSION_LINK_INVALID`.
 
 `stop` is available only for verified capability. `continue/resume` is P0 only when verified; P1 fork/pause/resume is displayed disabled/unknown until capability evidence exists. Scheduler pause in MOD-07 never implies session pause.
 
-On disconnect, session becomes disconnected/unknown while last-known session state and evidence remain visible. Reconnection reconciles owner state; it never creates duplicate state events or changes task/run completion.
+On disconnect, MOD-16 publishes a disconnected/unknown connection/recovery projection while MOD-05 retains the last owner-verified session lifecycle and evidence. Reconnection reconciles the projection and owner state; it never creates duplicate state events or changes task/run completion and does not add a disconnected or unknown state to MOD-05 session lifecycle.
 
 Destructive or out-of-workspace continuation/commands are blocked by MOD-09 approval. MOD-05 has no shell execution interface or default process fallback.
 
 ## 7. Test cases
 
 - Unsupported runtime: session start returns unavailable, no fake handle and no session running.
-- Unknown start capability: `creating/error/unknown`, start disabled.
+- Unknown start capability: MOD-05 retains owner-verified session lifecycle; MOD-16 exposes an unknown recovery projection if needed, and start remains disabled.
 - Verified start/output/stop: session transitions with evidence.
 - Verified stop but unknown resume: stop works; resume disabled/limit stated.
-- Realtime disconnected: disconnected/unknown; task/run remain separate.
+- Realtime disconnected: MOD-16 projects disconnected/unknown; the MOD-05 session lifecycle and task/run states remain separate and owner-verified.
 - Reconnect with duplicate event: eventId deduplicated and no state rollback.
 - Terminal text “completed” without verified runtime state: session output only; task/run not complete.
 - Active session stop: native session stop evidence separate from scheduler stop.
