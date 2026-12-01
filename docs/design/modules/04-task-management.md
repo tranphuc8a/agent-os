@@ -95,8 +95,10 @@ Dependency evaluation:
 
 - `unsatisfied` while the predecessor is not completed or required evidence is missing.
 - `satisfied` only with verified predecessor completion/dependency evidence.
-- `failed` if predecessor failed.
+- `failed` if the prerequisite task itself failed; this does not set the dependent task to `failed`.
 - `blocked` if predecessor/cycle policy prevents a valid dispatch.
+
+Any failed, unsatisfied, or blocked prerequisite keeps the dependent task `blocked` and ineligible for dispatch until all prerequisites are satisfied. A task is `failed` only when its own execution definitively failed.
 
 Acceptance:
 
@@ -110,7 +112,7 @@ Acceptance:
 2. Dependency add/edit use is acyclic-checked with complete project task graph.
 3. A new edge that creates any cycle is rejected and names all nodes in the cycle; no partial cycle is persisted.
 4. MOD-07 asks MOD-04 for prerequisite state before dispatch.
-5. Failed/unsatisfied/blocked prerequisites set dependent `failed/blocked/pending` according to owner evidence and policy, never running/completed.
+5. Failed/unsatisfied/blocked prerequisites keep the dependent `blocked` until all prerequisites are satisfied; only definitive failure of the dependent task's own execution sets it to `failed`.
 6. Task completion is a MOD-04 use case that verifies all required criteria and commits task completion plus DomainEvents.
 
 ## 6. Error/permission/recovery
@@ -125,8 +127,8 @@ Dependency changes after a task starts do not silently mutate the active run. Th
 
 - Required criterion missing: completion rejected with criterion IDs.
 - One criterion verified and one pending: task remains running/waiting/blocked as owner evidence permits, never completed.
-- Predecessor failed: successor blocked and failure reference visible.
-- Predecessor pending: successor blocked/unsatisfied, with prerequisite state.
+- Predecessor failed: successor remains blocked until the prerequisite is satisfied, with the failed prerequisite and failure reference visible.
+- Predecessor pending/unmet: successor remains blocked until the prerequisite is satisfied, with prerequisite state visible.
 - Cycle A→B→A: rejected atomically and cycle nodes identified.
 - Owner/contributors/reviewers: each role is persisted and exposed separately.
 - Restart with unconfirmed running task: unknown/missing evidence state, never completed.

@@ -30,7 +30,6 @@ type AgentConfig = {
   model?: string;
   defaultProjectId?: string;
   limits?: {
-    concurrency?: number;
     outputFormat?: string;
   };
   lifecycle: AgentLifecycle;
@@ -50,7 +49,6 @@ type AgentSnapshot = {
   model?: string;
   defaultProjectId?: string;
   limits?: {
-    concurrency?: number;
     outputFormat?: string;
   };
   runtimeEvidence: EvidenceRef[];
@@ -79,6 +77,8 @@ type UpdateAgentInput = {
   changes: Partial<Omit<AgentConfig, "agentId" | "createdAt" | "updatedAt">>;
 };
 ```
+
+Run concurrency is owned by MOD-07 and must be explicitly user-confirmed per run; it is not agent configuration.
 
 `AgentSnapshot` is the only run/session copy of agent configuration. `RuntimeId`, projectId and the run reference remain canonical IDs. MOD-02 does not define MOD-07 `Run`, `RunControlOutcome`, `RetryOutcome` or `StartRunInput`.
 
