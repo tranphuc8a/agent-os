@@ -1,10 +1,13 @@
-# Agent OS Technical Design
+# Agent OS Local Webapp Technical Design
+
+The canonical deployment and process boundary is the approved [local webapp architecture design](../superpowers/specs/2026-12-03-agent-os-webapp-architecture-design.md): a browser UI served by a local Node.js/TypeScript backend on the user's machine. The [2026-12-01 technical design](../superpowers/specs/2026-12-01-agent-os-technical-design.md) remains historical rationale; its Electron deployment/process-boundary decisions are superseded.
 
 ## Reading order
 
-1. [Architecture](architecture.md) — process, trust, ownership, startup, and packaging boundaries.
-2. [Shared contracts](contracts.md) — shared IPC, event, error, evidence, and cross-module invariants.
-3. Source requirements: [product specification](../spec.md), [module requirement index](../modules/README.md), and [approved technical design](../superpowers/specs/2026-12-01-agent-os-technical-design.md).
+1. [Architecture](architecture.md) — browser/backend trust, ownership, startup, and local deployment boundaries.
+2. [Shared contracts](contracts.md) — shared API, event, error, evidence, and cross-module invariants.
+3. Architecture decision: [approved local webapp design](../superpowers/specs/2026-12-03-agent-os-webapp-architecture-design.md); [historical technical design](../superpowers/specs/2026-12-01-agent-os-technical-design.md) for prior rationale only.
+4. Source requirements: [product specification](../spec.md) and [module requirement index](../modules/README.md).
 
 ## Requirements and source authority
 

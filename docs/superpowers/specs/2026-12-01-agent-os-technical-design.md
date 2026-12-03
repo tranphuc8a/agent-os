@@ -5,6 +5,8 @@
 **Nguồn yêu cầu:** [docs/spec.md](../../spec.md), [đặc tả module](../../modules/README.md)
 **Mục đích:** Chốt kiến trúc và contract để lập plan triển khai nhất quán cho coding agent.
 
+> **Supersession notice (2026-12-03):** The approved [local webapp architecture design](2026-12-03-agent-os-webapp-architecture-design.md) supersedes this document's Electron deployment and process-boundary decisions. The Electron main/preload/renderer, IPC, and desktop deployment sections below are historical rationale, not the active architecture. Product requirements, priorities, and scope remain authoritative and unchanged; unrelated rationale in this document is preserved as historical context.
+
 ## 1. Ý định và lý do
 
 Chuyển bộ yêu cầu sản phẩm đã có thành thiết kế kỹ thuật đủ rõ để nhiều coding agent có thể triển khai theo một plan mà không tự đặt các API, trạng thái, schema hoặc chính sách bảo mật không tương thích. Đây là thiết kế cho ứng dụng local-first, single-user, đa runtime trên Ubuntu/Linux và Windows; không phải tài liệu mô tả một codebase hiện hữu.
