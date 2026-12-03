@@ -27,9 +27,9 @@ type DomainEvent<T> = {
 ```
 
 ```ts
-type IpcRequest<T> = { commandId: string; correlationId: string; payload: T };
+type ApiRequest<T> = { commandId: string; correlationId: string; payload: T };
 
-type IpcResult<T> =
+type ApiResult<T> =
   | { ok: true; data: T; evidence: EvidenceRef[] }
   | { ok: false; error: ErrorEnvelope };
 
@@ -50,7 +50,17 @@ type ErrorEnvelope = {
 };
 ```
 
-`IpcResult<T>` is the result envelope for typed preload/main use cases. Evidence does not establish success unless the status is `verified` and the evidence has the required owner semantics.
+`ApiResult<T>` is the JSON result envelope for typed same-origin browser/local-backend use cases. Evidence does not establish success unless the status is `verified` and the evidence has the required owner semantics.
+
+## Browser API JSON semantics
+
+- Requests and results are JSON values carried by named, allow-listed same-origin application API operations. Module use cases do not expose a generic command or arbitrary data endpoint.
+- Side-effecting requests use `ApiRequest<T>`; the `payload` contains intent and module-owned DTO fields, not process, filesystem, SQLite, secret or shell capabilities.
+- Read operations use the same `ApiResult<T>` success/failure envelope and use their owner/module query DTOs. HTTP status/error mapping and route conventions are implementation-plan decisions.
+- The local backend validates JSON shape, Host/Origin, local-session/CSRF protections, authorization, workspace scope and approval before dispatch. Unexpected origins, cross-origin state-changing requests and accidental network exposure are rejected.
+- `ApiRequest.commandId` is the replay idempotency key for a side-effecting command. `ApiRequest.correlationId` is reused across the command, resulting owner events, evidence and errors.
+- A replay after timeout or any other delivery uncertainty returns the same verified outcome for the already committed operation. It does not execute a side effect twice. Before an outcome is known, the owner/MOD-16 reconciliation state is `unknown` or `pending`; it is never reported as success.
+- Transport success, including HTTP delivery or a browser receiving bytes, is not evidence that an owner state transition committed. `ok: true` requires committed owner state and verified evidence appropriate to that owner.
 
 ## Shared runtime contract
 
@@ -122,12 +132,28 @@ The owning module owns the detailed DTO fields and state evidence. The transitio
 ## Correlation, idempotency and ordering
 
 - One user intent or workflow step uses a `correlationId` across the command, resulting domain events, evidence and error envelopes.
-- `commandId` identifies an idempotency key for a side-effecting command. Replays return the same verified outcome or `IpcResult` evidence for the already committed operation; they do not execute it twice.
+- `commandId` identifies an idempotency key for a side-effecting command. Replays return the same verified outcome or `ApiResult` evidence for the already committed operation; they do not execute it twice.
 - `eventId` is the stable identity for duplicate suppression.
 - Event projections deduplicate by `eventId`, apply sequence or owner timestamps only as metadata, and never roll a newer state backward from an older or duplicate event.
 - Out-of-order events remain persisted and are reconciled into the latest owner-verified projection.
 - Unknown, pending, failed, denied, unavailable and disconnected are separate states. Empty/default/zero values must not represent missing evidence.
 - A user-confirmed run policy is required before dispatch. It records the selected concurrency limit and retry policy for that run; no hidden default may start or expand execution.
+
+## Event-stream semantics
+
+- The browser consumes a server-to-browser event stream for `DomainEvent<T>` publication, but the implementation transport is intentionally undecidable in this contract: later application implementation may select SSE or another browser-supported mechanism.
+- Every event has a stable `eventId`. Reconnect and replay send or resubmit persisted events; projections deduplicate by `eventId`, and replay may restore only owner-committed state.
+- The stream must support reconnect, replay/resume reconciliation and output backpressure. A reconnect cursor or sequence is transport metadata only; it is never a substitute for owner state evidence.
+- Stream delivery, reconnect, browser disconnection or loss of UI state does not prove success or process termination. The browser reconciles events and unknown outcomes against authoritative owner state exposed by the API.
+- Entity state changes and append-only events/audit records commit in the same owner transaction before browser publication. A crash after commit but before delivery is reconciled from persisted state and events.
+
+## Review Focus contract cases
+
+1. **Cross-origin writes:** a state-changing request with an unexpected Host or Origin is rejected before dispatch; loopback binding alone is not authorization.
+2. **Duplicate side effects after timeout:** retry uses the side-effecting `commandId`; one committed outcome is reused and a second execution is not attempted.
+3. **Out-of-order event reconciliation:** duplicate or older events are deduplicated and cannot roll a newer owner-verified projection backward; missing events are reconciled from persisted owner state.
+4. **Approval enforcement:** the local backend requires the explicit approval bound to action, target, scope and run before execution; persisted approval alone is distinct from verified action success.
+5. **Scheduler/native pause distinction:** `pauseRun` stops scheduler dispatch only; it does not imply that active native runtime sessions are paused. Native pause or session-stop state requires separate runtime/session evidence.
 
 ## Transaction and publication rules
 
