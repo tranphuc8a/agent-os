@@ -157,7 +157,7 @@
 
 - [ ] Replace Electron renderer/preload descriptions with browser UI/API/event-stream behavior; keep file access, artifact provenance, approval and recovery in the local backend.
 - [ ] Preserve browser disconnect versus backend/runtime lifecycle, SSE-or-equivalent reconnect semantics without choosing transport, replay/deduplication, safe-only auto-resume, evidence-gated completion and P0/P1 boundaries.
-- [ ] Run a bounded Python validation over `docs/design/**/*.md` asserting exactly 16 module docs, all FR-001–FR-060/UI-001–UI-008/SC-001–SC-012 IDs remain in their matrix and retain source priorities, all relative Markdown links resolve, and no Electron-only terms (`Electron`, `contextBridge`, `ipcMain`, `ipcRenderer`, `IpcRequest`, `IpcResult`, `preload`) remain in the active design set.
+- [ ] Run a bounded Python validation over `docs/design/**/*.md` asserting exactly 16 module docs, all FR-001–FR-060/UI-001–UI-008/SC-001–SC-012 IDs remain in their matrix and retain source priorities, all relative Markdown links resolve, and no obsolete Electron architecture assumptions remain in active design content. Allow the explicitly historical Electron supersession note in `docs/design/README.md`; reject all other Electron-only terms (`contextBridge`, `ipcMain`, `ipcRenderer`, `IpcRequest`, `IpcResult`, `preload`) and stale process-boundary references.
 - [ ] Run focused assertions for the five Review Focus cases across their named owner docs; verify product requirement files `docs/spec.md` and `docs/modules/*.md` have no changes; run `git diff --check`.
 - [ ] Commit as `docs: complete local webapp design migration`.
 
