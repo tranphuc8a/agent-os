@@ -154,7 +154,7 @@ Every module design must contain:
 2. **Components/files** — responsibility and proposed code locations; no application code is introduced by this document set.
 3. **Public interfaces** — module-owned DTO/use-case fields defined once by the owning module and shared names referenced from [contracts.md](contracts.md).
 4. **State/data/persistence** — entity ownership, transitions, identities, and SQLite transaction boundaries.
-5. **Behavior sequence** — main success and error flows across renderer, preload, main, adapter/infrastructure and user approval where relevant.
+5. **Behavior sequence** — main success and error flows across the browser, local backend/API, adapter/infrastructure, and user approval where relevant.
 6. **Error/permission/recovery** — stable outcomes, EvidenceRef usage, authorization/approval, retry, interruption and safe recovery behavior.
 7. **Test cases** — unit, integration and end-to-end cases mapped to requirements and success criteria.
 8. **Priority boundary** — P0 MVP behavior separated explicitly from P1/P2 future behavior.
