@@ -2,85 +2,85 @@
 
 ## 1. Requirement/source mapping
 
-- **MOD-15; P0 renderer composition and controls.** Source: [UI requirements](../../modules/15-ui-experience.md), FR-034–FR-040, FR-056–FR-060, and UI-001–UI-007.
+- **MOD-15; P0 browser UI composition and controls.** Source: [UI requirements](../../modules/15-ui-experience.md), FR-034–FR-040, FR-056–FR-060, and UI-001–UI-007.
 - UI-008 (theme) is P1 and non-blocking. P1 includes FR-040 search/history and advanced shortcuts.
 - Related success criteria: SC-001–SC-012, especially SC-002, SC-003, SC-004, SC-005, SC-009, SC-011 and SC-012.
 - Source authority: `docs/spec.md`, `docs/modules/15-ui-experience.md`, approved technical design and `docs/design/contracts.md`.
 
 ## 2. Components/files
 
-The target structure is responsibility-based and framework-choice-neutral:
+The target structure is responsibility-based and framework-choice-neutral. The browser owns presentation only; the local backend owns business state, process lifecycle, file access, approval enforcement and recovery:
 
-- `src/renderer/app/routes.tsx` — P0 route inventory and route guards.
-- `src/renderer/app/shell.tsx` — global navigation, app/realtime status and non-color status cues.
-- `src/renderer/features/overview/` — project/run/approval/interruption summary.
-- `src/renderer/features/projects/` — project/workspace overview and linked resources.
-- `src/renderer/features/tasks/` — task detail, dependencies, acceptance, owner roles and links.
-- `src/renderer/features/agents/` — agent configuration/capability and linked run/session/task states.
-- `src/renderer/features/sessions/` — session lifecycle, output and capability-dependent native controls.
-- `src/renderer/features/runs/` — Run Center/Canvas overview, control confirmation and entity drill-down.
-- `src/renderer/features/timeline/` — owner-sourced timeline and realtime state projections.
-- `src/renderer/features/approvals/` — exact approval/denial decision and consequences.
-- `src/renderer/features/artifacts/` — provenance, availability/conflict and approval handoff.
-- `src/renderer/features/usage/` — P0 usage source/reliability labels.
-- `src/renderer/features/settings/` — runtime/project/grant configuration entry points.
-- `src/renderer/preload/api.ts` — named allow-listed preload contract used only by the renderer.
+- `src/client/app/routes.tsx` — P0 route inventory and route guards.
+- `src/client/app/shell.tsx` — global navigation, app/realtime status and non-color status cues.
+- `src/client/features/overview/` — project/run/approval/interruption summary.
+- `src/client/features/projects/` — project/workspace overview and linked resources.
+- `src/client/features/tasks/` — task detail, dependencies, acceptance, owner roles and links.
+- `src/client/features/agents/` — agent configuration/capability and linked run/session/task states.
+- `src/client/features/sessions/` — session lifecycle, output and capability-dependent native controls.
+- `src/client/features/runs/` — Run Center/Canvas overview, control confirmation and entity drill-down.
+- `src/client/features/timeline/` — owner-sourced timeline and realtime state projections.
+- `src/client/features/approvals/` — exact approval/denial decision and consequences.
+- `src/client/features/artifacts/` — provenance, availability/conflict and approval handoff.
+- `src/client/features/usage/` — P0 usage source/reliability labels.
+- `src/client/features/settings/` — runtime/project/grant configuration entry points.
+- `src/client/api/` — typed same-origin API and event-stream clients; no backend capabilities.
 
-MOD-15 owns no business state. It consumes owner projections and typed IPC results; React local state is only presentation or safe, reversible intent until persistence evidence arrives.
+MOD-15 owns no business state. The browser consumes owner projections through typed API results and a server-to-browser event stream; transport remains undecided (SSE or another browser-supported option). React local state is only presentation or safe, reversible intent until persistence evidence arrives.
 
 ## 3. Public interfaces
 
-Renderer IPC is exposed through a named preload object, never generic `ipcRenderer`, raw channels, filesystem/process APIs or SQLite. The following are representative P0 method names; module-owned payload/result fields remain defined by their owners.
+The browser calls named, allow-listed same-origin JSON API operations and consumes event projections; it has no direct process, filesystem, SQLite, or backend-module access. Representative P0 client methods are shown below; each maps to an allow-listed API operation, and module-owned payload/result fields remain defined by their owners. Side-effecting requests use the shared `ApiRequest<T>` envelope and all responses use `ApiResult<T>`.
 
 ```ts
-type PreloadApi = {
+type BrowserApi = {
   runtime: {
-    list(): Promise<IpcResult<RuntimeDescriptor[]>>;
-    probe(input: RuntimeProbeInput): Promise<IpcResult<RuntimeProbe>>;
+    list(): Promise<ApiResult<RuntimeDescriptor[]>>;
+    probe(input: RuntimeProbeInput): Promise<ApiResult<RuntimeProbe>>;
   };
   project: {
-    list(query: ProjectQuery): Promise<IpcResult<ProjectPage>>;
-    get(projectId: string): Promise<IpcResult<Project>>;
+    list(query: ProjectQuery): Promise<ApiResult<ProjectPage>>;
+    get(projectId: string): Promise<ApiResult<Project>>;
   };
   task: {
-    list(query: TaskQuery): Promise<IpcResult<TaskPage>>;
-    get(taskId: string): Promise<IpcResult<Task>>;
+    list(query: TaskQuery): Promise<ApiResult<TaskPage>>;
+    get(taskId: string): Promise<ApiResult<Task>>;
   };
   session: {
-    get(sessionId: string): Promise<IpcResult<Session>>;
-    start(request: IpcRequest<StartSessionInput>): Promise<IpcResult<Session>>;
-    stop(request: IpcRequest<StopSessionInput>): Promise<IpcResult<RuntimeStopResult>>;
+    get(sessionId: string): Promise<ApiResult<Session>>;
+    start(request: ApiRequest<StartSessionInput>): Promise<ApiResult<Session>>;
+    stop(request: ApiRequest<StopSessionInput>): Promise<ApiResult<RuntimeStopResult>>;
   };
   run: {
-    get(runId: string): Promise<IpcResult<Run>>;
-    start(request: IpcRequest<StartRunInput>): Promise<IpcResult<Run>>;
-    pause(request: IpcRequest<{ runId: string }>): Promise<IpcResult<RunControlOutcome>>;
-    resume(request: IpcRequest<{ runId: string }>): Promise<IpcResult<RunControlOutcome>>;
-    stop(request: IpcRequest<{ runId: string }>): Promise<IpcResult<RunControlOutcome>>;
-    retry(request: IpcRequest<{ runId: string; nodeId: string }>): Promise<IpcResult<RetryOutcome>>;
+    get(runId: string): Promise<ApiResult<Run>>;
+    start(request: ApiRequest<StartRunInput>): Promise<ApiResult<Run>>;
+    pause(request: ApiRequest<{ runId: string }>): Promise<ApiResult<RunControlOutcome>>;
+    resume(request: ApiRequest<{ runId: string }>): Promise<ApiResult<RunControlOutcome>>;
+    stop(request: ApiRequest<{ runId: string }>): Promise<ApiResult<RunControlOutcome>>;
+    retry(request: ApiRequest<{ runId: string; nodeId: string }>): Promise<ApiResult<RetryOutcome>>;
   };
   approval: {
-    get(approvalId: string): Promise<IpcResult<ApprovalRequest>>;
-    decide(request: IpcRequest<ApprovalDecisionInput>): Promise<IpcResult<ApprovalRequest>>;
+    get(approvalId: string): Promise<ApiResult<ApprovalRequest>>;
+    decide(request: ApiRequest<ApprovalDecisionInput>): Promise<ApiResult<ApprovalRequest>>;
   };
   artifact: {
-    page(query: ArtifactQuery): Promise<IpcResult<ArtifactPage>>;
-    get(artifactId: string): Promise<IpcResult<ArtifactRecord>>;
-    recheck(artifactId: string): Promise<IpcResult<ArtifactRecord>>;
-    requestAction(request: IpcRequest<ArtifactActionInput>): Promise<IpcResult<ArtifactActionOutcome>>;
+    page(query: ArtifactQuery): Promise<ApiResult<ArtifactPage>>;
+    get(artifactId: string): Promise<ApiResult<ArtifactRecord>>;
+    recheck(artifactId: string): Promise<ApiResult<ArtifactRecord>>;
+    requestAction(request: ApiRequest<ArtifactActionInput>): Promise<ApiResult<ArtifactActionOutcome>>;
   };
   observability: {
-    timeline(query: TimelineQuery): Promise<IpcResult<TimelinePage>>;
+    timeline(query: TimelineQuery): Promise<ApiResult<TimelinePage>>;
     subscribeRun(runId: string, listener: (update: ProjectionUpdate) => void): () => void;
   };
   recovery: {
-    status(): Promise<IpcResult<RecoveryStatus>>;
-    reconcile(request: IpcRequest<RecoveryReconcileInput>): Promise<IpcResult<ReconciliationOutcome>>;
+    status(): Promise<ApiResult<RecoveryStatus>>;
+    reconcile(request: ApiRequest<RecoveryReconcileInput>): Promise<ApiResult<ReconciliationOutcome>>;
   };
 };
 ```
 
-No preload method exposes the Node process, filesystem, Electron, SQLite, an arbitrary IPC channel or a generic command dispatcher. Every side-effecting call uses `IpcRequest<T>.commandId` and `correlationId`. Main validates and authorizes; UI payloads remain intent-only.
+Each listed method maps to a named API operation; no method exposes a process, filesystem, database, secret, shell, or generic command capability. Every side-effecting call uses `ApiRequest<T>.commandId` and `correlationId`. The backend validates and authorizes; browser payloads remain intent-only.
 
 ## 4. Route and view map
 
@@ -107,7 +107,7 @@ P0 routes:
 ```
 
 - `/overview` summarizes owner-provided project/run/task/approval/recovery state and broken-resource warnings.
-- `/projects/:projectId` links task, agent, session, run and artifact collections; scope is never inferred in renderer.
+- `/projects/:projectId` links task, agent, session, run and artifact collections; scope is never inferred in the browser.
 - `/tasks/:taskId` shows MOD-04 status/owner/contributor/reviewer/dependency/acceptance and linked run/session/message/artifact/approval.
 - `/agents/:agentId` shows MOD-02 config plus MOD-01 capability evidence and only linked owner state.
 - `/sessions/:sessionId` shows the separate MOD-05 lifecycle, runtime, bounded output and capability-dependent controls.
@@ -135,7 +135,7 @@ Control gating:
 - Scheduler pause closes the dispatch gate only after `RunControlOutcome.controlState=confirmed` and separately shows active sessions that remain running.
 - Native session pause/resume/fork/instruction controls require a verified MOD-01 capability. Unsupported/unknown disables or hides the control with a text reason.
 - Stop/retry are enabled only from the corresponding owner state and evidence. Retry history creates a new linked attempt and never rewrites the prior attempt.
-- Artifact open/reveal uses main-only scoped filesystem behavior. Delete/overwrite/outside scope creates MOD-09 approval and cannot execute from optimistic UI state.
+- Artifact open/reveal uses local-backend-only scoped filesystem behavior. Delete/overwrite/outside scope creates MOD-09 approval and cannot execute from optimistic UI state.
 - Approval view always shows agent/action/target/canonical scope/run, known consequences, lifecycle and audit context. Approve/deny changes only the exact binding.
 
 ## 6. Loading, optimistic update and reconciliation behavior
@@ -167,14 +167,14 @@ Local optimistic updates are permitted only for presentation changes that can be
 
 1. User selects project/workflow/goal and reviews the projected plan/snapshot.
 2. UI requests explicit confirmation plus concurrency/retry values for this run.
-3. It calls `run.start(IpcRequest<StartRunInput>)` only after validation.
-4. Main persists and returns evidence-backed run state. Missing confirmation/policy returns a validation error and no running state.
+3. It calls `run.start(ApiRequest<StartRunInput>)` only after validation.
+4. The local backend persists and returns evidence-backed run state. Missing confirmation/policy returns a validation error and no running state.
 5. Run Center subscribes for owner-sourced projection updates and bounded timeline pages.
 
 ### Pause and resume
 
 1. UI calls `run.pause` only for an owner-allowable run state.
-2. Main closes the MOD-07 scheduler dispatch gate and returns pending/confirmed/unknown.
+2. The local backend closes the MOD-07 scheduler dispatch gate and returns pending/confirmed/unknown.
 3. The view labels scheduler paused and separately lists active native sessions.
 4. Resume reopens only the dispatch gate after confirmed evidence; native session resume is a separate capability-dependent control.
 
@@ -226,4 +226,4 @@ P2 and exclusions: visual workflow editor/dynamic orchestration P1 only, not P2;
 - MOD-09 supplies approval and permission decisions.
 - MOD-12 supplies usage classification; MOD-14 supplies artifact lineage and state.
 - MOD-16 supplies persistence and reconnect/recovery projections.
-- Shared IPC, event, evidence, error and state invariants live in [contracts](../contracts.md). Source requirements live in `docs/spec.md` and `docs/modules/15-ui-experience.md`.
+- Shared API, event, evidence, error and state invariants live in [contracts](../contracts.md). Source requirements live in `docs/spec.md` and `docs/modules/15-ui-experience.md`.

@@ -10,11 +10,11 @@
 
 ## 2. Components/files
 
-- `src/main/bootstrap/` — migration, startup and shutdown ordering.
-- `src/main/infrastructure/sqlite/` — transaction, migrations and persistence acknowledgment.
-- `src/main/application/recovery/` — startup reconciliation and recovery decision use cases.
-- `src/main/domain/reliability/` — persistence, connection and recovery projections.
-- `src/main/ipc/` — allow-listed recovery status and reconciliation commands.
+- `src/server/bootstrap/` — migration, startup and shutdown ordering.
+- `src/server/infrastructure/sqlite/` — transaction, migrations and persistence acknowledgment.
+- `src/server/application/recovery/` — startup reconciliation and recovery decision use cases.
+- `src/server/domain/reliability/` — persistence, connection and recovery projections.
+- `src/server/http/` — allow-listed recovery status and reconciliation API operations.
 - MOD-16 does not own runtime/session/task/run/approval business state. It records persistence and recovery evidence and asks owner modules to reconcile their state.
 
 ## 3. Public interfaces
@@ -70,7 +70,9 @@ type ReconciliationOutcome = {
 };
 ```
 
-The exact shared `IpcRequest`, `IpcResult`, `DomainEvent`, `EvidenceRef` and `ErrorEnvelope` forms come from `docs/design/contracts.md`. MOD-16 does not add shared envelope definitions or redefine owner lifecycle states.
+The exact shared `ApiRequest`, `ApiResult`, `DomainEvent`, `EvidenceRef` and `ErrorEnvelope` forms come from `docs/design/contracts.md`. MOD-16 does not add shared envelope definitions or redefine owner lifecycle states.
+
+The browser reads recovery status and submits reconciliation intent through named local API operations, then consumes owner-sourced event projections. The event transport remains undecided (SSE or another browser-supported option); reconnect, replay/deduplication and reconciliation follow the shared contract. Recovery decisions and process/runtime checks remain local-backend responsibilities.
 
 `PersistenceState.state="confirmed"` is a persistence acknowledgement only. It never means approval success, action success, runtime liveness or task/run completion.
 
@@ -79,7 +81,7 @@ The exact shared `IpcRequest`, `IpcResult`, `DomainEvent`, `EvidenceRef` and `Er
 Startup runs in this order:
 
 1. Reject normal work and prevent new dispatch.
-2. Open SQLite only in Electron main and run versioned migrations.
+2. Open SQLite in the local backend and run versioned migrations.
 3. Validate migration and persisted owner-state/event constraints.
 4. Load the last owner-verified state and append-only event journal.
 5. Reconcile duplicate/out-of-order events and build recovery projections.
@@ -90,7 +92,7 @@ Migration failure is `RECOVERY_MIGRATION_FAILED` or `RECOVERY_PERSISTENCE_UNKNOW
 
 Shutdown:
 
-1. Reject new IPC commands.
+1. Reject new API commands.
 2. Stop accepting scheduler dispatch.
 3. Wait for queued persistence commits already in progress or mark persistence `unknown` with context.
 4. Request runtime/session stop through the owner adapter evidence and preserve that separate outcome.
@@ -110,7 +112,7 @@ Rules:
 - Approval decision persistence and action success use independent evidence; MOD-16 never treats a confirmed approval as action success.
 - Task completion requires MOD-04 acceptance evidence; run completion requires MOD-07 and required MOD-04 evidence; session completion/lifecycle remains MOD-05-owned.
 
-Command replay uses `IpcRequest.commandId` as an idempotency key. A replay returns the committed result/evidence or a persistence-appropriate unknown result; it does not execute a side effect twice.
+Command replay uses `ApiRequest.commandId` as an idempotency key. A replay returns the committed result/evidence or a persistence-appropriate unknown result; it does not execute a side effect twice.
 
 ## 6. Event deduplication and reconciliation
 

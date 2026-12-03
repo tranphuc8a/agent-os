@@ -9,19 +9,19 @@
 
 ## 2. Components/files
 
-- `src/main/domain/artifacts/artifact-record.ts` — stable artifact identity, lineage, origin and lifecycle.
-- `src/main/domain/artifacts/artifact-provenance.ts` — actor/tool/action evidence construction and immutable provenance records.
-- `src/main/domain/artifacts/artifact-state.ts` — availability/conflict projection and transition validation.
-- `src/main/application/artifacts/artifact-service.ts` — register/reference/query/open/recheck use cases.
-- `src/main/infrastructure/filesystem/artifact-filesystem.ts` — scoped path validation, availability probes and no-overwrite/conflict checks. It consumes canonical scope evidence from MOD-03.
-- `src/main/ipc/artifact-handlers.ts` — named, allow-listed artifact IPC handlers; no generic IPC or shell/file capability reaches the renderer.
-- `src/renderer/features/artifacts/` — metadata, provenance, availability/conflict, approval handoff and link views only.
+- `src/server/domain/artifacts/artifact-record.ts` — stable artifact identity, lineage, origin and lifecycle.
+- `src/server/domain/artifacts/artifact-provenance.ts` — actor/tool/action evidence construction and immutable provenance records.
+- `src/server/domain/artifacts/artifact-state.ts` — availability/conflict projection and transition validation.
+- `src/server/application/artifacts/artifact-service.ts` — register/reference/query/open/recheck use cases.
+- `src/server/infrastructure/filesystem/artifact-filesystem.ts` — scoped path validation, availability probes and no-overwrite/conflict checks. It consumes canonical scope evidence from MOD-03.
+- `src/server/http/artifact-routes.ts` — named, allow-listed API operations; no generic API or shell/file capability reaches the browser.
+- `src/client/features/artifacts/` — metadata, provenance, availability/conflict, approval handoff and link views only.
 
 MOD-14 owns artifact lineage and file-state projections. MOD-03 owns workspace/scope and canonical-path evidence. MOD-04/05/07 own task/session/run references and completion semantics. MOD-09 owns approval decisions. MOD-16 owns persistence/recovery mechanics.
 
 ## 3. Public interfaces
 
-MOD-14 consumes shared `DomainEvent<T>`, `IpcRequest<T>`, `IpcResult<T>`, `EvidenceRef`, and `ErrorEnvelope`; it does not redefine them.
+MOD-14 consumes shared `DomainEvent<T>`, `ApiRequest<T>`, `ApiResult<T>`, `EvidenceRef`, and `ErrorEnvelope`; it does not redefine them.
 
 ```ts
 type ArtifactId = string;
@@ -113,7 +113,7 @@ type ArtifactActionOutcome = {
 };
 ```
 
-The renderer may use named preload methods only, for example `getArtifactPage(query)`, `getArtifact(artifactId)`, `recheckArtifact(artifactId)`, `requestArtifactAction(input)`, and `unsubscribeArtifact...` when subscriptions are needed. The exact result is wrapped in `IpcRequest<T>` / `IpcResult<T>`. No renderer filesystem, process, SQLite, generic IPC or shell API is exposed.
+The browser uses named, allow-listed same-origin API operations such as `GET /api/artifacts`, `GET /api/artifacts/{artifactId}`, `POST /api/artifacts/{artifactId}/recheck`, and `POST /api/artifacts/{artifactId}/actions`. Side-effecting JSON requests use `ApiRequest<T>` and all results use `ApiResult<T>`. If live artifact projections are needed, the browser consumes owner-sourced events through the shared event-stream contract; no event transport is selected here. The local backend alone performs path validation, file probes and open/reveal actions. The browser receives metadata and evidence only, with no direct filesystem, process, database, or shell capability.
 
 ## 4. State/data/persistence
 
@@ -128,11 +128,11 @@ The renderer may use named preload methods only, for example `getArtifactPage(qu
 ## 5. Behavior sequence
 
 1. MOD-14 receives a registration/reference request from an agent/tool action after the entity owner records or identifies the producing context.
-2. Main validates project/workspace, stable context references and origin actor/action. MOD-04/MOD-05/MOD-07 supply only canonical references; MOD-14 does not infer them from filenames or output text.
-3. MOD-14 writes the artifact record and origin event; then it rechecks availability through main-only filesystem evidence.
+2. The local backend validates project/workspace, stable context references and origin actor/action. MOD-04/MOD-05/MOD-07 supply only canonical references; MOD-14 does not infer them from filenames or output text.
+3. MOD-14 writes the artifact record and origin event; then it rechecks availability through local-backend-only filesystem evidence.
 4. MOD-03 validates canonical scope. In-workspace read/open or normal reference may proceed only under the verified grant.
-5. MOD-14 returns `ArtifactRecord` with provenance, availability and conflict evidence through typed IPC.
-6. On later query/recheck, main re-probes the file and reconciles external change. UI shows the current projection and a last-verified timestamp.
+5. MOD-14 returns `ApiResult<ArtifactRecord>` with provenance, availability and conflict evidence through the local API.
+6. On later query/recheck, the local backend re-probes the file and reconciles external change. UI shows the current projection and a last-verified timestamp.
 7. A destructive action or outside-scope action is handed to MOD-09 with exact artifact/action/target/scope/run binding. While pending, the action outcome is `pending_approval`; no file mutation occurs.
 8. MOD-16 restores persisted artifact metadata and provenance on startup, but rechecks availability and scope before claiming `available`.
 
@@ -177,7 +177,7 @@ On persistence failure, registration has no `persistedAt` and is not called save
 - Unit test origin cannot mutate after registration except by an explicit correction event.
 - Unit test availability conflicts with stale metadata and requires re-probe evidence.
 - Unit test symlink resolving outside workspace produces approval/unknown, never in-workspace success.
-- Integration test register/query/recheck uses only named preload IPC and preserves provenance.
+- Integration test register/query/recheck uses only named local API operations and preserves provenance.
 - Integration test delete or outside action stops at persisted MOD-09 approval.
 - Integration test concurrent/external write produces conflict and no silent overwrite.
 - End-to-end test final report links artifact to project/task/run and no task/run completion is inferred from file creation.
@@ -196,4 +196,4 @@ On persistence failure, registration has no `persistedAt` and is not called save
 - MOD-08 may show artifact lineage in timeline projections.
 - MOD-09 owns approval binding and audit; MOD-14 never authorizes file action itself.
 - MOD-16 owns transaction/restart rehydration but not artifact availability or provenance.
-- Shared identity, evidence, IPC, event and error definitions live in [contracts](../contracts.md).
+- Shared identity, evidence, API, event and error definitions live in [contracts](../contracts.md).
