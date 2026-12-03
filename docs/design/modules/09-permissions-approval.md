@@ -11,11 +11,12 @@
 
 ## 2. Components/files
 
-- `src/main/domain/permissions/` — approval entities, action bindings and authorization decisions.
-- `src/main/domain/audit/` — append-only audit record semantics.
-- `src/main/application/permissions/` — authorization, approval, denial and scope-revalidation use cases.
-- `src/main/infrastructure/filesystem/` — consumes workspace/symlink evidence produced by MOD-03; performs no approval itself.
-- `src/main/ipc/` — allow-listed approval and grant use cases; the renderer receives typed decisions and results only.
+- `src/server/domain/permissions/` — approval entities, action bindings and authorization decisions.
+- `src/server/domain/audit/` — append-only audit record semantics.
+- `src/server/application/permissions/` — authorization, approval, denial and scope-revalidation use cases.
+- `src/server/infrastructure/filesystem/` — consumes workspace/symlink evidence produced by MOD-03; performs no approval itself.
+- `src/server/http/permissions-handlers.ts` — named, allow-listed same-origin approval and grant use cases; the browser receives typed decisions and results only.
+- `src/client/features/permissions-approval/` — browser presentation and API/event consumption only.
 - MOD-09 is the enforcement/decision owner. MOD-03 supplies canonical scope. MOD-07 coordinates scheduler checkpoints; MOD-16 persists/reconciles the records.
 
 ## 3. Public interfaces
@@ -89,7 +90,9 @@ type ApprovalActionOutcome = {
 
 `PermissionDecision.lifecycle` is the authorization result for a request; it is not an approval lifecycle and must not be inferred from UI state. `ApprovalActionOutcome` deliberately remains separate from `ApprovalRequest.lifecycle`: a saved approval and an action attempt, failure or success are independent evidence.
 
-Approval requests use `IpcRequest<ApprovalDecisionInput>` and return `IpcResult<ApprovalRequest | ApprovalActionOutcome>` with shared `IpcResult`/`EvidenceRef`/`ErrorEnvelope` types. MOD-09 may expose a request DTO for new approval, but the fields above are the owned approval/audit contract.
+Named browser API operations include `permissions.check`, `approval.request`, `approval.get`, `approval.decision`, `approval.cancel` and `audit.list`. Side-effecting operations use `ApiRequest<T>` and return `ApiResult<ApprovalRequest | ApprovalActionOutcome>` with shared `ApiResult<T>`/`EvidenceRef`/`ErrorEnvelope` types; read operations use `ApiResult<T>`. MOD-09 may expose a request DTO for new approval, but the fields above are the owned approval/audit contract.
+
+All permission and approval inputs are untrusted browser input. The loopback-only local backend validates JSON shape, Host/Origin, local-session/CSRF protections, actor and agent identity, canonical target/workspace scope and exact action binding before any decision or dispatch. Unexpected Host or Origin values and cross-origin state-changing requests are rejected before dispatch. Loopback binding alone is not authorization.
 
 ## 4. Authorization and persistence rules
 
@@ -99,7 +102,7 @@ Authorization is evaluated in this order before execution:
 2. Revalidate the project/workspace grant and canonical path through MOD-03. Permission for an unknown/inaccessible/symlink-resolved-outside target is never granted.
 3. Classify the action. A normal read/write/create action inside a verified in-workspace grant may proceed. A destructive action inside workspace or any action targeting outside scope requires an explicit approval.
 4. If the action is already represented by a pending approval, recheck that approval's exact action/target/canonical scope/run binding and current workspace/grant state.
-5. Commit the permission decision and, for approval/denial decisions, its audit record in the MOD-09 owner transaction. UI publication occurs only after commit.
+5. Commit the permission decision and, for approval/denial decisions, its audit record in the MOD-09 owner transaction. Browser publication occurs only after commit.
 6. Execute only after the persisted approval is `approved` and only if the exact request binding still matches. Independently record action success/failure evidence.
 
 The exact binding includes `agentId`, action, canonical target, canonical scope, and run ID/action request when applicable. A target or scope substitution, action change, grant revocation or run mismatch creates a new approval request. Pending requests are not reusable as broad grants.
@@ -122,7 +125,7 @@ P1 detailed grants by agent/project/action/resource and autonomy presets are def
 ### Destructive or out-of-workspace action
 
 1. MOD-09 creates a `pending` approval with exact action/target/scope/run binding and known consequences.
-2. Main commits the approval and a `recorded` audit record for the request/checkpoint. UI receives only the persisted approval.
+2. The backend commits the approval and a `recorded` audit record for the request/checkpoint. The browser receives only the persisted approval.
 3. While `pending`, execution is blocked. No timeout, expiry or missing persistence state is converted into approval.
 4. The user approves or denies the exact presented request.
 5. The decision, a decision audit record and persistence evidence commit atomically. Denial moves the approval to `denied` and blocks execution.
@@ -131,7 +134,7 @@ P1 detailed grants by agent/project/action/resource and autonomy presets are def
 ### Persistence failure or unknown decision
 
 1. If approval or audit commit fails, MOD-09 returns `APPROVAL_PERSISTENCE_UNKNOWN` or `AUDIT_PERSISTENCE_FAILED`; it does not publish a successful approval.
-2. The action remains blocked and the UI rollback/error or unknown state is derived from persistence evidence.
+2. The action remains blocked and the browser rollback/error or unknown state is derived from persistence evidence.
 3. If the result of a committed decision cannot be observed, MOD-16 retains `unknown` persistence/recovery state but does not imply `approved`, `denied` or action success.
 
 ## 6. State/data/persistence
@@ -140,9 +143,9 @@ Approval lifecycle follows the shared contract: `pending → approved`, `pending
 
 AuditRecord is append-only and lifecycle `recorded`. A second decision or later correction creates a new audit record/event and never updates or deletes the original. Actor, action, target, scope, timestamp and correlation/run context remain observable.
 
-The approval and corresponding audit record are committed in the same SQLite transaction through MOD-09/MOD-16 persistence, where one owner transaction can atomically cover the approval/evidence outcome. Event publication occurs after commit. A crash after commit but before UI publication is recovered from persisted approval/evidence.
+The approval and corresponding audit record are committed in the same SQLite transaction through MOD-09/MOD-16 persistence, where one owner transaction can atomically cover the approval/evidence outcome. Event publication occurs after commit. A crash after commit but before browser publication is recovered from persisted approval/evidence.
 
-A user decision before persistence is not an execution authorization. Repeated decision commands use `IpcRequest.commandId`; replay returns the already committed approval/audit outcome and does not create a second decision or action.
+A user decision before persistence is not an execution authorization. Repeated decision commands use `ApiRequest.commandId`; replay returns the already committed approval/audit outcome and does not create a second decision or action.
 
 ## 7. Error/permission/recovery
 
@@ -170,7 +173,7 @@ Revocation or workspace/target/scope changes invalidate applicability for future
 - User denies: `denied`, audit recorded, action not started.
 - User approves action A on target X: replay returns same decision; changed action/target/scope/run requires a new approval.
 - Approval commit succeeds but action fails: approval remains approved; action outcome is failed from action evidence.
-- Approval decision write unknown/failed: action blocked; UI does not display approval success.
+- Approval decision write unknown/failed: action blocked; the browser does not display approval success.
 - Audit write failure: approval/action blocked unless the approved/audit transaction provides confirmed evidence; denial or approval is not reported from UI intent alone.
 - Run missing confirmed concurrency/retry policy: dispatch blocked with `RUN_POLICY_NOT_CONFIRMED`.
 - Restart: confirmed approval/audit restored; pending stays pending/unknown; no action success inferred from approval.

@@ -8,15 +8,16 @@
 
 ## 2. Components/files
 
-- `src/main/domain/orchestration/workflow-service.ts` — workflow definition/version and immutable run snapshot.
-- `src/main/domain/orchestration/workflow-scheduler.ts` — dependency evaluation, dispatch gate, concurrency and retry enforcement.
-- `src/main/domain/orchestration/run-repository.ts` — run/node/attempt state and event transactions.
-- `src/main/ipc/orchestration-handlers.ts` — allow-listed user commands; uses the exact shared scheduler interface.
+- `src/server/domain/orchestration/workflow-service.ts` — workflow definition/version and immutable run snapshot.
+- `src/server/domain/orchestration/workflow-scheduler.ts` — dependency evaluation, dispatch gate, concurrency and retry enforcement.
+- `src/server/domain/orchestration/run-repository.ts` — run/node/attempt state and event transactions.
+- `src/server/http/orchestration-handlers.ts` — named, allow-listed same-origin API operations; uses the exact shared scheduler interface.
+- `src/client/features/workflow-orchestration/` — browser presentation and API/event consumption only.
 - Runtime execution is delegated to MOD-05 adapters; permission checks to MOD-09; persistence/recovery mechanics to MOD-16.
 
 ## 3. Public interfaces
 
-MOD-07 owns the following request/result fields. It consumes the exact `WorkflowScheduler` signatures in [shared contracts](../contracts.md); it does not redefine the interface, shared event, IPC, evidence, or error envelopes.
+MOD-07 owns the following request/result fields. It consumes the exact `WorkflowScheduler` signatures in [shared contracts](../contracts.md); it does not redefine the interface, shared event, API, evidence, or error envelopes.
 
 | Contract | Fields / behavior |
 |---|---|
@@ -38,7 +39,9 @@ stopRun(runId: RunId): Promise<RunControlOutcome>
 retryNode(runId: RunId, nodeId: NodeId): Promise<RetryOutcome>
 ```
 
-Renderer IPC wraps use cases in shared `IpcRequest<T>` / `IpcResult<T>`. The scheduler owns run/node/attempt state; session state remains MOD-05-owned.
+Named browser API operations include `workflow.get`, `workflow.list`, `workflow.run.start`, `workflow.run.get`, `workflow.run.pause`, `workflow.run.resume`, `workflow.run.stop` and `workflow.run.retryNode`. Side-effecting operations use `ApiRequest<T>` and `ApiResult<T>`; read operations use `ApiResult<T>`. The browser event stream publishes owner `DomainEvent<T>` records; transport selection remains undecidable in this design. The scheduler owns run/node/attempt state; session state remains MOD-05-owned.
+
+All orchestration inputs are untrusted browser input. The loopback-only local backend validates JSON shape, Host/Origin, local-session/CSRF protections, user confirmation, workspace scope, run policy, permissions and approvals before dispatch. Unexpected Host or Origin values and cross-origin state-changing requests are rejected before any scheduler or runtime side effect.
 
 ## 4. State/data/persistence
 
@@ -48,6 +51,7 @@ Renderer IPC wraps use cases in shared `IpcRequest<T>` / `IpcResult<T>`. The sch
 - `StartRunInput` must contain explicit user-confirmed concurrency and retry policy. No global, agent-level, or implementation default silently starts or expands execution.
 - A run snapshot stores the policy and configuration used for that run. Policy changes apply only to a later confirmed run unless the current run is explicitly stopped and recreated.
 - Completion requires verified evidence for every required node and MOD-04 acceptance criterion. Terminal text, a message, absence of errors, or a successful reconnect is insufficient.
+- Side-effecting run controls and retries use `ApiRequest<T>.commandId`; a replay after timeout or delivery uncertainty returns the same committed outcome and never executes the side effect twice.
 
 ## 5. Behavior sequence
 

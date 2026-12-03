@@ -8,15 +8,18 @@
 
 ## 2. Components/files
 
-- `src/main/domain/collaboration/message-service.ts` — validates, persists, and retrieves messages and handoffs.
-- `src/main/domain/collaboration/message-repository.ts` — stores owner-scoped records and delivery attempts.
-- `src/main/ipc/collaboration-handlers.ts` — allow-listed preload/main command handlers using shared IPC envelopes.
-- `src/main/domain/observability/` — receives owner events; MOD-08 owns projections and timeline presentation.
-- No renderer-side state mutation or direct transport, filesystem, or database access.
+- `src/server/domain/collaboration/message-service.ts` — validates, persists, and retrieves messages and handoffs.
+- `src/server/domain/collaboration/message-repository.ts` — stores owner-scoped records and delivery attempts.
+- `src/server/http/collaboration-handlers.ts` — named, allow-listed same-origin API operations using shared API envelopes.
+- `src/server/domain/observability/` — receives owner events; MOD-08 owns projections and timeline presentation.
+- `src/client/features/collaboration/` — browser presentation and API/event consumption only.
+- No browser-side state mutation or direct transport, filesystem, or database access.
 
 ## 3. Public interfaces
 
-MOD-06 owns message/handoff fields; it consumes `DomainEvent<T>`, `IpcRequest<T>`, `IpcResult<T>`, `EvidenceRef`, and `ErrorEnvelope` from [shared contracts](../contracts.md).
+MOD-06 owns message/handoff fields; it consumes `DomainEvent<T>`, `ApiRequest<T>`, `ApiResult<T>`, `EvidenceRef`, and `ErrorEnvelope` from [shared contracts](../contracts.md).
+
+Named browser API operations include `collaboration.message.create`, `collaboration.message.get`, `collaboration.message.list`, `collaboration.handoff.create`, `collaboration.handoff.get` and `collaboration.handoff.deliver`. Side-effecting operations use `ApiRequest<T>`; reads and the returned operation data use `ApiResult<T>`. The backend publishes committed owner `DomainEvent<T>` records to the browser event stream; event transport remains open as specified in `docs/design/contracts.md`.
 
 | Contract | Fields / behavior |
 |---|---|
@@ -26,7 +29,7 @@ MOD-06 owns message/handoff fields; it consumes `DomainEvent<T>`, `IpcRequest<T>
 | `MessageDeliveryState` | `queued`, `sent`, `received`, `failed`, `unknown`. A transition requires corresponding persistence or transport evidence. |
 | `HandoffState` | `pending`, `delivered`, `failed`, `superseded`; a delivery failure creates a linked attempt/message rather than rewriting the prior delivery history. |
 
-`senderId` and `recipientId` identify the user or agent in the owning context. `taskId`, `runId`, `sessionId`, and artifact references use the canonical IDs owned by their modules. `IpcResult<T>` wraps command results; these types do not define a competing result/error envelope.
+`senderId` and `recipientId` identify the user or agent in the owning context. `taskId`, `runId`, `sessionId`, and artifact references use the canonical IDs owned by their modules. `ApiResult<T>` wraps command results; these types do not define a competing result/error envelope.
 
 ## 4. State/data/persistence
 
@@ -37,11 +40,17 @@ MOD-06 owns message/handoff fields; it consumes `DomainEvent<T>`, `IpcRequest<T>
 - `HandoffPayload` retains both supplied and missing fields. A referenced artifact is linked only when its source identity is known; artifact availability remains MOD-14-owned.
 - An unknown result after timeout remains `unknown`; retry requires a linked attempt and must not silently duplicate a side effect.
 
+### Browser API trust boundary
+
+- All collaboration API inputs are untrusted browser input. The loopback-only local backend validates JSON shape, Host/Origin, local-session/CSRF protections, sender/recipient identity, workspace scope and authorization before dispatch.
+- Unexpected Host or Origin values and cross-origin state-changing requests are rejected before any message or handoff side effect. Loopback binding is not authorization.
+- Browser send/disconnect state is not delivery evidence. Only owner-persisted transport evidence creates sent/received state.
+
 ## 5. Behavior sequence
 
-1. An agent or user submits `CreateMessageInput` through a named preload method; the renderer never receives a generic IPC channel.
-2. Main validates sender, recipient, role, context IDs, authorization, payload bounds selected by the implementation plan, and correlation.
-3. MOD-06 commits the message and creation event, then returns an `IpcResult<MessageRecord>` with persistence evidence.
+1. An agent or user submits `CreateMessageInput` through a named same-origin `collaboration.message.create` API operation; the browser never receives a generic command endpoint or direct database/transport access.
+2. The backend validates sender, recipient, role, context IDs, authorization, payload bounds selected by the implementation plan, and correlation.
+3. MOD-06 commits the message and creation event, then returns an `ApiResult<MessageRecord>` with persistence evidence.
 4. If a transport is used, the sender records `queued`/`sent` only after that transport's evidence. A recipient acknowledgment separately records `received`.
 5. A handoff is persisted with the data actually supplied. MOD-04/MOD-07 decide whether task/run state changes; MOD-06 does not.
 6. MOD-08 projects the committed events. MOD-16 reconciles missed or duplicate events after restart without fabricating delivery.
