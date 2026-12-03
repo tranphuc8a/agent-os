@@ -69,22 +69,14 @@ Timestamp semantics:
 No `recordedAt` field is added after commit. Persistence `confirmed` is returned only after the transaction commits; it does not mean that a post-commit timestamp was written in that transaction.
 
 ```ts
-type UsageCaptureResult =
-  | {
-      ok: true;
-      record: UsageRecord;
-      evidence: EvidenceRef[];
-    }
-  | {
-      ok: false;
-      record: UsageRecord;
-      error: ErrorEnvelope;
-    };
+type UsageCaptureResult = {
+  record: UsageRecord;
+};
 ```
 
 This module owns only MOD-12 DTO fields. `UsageRecord` is the canonical usage record in [shared contracts](../contracts.md). `ApiRequest<T>`, `ApiResult<T>`, `DomainEvent<T>`, `EvidenceRef`, `ErrorEnvelope`, and canonical IDs remain shared.
 
-Named browser API operations include `usage.capture`, `usage.record.get`, `usage.record.list`, `usage.run.report`, and `usage.reconcile`. Capture is a side-effecting operation using `ApiRequest<T>` and returns `ApiResult<UsageCaptureResult>` or an owner-defined API result shape; read operations use `ApiResult<T>`. Browser inputs are untrusted and are validated and authorized by `src/server`. The browser receives classification, provenance and evidence, but no unverified numeric usage claim.
+Named browser API operations include `usage.capture`, `usage.record.get`, `usage.record.list`, `usage.run.report`, and `usage.reconcile`. Capture is a side-effecting operation using `ApiRequest<T>` and returns `ApiResult<UsageCaptureResult>` only. The shared `ApiResult<T>` success form carries `data: UsageCaptureResult` and verified `EvidenceRef[]`; the shared failure form carries `ErrorEnvelope`. `UsageCaptureResult` is capture-specific data only and has no nested success/error discriminator, evidence, or error field. Read operations use `ApiResult<T>` directly. Browser inputs are untrusted and are validated and authorized by `src/server`. The browser receives classification, provenance and evidence, but no unverified numeric usage claim.
 
 ## 4. P0 capture data and state rules
 
