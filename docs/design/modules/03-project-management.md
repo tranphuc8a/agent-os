@@ -10,11 +10,14 @@
 
 ## 2. Components/files
 
-- `src/main/domain/projects/` — project/workspace identity and grant state.
-- `src/main/application/projects/` — create/edit/archive/search and revalidation use cases.
-- `src/main/infrastructure/filesystem/` — canonicalization and filesystem evidence only.
-- `src/main/ipc/` — allow-listed project/workspace commands.
+- `src/server/domain/projects/` — project/workspace identity and grant state.
+- `src/server/application/projects/` — create/edit/archive/search and revalidation use cases.
+- `src/server/infrastructure/filesystem/` — local path canonicalization and filesystem evidence only.
+- `src/server/http/` — named, allow-listed same-origin API operations for project/workspace commands.
+- `src/client/features/projects/` — browser presentation and API/event consumption only.
+- `src/shared/contracts/` — shared API envelopes and event contracts; MOD-03 retains ownership of its DTO fields.
 - MOD-09 is the approval/enforcement owner; MOD-03 supplies canonical scope and resource target.
+- The local backend owns filesystem checks, canonicalization, approval enforcement calls and SQLite operations; the browser cannot access the filesystem or database directly.
 
 ## 3. Public interfaces
 
@@ -79,7 +82,7 @@ type WorkspaceActionTarget = {
 };
 ```
 
-The product does not prescribe a canonicalization library or symlink policy implementation. Main defines an evidence-producing canonicalization operation, never a renderer-provided path interpretation.
+The product does not prescribe a canonicalization library or symlink policy implementation. The local backend defines an evidence-producing canonicalization operation and never trusts a browser-provided path interpretation as canonical.
 
 ## 4. State/data/persistence
 
@@ -98,12 +101,16 @@ No canonicalization library or OS API is required in this design. Symlinks do no
 
 ## 5. Behavior sequence
 
-1. Main IPC validates project name/workspace input and canonicalizes it in the filesystem infrastructure.
-2. MOD-03 records project, grant/pending state and verified accessibility evidence.
+Named browser API operations include `project.create`, `project.update`, `project.archive`, `project.search` and `workspace.validate`. The browser submits user intent and the requested workspace path; it does not perform path resolution, filesystem probing, permission checks or approval decisions.
+Side-effecting API requests use shared `ApiRequest<T>` envelopes and operations return `ApiResult<T>` responses. The backend publishes committed owner `DomainEvent<T>` records to the browser event stream; event transport remains open as specified in `docs/design/contracts.md`.
+
+1. The local backend validates the named API request and canonicalizes the requested path in its filesystem infrastructure.
+2. MOD-03 records project, grant/pending state and verified accessibility evidence in the backend-owned SQLite transaction.
 3. On later use, MOD-03 rechecks canonical root, symlinks, existence and read/write evidence.
 4. For project/resource association, only canonical workspace scope and existing project state are accepted.
-5. Before destructive/out-of-scope action, MOD-03 emits/returns a request for MOD-09; it does not execute or approve.
-6. MOD-09 decision and action outcome are separate. MOD-03 and MOD-09 persist their records in owner transactions and emit owner-sourced events.
+5. Before destructive/out-of-scope action, MOD-03 calls MOD-09 authorization/approval enforcement; the backend does not execute the action before required approval, and MOD-03 does not itself approve.
+6. MOD-09 decision and action outcome are separate. MOD-03 and MOD-09 persist their records in owner transactions and emit owner-sourced events before publication.
+7. The API returns `ApiResult` only for the committed owner outcome. The browser consumes events by `eventId` and reconciles an unknown outcome through the named API using the original `commandId`; a failed or missing response never implies that a filesystem operation succeeded.
 
 ## 6. Error/permission/recovery
 

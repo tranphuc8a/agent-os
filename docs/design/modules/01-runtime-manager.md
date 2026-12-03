@@ -10,11 +10,13 @@
 
 ## 2. Components/files
 
-- `src/main/domain/runtime/` — registration, runtime state and capability evidence ownership.
-- `src/main/application/runtime/` — discovery, probe, capability and registration use cases.
-- `src/main/infrastructure/runtime-adapters/` — adapter implementations and fake adapters.
-- `src/main/ipc/` — allow-listed runtime commands.
-- The renderer only receives `IpcResult` responses and owner-sourced projections; it never spawns or probes a runtime.
+- `src/server/domain/runtime/` — registration, runtime state and capability evidence ownership.
+- `src/server/application/runtime/` — discovery, probe, capability and registration use cases.
+- `src/server/infrastructure/runtime-adapters/` — local runtime CLI adapters and fake adapters; process access stays backend-owned.
+- `src/server/http/` — named, allow-listed same-origin API operations for runtime commands.
+- `src/client/features/runtime/` — browser presentation and API/event consumption only.
+- `src/shared/contracts/` — shared API envelopes and event contracts; MOD-01 retains ownership of its DTO fields.
+- The local backend owns CLI discovery, capability checks, process access and SQLite operations. The browser has no direct process, filesystem or database access.
 
 ## 3. Public interfaces
 
@@ -63,18 +65,18 @@ type CapabilityReport = {
 
 Every evidence source and timestamp is owner-produced. `evidence: []` or an unknown/pending status never means supported. `Lifecycle` is persisted by MOD-01; runtime capability state is independently verified and never inferred from the runtime name or executable detection.
 
-Named use cases:
+Named browser API operations:
 
-- `RuntimeDiscoverRequest` / `RuntimeRegisterRequest`: payload contains a discovery request or manual executable path/source metadata.
-- `RuntimeProbeRequest`: `{ runtimeId: RuntimeId }`.
-- `RuntimeCapabilitiesRequest`: `{ runtimeId: RuntimeId }`.
-- Responses use `IpcResult<RuntimeDescriptor[] | RuntimeDescriptor | RuntimeProbe | CapabilityReport>`.
+- `runtime.discover` and `runtime.register`: payload contains a discovery request or manual executable path/source metadata.
+- `runtime.probe`: `{ runtimeId: RuntimeId }`.
+- `runtime.capabilities`: `{ runtimeId: RuntimeId }`.
+- Side-effecting operations use `ApiRequest<T>`; responses use `ApiResult<RuntimeDescriptor[] | RuntimeDescriptor | RuntimeProbe | CapabilityReport>`.
 
-The exact `IpcRequest<T>`, `IpcResult<T>`, `EvidenceRef`, `DomainEvent<T>` and `ErrorEnvelope` forms are consumed from `docs/design/contracts.md`; MOD-01 does not redefine them.
+The exact `ApiRequest<T>`, `ApiResult<T>`, `EvidenceRef`, `DomainEvent<T>` and `ErrorEnvelope` forms are consumed from `docs/design/contracts.md`; MOD-01 does not redefine them. The browser treats only an owner-committed `ok: true` result with verified evidence as success; API delivery or event receipt alone does not establish a state change.
 
 ## 4. State/data/persistence
 
-MOD-01 owns runtime identity and `CapabilityEvidence`. Discovery creates or updates a runtime registration; registration edit preserves prior evidence and probe timestamps. State and append-only evidence events are committed in the same SQLite transaction.
+MOD-01 owns runtime identity and `CapabilityEvidence`. Discovery creates or updates a runtime registration; registration edit preserves prior evidence and probe timestamps. The local backend commits state and append-only evidence events in the same SQLite transaction before returning a successful API result or publishing events.
 
 Supported baseline:
 
@@ -86,17 +88,19 @@ The lifecycle follows the shared map: unregistered → discovered/registered; di
 
 ## 5. Behavior sequence
 
-1. Preload sends an allow-listed `IpcRequest` to discover or manually register.
-2. Main validates the payload and command idempotency, discovers or records the executable, and runs only explicitly implemented checks.
-3. MOD-01 commits runtime state/evidence and emits owner-sourced `DomainEvent` records.
-4. Main calls probe/capability checks and stores verified/pending/unknown evidence.
-5. Preload/main return an `IpcResult` containing descriptors or error evidence. Unknown runtime capability remains unavailable in renderer state.
+1. The browser sends a named same-origin `runtime.discover` or `runtime.register` request with the shared API envelope and stable command/correlation IDs where applicable.
+2. The local backend validates the payload and command idempotency, discovers or records the executable, and runs only explicitly implemented checks against the local runtime.
+3. MOD-01 commits runtime state/evidence and emits owner-sourced `DomainEvent` records before publication.
+4. The backend performs probe/capability checks and stores verified/pending/unknown evidence; the browser can request the resulting owner state through the named API.
+5. The backend returns an `ApiResult` containing committed descriptors or error evidence. The browser consumes owner-sourced events and reconciles unknown command outcomes through the API using the same `commandId`; unknown runtime capability remains unavailable in browser state.
+
+Event delivery is server-to-browser and uses the transport selected by the implementation plan (SSE or another browser-supported option). Reconnect/replay deduplicates by `eventId`; browser disconnect neither stops a runtime nor proves a command failed or succeeded.
 
 Sequence for unsupported runtime:
 
 - `discover/register → probe → capability report`
 - Probe may return `unknown/error/authentication_required`.
-- Main does not call `RuntimeAdapter.startSession`; MOD-05 disables start and presents the missing evidence/next action.
+- The local backend does not call `RuntimeAdapter.startSession`; MOD-05 disables start and presents the missing evidence/next action.
 
 ## 6. Error/permission/recovery
 

@@ -10,10 +10,12 @@
 
 ## 2. Components/files
 
-- `src/main/domain/agents/` — active configuration, immutable snapshot and lifecycle validation.
-- `src/main/application/agents/` — create/edit/copy/enable/disable/delete use cases.
-- `src/main/ipc/` — allow-listed agent commands.
-- MOD-02 consumes runtime capability evidence but does not read runtime processes directly.
+- `src/server/domain/agents/` — active configuration, immutable snapshot and lifecycle validation.
+- `src/server/application/agents/` — create/edit/copy/enable/disable/delete use cases.
+- `src/server/http/` — named, allow-listed same-origin API operations for agent commands.
+- `src/client/features/agents/` — browser presentation and API/event consumption only.
+- `src/shared/contracts/` — shared API envelopes and event contracts; MOD-02 retains ownership of its DTO fields.
+- MOD-02 consumes runtime capability evidence through backend-owned MOD-01 use cases; it does not read runtime processes directly. SQLite persistence is local-backend-owned.
 
 ## 3. Public interfaces
 
@@ -82,11 +84,13 @@ Run concurrency is owned by MOD-07 and must be explicitly user-confirmed per run
 
 `AgentSnapshot` is the only run/session copy of agent configuration. `RuntimeId`, projectId and the run reference remain canonical IDs. MOD-02 does not define MOD-07 `Run`, `RunControlOutcome`, `RetryOutcome` or `StartRunInput`.
 
-Use cases return `IpcResult<AgentConfig>` or `IpcResult<AgentCompatibilityResult>` and emit owner-sourced `DomainEvent<AgentConfig | AgentSnapshot>` records.
+Named browser API operations include `agent.create`, `agent.update`, `agent.copy`, `agent.enable`, `agent.disable`, `agent.delete` and `agent.compatibility`. Side-effecting requests use `ApiRequest<T>` and use cases return `ApiResult<AgentConfig>` or `ApiResult<AgentCompatibilityResult>`. They emit owner-sourced `DomainEvent<AgentConfig | AgentSnapshot>` records through the backend event publisher. The shared envelope and event fields come from `docs/design/contracts.md`; MOD-02 does not redefine them.
+
+The browser treats `ok: true` as success only after owner state and its evidence have committed. For an unknown outcome it reconciles through the named API using the original `commandId`; event delivery is not proof of persistence. Event transport remains open as specified in `docs/design/contracts.md`.
 
 ## 4. State/data/persistence
 
-Configuration lifecycle is draft → active/deleted; active ⇄ disabled; active/disabled → deleted only when history is preserved. A snapshot is created and immediately immutable. Editing creates a new configuration row/value and leaves snapshots unchanged.
+Configuration lifecycle is draft → active/deleted; active ⇄ disabled; active/disabled → deleted only when history is preserved. A snapshot is created and immediately immutable. Editing creates a new configuration row/value and leaves snapshots unchanged. The local backend owns SQLite transactions for configuration, snapshot and related owner events.
 
 Deletion/copy semantics:
 
@@ -96,12 +100,13 @@ Deletion/copy semantics:
 
 ## 5. Behavior sequence
 
-1. User submits create/update through preload.
-2. Main validates required name, role/instructions where execution is enabled and runtime ID.
-3. MOD-02 calls MOD-01 capability evidence and resolves compatibility.
-4. For supported configuration, main saves active/draft configuration.
-5. For unknown or unsupported capability, main rejects or warns as specified; it never alters runtime/model/skill configuration.
+1. The browser submits a named same-origin `agent.create` or `agent.update` API request.
+2. The local backend validates the request and required name, role/instructions where execution is enabled and runtime ID.
+3. MOD-02 calls the backend-owned MOD-01 capability use case and resolves compatibility.
+4. For supported configuration, the local backend saves active/draft configuration.
+5. For unknown or unsupported capability, the local backend rejects or warns as specified; it never alters runtime/model/skill configuration.
 6. On run/session start, MOD-02 captures a snapshot plus the runtime/capability evidence that authorized start. Snapshot capture and run/session start records commit together when that module's owner supplies the transaction.
+7. The backend returns `ApiResult` only after the owner transaction commits and publishes owner events to the browser. The browser deduplicates events by `eventId`; transport or browser disconnect does not imply a configuration or runtime transition.
 
 ## 6. Error/permission/recovery
 

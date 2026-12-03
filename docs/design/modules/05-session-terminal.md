@@ -10,11 +10,13 @@
 
 ## 2. Components/files
 
-- `src/main/domain/sessions/` — session identity and lifecycle evidence.
-- `src/main/application/sessions/` — create, continue, stop, rename and archive use cases.
-- `src/main/infrastructure/runtime-adapters/` — adapter process/output/stop implementation.
-- `src/main/ipc/` — allow-listed session/output/stop subscriptions.
-- `src/renderer/features/session-terminal/` — presentation and subscriptions only.
+- `src/server/domain/sessions/` — session identity and lifecycle evidence.
+- `src/server/application/sessions/` — create, continue, stop, rename and archive use cases.
+- `src/server/infrastructure/runtime-adapters/` — local runtime process/output/stop implementation.
+- `src/server/http/` — named, allow-listed same-origin API operations for session commands and queries.
+- `src/client/features/session-terminal/` — browser presentation and event-stream consumption only.
+- `src/shared/contracts/` — shared API envelopes and event contracts; MOD-05 retains ownership of its DTO fields.
+- The local backend owns runtime process lifecycle, output collection, workspace/permission checks and SQLite operations. The browser cannot spawn processes, read arbitrary files or access the database.
 
 ## 3. Public interfaces
 
@@ -89,6 +91,8 @@ type CreateSessionInput = Omit<StartSessionInput, "sessionId" | "correlationId">
 
 The adapter contract uses `RuntimeId`, `RuntimeDescriptor`, `RuntimeProbe`, `CapabilityReport`, `StartSessionInput`, `RuntimeSessionHandle`, `RuntimeOutputEvent`, `StopSessionInput` and `RuntimeStopResult` exactly. `RunId` remains a canonical reference only; MOD-05 never defines MOD-07 Run fields.
 
+Named browser API operations include `session.start`, `session.get`, `session.continue`, `session.stop`, `session.rename` and `session.archive`. Side-effecting operations use `ApiRequest<T>`; reads use the same `ApiResult<T>` response envelope. Session output/state events are published from the backend using `DomainEvent<T>`; the shared envelopes/event fields are defined in `docs/design/contracts.md`, not redefined here. The browser treats only committed owner state and verified evidence in an `ApiResult` as command success.
+
 ## 4. State/data/persistence
 
 Shared session transitions: creating → running/waiting/failed/cancelled/stopped; running ⇄ waiting only through runtime/owner evidence; running/waiting → stopped/failed/cancelled; stopped/failed/cancelled → archived. `archived` is terminal.
@@ -103,16 +107,17 @@ Output is paginated/cursor bounded. Persistence and UI state use owner eventId/s
 
 P0 vertical sequence:
 
-1. MOD-01 discovers/probes runtime and returns verified capability.
+1. MOD-01 discovers/probes runtime and returns verified capability through the local backend.
 2. MOD-02 validates agent config and captures an immutable snapshot only when a run/session owner explicitly starts it.
 3. MOD-03 validates project/workspace and scope; MOD-04 validates project/task/required dependencies.
-4. User intent enters preload as `IpcRequest<StartSessionInput>` with command/correlation IDs.
-5. Main checks agent runtime compatibility, baseline `start`, project scope, task association and run confirmation if session belongs to a run.
-6. MOD-05 writes/commits `creating`, calls `RuntimeAdapter.startSession`, and publishes only after commit.
+4. The browser sends a named same-origin `session.start` API request with `ApiRequest<StartSessionInput>` and stable command/correlation IDs.
+5. The local backend checks agent runtime compatibility, baseline `start`, project scope, task association and run confirmation if session belongs to a run.
+6. MOD-05 writes/commits `creating`, calls the local `RuntimeAdapter.startSession`, and publishes only after commit.
 7. Runtime handle and verified output evidence update `running/waiting/failed`; state output is separate from task/run state.
-8. `stopSession` transitions by stop evidence, not UI disconnect or process text.
+8. A named `session.stop` API request calls `RuntimeAdapter.stopSession`; the session transitions only by returned stop evidence, not browser disconnect or process text.
+9. The backend returns `ApiResult` only after the owner outcome is committed, then publishes owner events. The browser consumes events with `eventId` deduplication and uses `session.get`/owner reconciliation after reconnect or an unknown command outcome.
 
-Renderer components receive only allow-listed results/subscriptions and render session state, output, linkages and unavailable actions.
+Browser components receive only allow-listed API results and server-to-browser events and render session state, output, linkages and unavailable actions. Event transport remains open for the implementation plan (SSE or another browser-supported option).
 
 ## 6. Error/permission/recovery
 
@@ -120,7 +125,9 @@ Stable outcomes include `SESSION_START_CAPABILITY_UNKNOWN`, `SESSION_START_CAPAB
 
 `stop` is available only for verified capability. `continue/resume` is P0 only when verified; P1 fork/pause/resume is displayed disabled/unknown until capability evidence exists. Scheduler pause in MOD-07 never implies session pause.
 
-On disconnect, MOD-16 publishes a disconnected/unknown connection/recovery projection while MOD-05 retains the last owner-verified session lifecycle and evidence. Reconnection reconciles the projection and owner state; it never creates duplicate state events or changes task/run completion and does not add a disconnected or unknown state to MOD-05 session lifecycle.
+On browser or event-stream disconnect, MOD-16 publishes a disconnected/unknown connection/recovery projection while MOD-05 retains the last owner-verified session lifecycle and evidence. A disconnected browser is not a stop request and does not stop or prove termination of a runtime process. Reconnection reconciles the projection and owner state through the API; it never creates duplicate state events or changes task/run completion and does not add a disconnected or unknown state to MOD-05 session lifecycle.
+
+If a side-effecting session command times out or its response is lost, the browser does not infer failure or success. It reconciles authoritative session state through the named API; replay of the same side effect uses the original `commandId`, so the backend returns the same committed outcome without executing the operation twice. `stop` is shown as successful only with committed stop outcome and runtime/session evidence.
 
 Destructive or out-of-workspace continuation/commands are blocked by MOD-09 approval. MOD-05 has no shell execution interface or default process fallback.
 

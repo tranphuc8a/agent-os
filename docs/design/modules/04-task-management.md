@@ -10,10 +10,12 @@
 
 ## 2. Components/files
 
-- `src/main/domain/tasks/` — task, dependency and acceptance state machines plus DAG validation.
-- `src/main/application/tasks/` — create/edit/list/status/evidence use cases.
-- `src/main/ipc/` — allow-listed task commands.
-- MOD-04 emits task state/evidence events and exposes projections to MOD-07/MOD-08.
+- `src/server/domain/tasks/` — task, dependency and acceptance state machines plus DAG validation.
+- `src/server/application/tasks/` — create/edit/list/status/evidence use cases.
+- `src/server/http/` — named, allow-listed same-origin API operations for task commands.
+- `src/client/features/tasks/` — browser presentation and API/event consumption only.
+- `src/shared/contracts/` — shared API envelopes and event contracts; MOD-04 retains ownership of its DTO fields.
+- MOD-04 emits task state/evidence events and exposes owner-sourced projections to MOD-07/MOD-08. The local backend owns authorization and SQLite operations; the browser cannot write task state directly.
 
 ## 3. Public interfaces
 
@@ -87,6 +89,8 @@ type AcceptanceEvidenceInput = {
 
 `attemptId` is a canonical MOD-07 identity reference and is never redefined by MOD-04. MOD-04 may reference a linked attempt/run/session ID in state/evidence payloads but does not own their DTO fields or lifecycle.
 
+Named browser API operations include `task.create`, `task.update`, `task.list`, `task.setStatus`, `task.addDependency` and `task.addAcceptanceEvidence`. Side-effecting requests use `ApiRequest<T>` and return the shared `ApiResult<T>` envelope; read operations also return `ApiResult<T>`. The backend publishes committed owner `DomainEvent<T>` records to the browser event stream; event transport remains open as specified in `docs/design/contracts.md`. Module DTO fields remain owned here, and shared envelopes/events are consumed from `docs/design/contracts.md`.
+
 ## 4. State/data/persistence
 
 Task transitions follow `docs/design/contracts.md`. Terminal task states do not transition backward. Retry belongs to MOD-07 and creates a linked attempt rather than mutating terminal task history.
@@ -108,12 +112,13 @@ Acceptance:
 
 ## 5. Behavior sequence
 
-1. Main validates task/project/agent IDs and writes task and initial criteria.
+1. The local backend validates task/project/agent IDs and writes task and initial criteria.
 2. Dependency add/edit use is acyclic-checked with complete project task graph.
 3. A new edge that creates any cycle is rejected and names all nodes in the cycle; no partial cycle is persisted.
 4. MOD-07 asks MOD-04 for prerequisite state before dispatch.
 5. Failed/unsatisfied/blocked prerequisites keep the dependent `blocked` until all prerequisites are satisfied; only definitive failure of the dependent task's own execution sets it to `failed`.
 6. Task completion is a MOD-04 use case that verifies all required criteria and commits task completion plus DomainEvents.
+7. The backend returns success only after the owner transaction commits, then publishes owner events. If the browser receives no definitive result, it reconciles current owner state through the named API with the original `commandId` for a replayed side effect; it never treats delivery or an event alone as task success.
 
 ## 6. Error/permission/recovery
 
