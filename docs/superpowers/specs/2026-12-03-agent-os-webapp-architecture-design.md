@@ -1,8 +1,8 @@
 # Agent OS Local Webapp Architecture Design
 
-**Date:** 2026-12-03  
-**Status:** Draft — requires user approval before updating the technical design set  
-**Supersedes, if approved:** the Electron deployment/process-boundary decisions in [the approved technical design](2026-12-01-agent-os-technical-design.md), [shared architecture](../../design/architecture.md), and related contracts/module designs. Product requirements remain authoritative and unchanged.
+**Date:** 2026-12-03
+**Status:** Approved — documentation migration complete
+**Supersedes:** the Electron deployment/process-boundary decisions in [the approved technical design](2026-12-01-agent-os-technical-design.md), [shared architecture](../../design/architecture.md), and related contracts/module designs. Product requirements remain authoritative and unchanged.
 
 ## Intent
 
@@ -138,6 +138,6 @@ The architecture transition requires a coordinated documentation update; changin
 - Select SQLite driver, migration mechanism, and event-loop/worker strategy.
 - Map every current Electron/preload/IPC reference in the architecture and module-design documents to the new web boundaries without changing product requirements.
 
-## Approval gate
+## Approval and implementation gate
 
-This design proposes a change to the selected deployment architecture. Do not update the existing technical-design set or start an implementation plan until the user approves this document. After approval, create an implementation plan for the documentation migration and its validation; do not silently alter product requirements or start application implementation.
+The user approved this design, and the documentation migration is complete; the technical-design set now reflects this architecture. This approval covers the architecture decision and documentation migration only. Application implementation remains out of scope until a separate implementation plan is prepared and approved. Product requirements remain unchanged.
