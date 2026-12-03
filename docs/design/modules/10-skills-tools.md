@@ -11,11 +11,12 @@
 
 Future implementation locations, not currently scaffolded:
 
-- `src/main/domain/tools/skill-tool-registry.ts` — future registry records and validation.
-- `src/main/domain/tools/tool-assignment.ts` — future agent/project/workflow assignment references.
-- `src/main/application/tools/tool-use-cases.ts` — future import, enable/disable, discovery and assignment commands.
-- `src/main/infrastructure/tools/` — future runtime or executable adapters; must not be considered capable until evidence is verified.
-- `src/main/ipc/tool-handlers.ts` — future allow-listed typed IPC only.
+- `src/server/domain/tools/skill-tool-registry.ts` — future registry records and validation.
+- `src/server/domain/tools/tool-assignment.ts` — future agent/project/workflow assignment references.
+- `src/server/application/tools/tool-use-cases.ts` — future import, enable/disable, discovery and assignment commands.
+- `src/server/infrastructure/tools/` — future runtime or executable adapters; must not be considered capable until evidence is verified.
+- `src/server/http/tool-handlers.ts` — future named, allow-listed same-origin API operations.
+- `src/client/features/skills-tools/` — future browser presentation and API/event consumption only.
 
 MOD-10 owns future skill/tool registry and assignment definitions. MOD-02 owns agent identity and agent assignment/snapshot semantics, MOD-07 owns run identity and run policy, MOD-09 owns permission/approval, and MOD-16 owns persistence/recovery mechanics.
 
@@ -70,7 +71,9 @@ type ToolInvocation = {
 };
 ```
 
-These interfaces reuse `IpcRequest<T>`, `IpcResult<T>`, `DomainEvent<T>`, `EvidenceRef`, `ErrorEnvelope`, and canonical entity IDs from [shared contracts](../contracts.md). They do not redefine MOD-07 `Run` fields or any canonical Run/Session/Task/Agent DTO.
+These interfaces reuse `ApiRequest<T>`, `ApiResult<T>`, `DomainEvent<T>`, `EvidenceRef`, `ErrorEnvelope`, and canonical entity IDs from [shared contracts](../contracts.md). They do not redefine MOD-07 `Run` fields or any canonical Run/Session/Task/Agent DTO.
+
+Named browser API operations include `skills-tools.register`, `skills-tools.assignment.set`, `skills-tools.invoke`, `skills-tools.get` and `skills-tools.list`. Side-effecting operations use `ApiRequest<T>` and return `ApiResult<T>`; read operations use `ApiResult<T>`. All browser inputs are untrusted and are validated and authorized by `src/server` before dispatch. The browser UI receives opaque secret references and evidence only, never secret values or local integration capabilities.
 
 ## 4. State/data/persistence
 

@@ -10,11 +10,12 @@
 
 Future implementation locations:
 
-- `src/main/domain/memory/memory-record.ts` — future memory source/scope lifecycle.
-- `src/main/domain/memory/context-selection.ts` — future source candidate and selection records.
-- `src/main/application/memory/context-use-cases.ts` — future selection and inspection commands.
-- `src/main/infrastructure/memory/` — future storage/retrieval implementation.
-- `src/main/ipc/memory-handlers.ts` — future allow-listed typed IPC.
+- `src/server/domain/memory/memory-record.ts` — future memory source/scope lifecycle.
+- `src/server/domain/memory/context-selection.ts` — future source candidate and selection records.
+- `src/server/application/memory/context-use-cases.ts` — future selection and inspection commands.
+- `src/server/infrastructure/memory/` — future storage/retrieval implementation.
+- `src/server/http/memory-handlers.ts` — future named, allow-listed same-origin API operations.
+- `src/client/features/memory-context/` — future browser presentation and API/event consumption only.
 
 MOD-13 owns future memory/context-source selection records. It does not own task, agent, run or session state. MOD-02 owns agent configuration/snapshots, MOD-04 task scope, MOD-06 handoff content, MOD-07 run identity/control, MOD-09 permission, MOD-16 persistence and MOD-08 presentation.
 
@@ -69,7 +70,9 @@ type ContextSelection = {
 };
 ```
 
-These are future module-owned fields. They reuse shared envelopes/evidence/errors/IDs and do not redefine MOD-07 `Run`, MOD-04 `Task`, MOD-05 `Session`, or MOD-02 `AgentSnapshot` DTO fields.
+These are future module-owned fields. They reuse shared `ApiRequest<T>`, `ApiResult<T>`, `DomainEvent<T>`, evidence, error and canonical-ID contracts and do not redefine MOD-07 `Run`, MOD-04 `Task`, MOD-05 `Session`, or MOD-02 `AgentSnapshot` DTO fields.
+
+Named browser API operations include `memory.record.get`, `memory.record.list`, `memory.select`, and `context.selection.get`. Selection is a future side-effecting or derived operation using `ApiRequest<T>` where it commits a selection, and reads use `ApiResult<T>`. Browser inputs are untrusted and are validated and permission-checked by `src/server`.
 
 ## 4. State/data/persistence
 

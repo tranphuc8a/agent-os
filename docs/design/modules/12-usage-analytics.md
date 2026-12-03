@@ -9,12 +9,13 @@
 
 ## 2. Components/files
 
-- `src/main/domain/usage/usage-record.ts` — P0 usage state and classification.
-- `src/main/domain/usage/usage-ingestion.ts` — runtime/provider record validation and reconciliation.
-- `src/main/application/usage/usage-use-cases.ts` — ingest/query usage for P0 reporting.
-- `src/main/infrastructure/runtime-adapters/usage-adapter.ts` — adapter-specific extraction only; no synthesized official measurement.
-- `src/main/infrastructure/sqlite/usage-repository.ts` — transactional usage persistence.
-- `src/main/ipc/usage-handlers.ts` — allow-listed typed queries; no unverified usage value is returned.
+- `src/server/domain/usage/usage-record.ts` — P0 usage state and classification.
+- `src/server/domain/usage/usage-ingestion.ts` — runtime/provider record validation and reconciliation.
+- `src/server/application/usage/usage-use-cases.ts` — ingest/query usage for P0 reporting.
+- `src/server/infrastructure/runtime-adapters/usage-adapter.ts` — adapter-specific extraction only; no synthesized official measurement.
+- `src/server/infrastructure/sqlite/usage-repository.ts` — transactional usage persistence.
+- `src/server/http/usage-handlers.ts` — named, allow-listed same-origin capture/report operations.
+- `src/client/features/usage-analytics/` — browser API/event consumption and source-labeled presentation only.
 
 MOD-12 owns `UsageRecord` identity and classification. MOD-01 owns runtime identity/capability evidence, MOD-05 owns session context, MOD-07 owns canonical run context, MOD-04 owns task context, and MOD-16 owns persistence/recovery. MOD-12 must not depend on or redefine MOD-07 `Run` DTO fields.
 
@@ -81,7 +82,9 @@ type UsageCaptureResult =
     };
 ```
 
-This module owns only MOD-12 DTO fields. `UsageRecord` is the canonical usage record in [shared contracts](../contracts.md). `IpcRequest<T>`, `IpcResult<T>`, `DomainEvent<T>`, `EvidenceRef`, `ErrorEnvelope`, and canonical IDs remain shared.
+This module owns only MOD-12 DTO fields. `UsageRecord` is the canonical usage record in [shared contracts](../contracts.md). `ApiRequest<T>`, `ApiResult<T>`, `DomainEvent<T>`, `EvidenceRef`, `ErrorEnvelope`, and canonical IDs remain shared.
+
+Named browser API operations include `usage.capture`, `usage.record.get`, `usage.record.list`, `usage.run.report`, and `usage.reconcile`. Capture is a side-effecting operation using `ApiRequest<T>` and returns `ApiResult<UsageCaptureResult>` or an owner-defined API result shape; read operations use `ApiResult<T>`. Browser inputs are untrusted and are validated and authorized by `src/server`. The browser receives classification, provenance and evidence, but no unverified numeric usage claim.
 
 ## 4. P0 capture data and state rules
 

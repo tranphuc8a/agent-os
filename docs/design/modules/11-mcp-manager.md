@@ -10,11 +10,12 @@
 
 Future implementation locations:
 
-- `src/main/domain/mcp/mcp-server.ts` — future server records and connection state.
-- `src/main/domain/mcp/mcp-discovery.ts` — future discovery provenance and item state.
-- `src/main/application/mcp/mcp-use-cases.ts` — future register, connect, disconnect and discovery commands.
-- `src/main/infrastructure/mcp/` — future transport implementation, no direct renderer process access.
-- `src/main/ipc/mcp-handlers.ts` — future allow-listed typed IPC.
+- `src/server/domain/mcp/mcp-server.ts` — future server records and connection state.
+- `src/server/domain/mcp/mcp-discovery.ts` — future discovery provenance and item state.
+- `src/server/application/mcp/mcp-use-cases.ts` — future register, connect, disconnect and discovery commands.
+- `src/server/infrastructure/mcp/` — future transport implementation; browser access is not direct.
+- `src/server/http/mcp-handlers.ts` — future named, allow-listed same-origin API operations.
+- `src/client/features/mcp-manager/` — future browser presentation and API/event consumption only.
 
 MOD-11 owns future MCP server/discovery records. MOD-09 owns permission/approval, MOD-10 owns future tool assignment for discovered tools, MOD-01 owns runtime evidence, and MOD-16 owns persistence/recovery.
 
@@ -65,7 +66,9 @@ type McpInvocation = {
 };
 ```
 
-These DTOs reuse shared contracts. A server registration must not store or expose a secret value in `transportMetadata`, events or UI/log payloads; only opaque secret references are permitted by this design. Concrete storage policy (OS keychain, encryption or external runtime-owned credentials) remains deferred.
+These DTOs reuse shared `ApiRequest<T>`, `ApiResult<T>`, `DomainEvent<T>`, `EvidenceRef`, `ErrorEnvelope`, and canonical IDs contracts. Named browser API operations include `mcp.register`, `mcp.connect`, `mcp.disconnect`, `mcp.discovery.run`, `mcp.invoke` and `mcp.status.get`. Side-effecting operations use `ApiRequest<T>` and return `ApiResult<T>`; reads use `ApiResult<T>`. All browser inputs are untrusted and are validated and authorized by `src/server`.
+
+A server registration must not store or expose a secret value in `transportMetadata`, events or UI/log payloads; only opaque secret references are permitted by this design. Concrete storage policy (OS keychain, encryption or external runtime-owned credentials) remains deferred.
 
 ## 4. State/data/persistence
 
@@ -78,7 +81,7 @@ These DTOs reuse shared contracts. A server registration must not store or expos
 ## 5. Future behavior sequence
 
 1. The user registers an MCP server and confirms configuration/connect intent.
-2. Main validates source/transport metadata and resolves secret references without exposing them to renderer/events/logs.
+2. The local backend validates source/transport metadata and resolves secret references without exposing them to browser payloads, events or logs.
 3. Connect state is `connecting` until server evidence verifies `connected`. Timeout/refusal/auth failure becomes `failed` or `unknown`, never fallback-connected.
 4. Discovery runs only after verified connection evidence. Each tool/resource/prompt keeps its source and discovery timestamp.
 5. MOD-09 binds permissions to exact agent/project/action/resource context when assignment is requested. Grant revocation or scope change does not retain an implicit grant.
