@@ -4,6 +4,7 @@ import { NotFoundPage } from "../routes/NotFoundPage.js";
 import { AgentsPage } from "../features/agents/AgentsPage.js";
 import { PlaceholderPage } from "../routes/PlaceholderPage.js";
 import { ProjectsRoute } from "../features/projects/ProjectsPage.js";
+import { TasksRoute } from "../features/tasks/TasksPage.js";
 import { AppLayout } from "./AppLayout.js";
 import { PAGES, type PageDefinition } from "./navigation.js";
 
@@ -13,6 +14,8 @@ function pageElement(page: PageDefinition) {
       return <OverviewPage />;
     case "projects":
       return <ProjectsRoute />;
+    case "tasks":
+      return <TasksRoute />;
     case "agents":
       return <AgentsPage />;
     default:

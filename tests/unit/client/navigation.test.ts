@@ -67,6 +67,7 @@ describe("navigation table", () => {
     expect(PAGES.filter((page) => !page.placeholder).map((page) => page.id)).toEqual([
       "overview",
       "projects",
+      "tasks",
       "agents",
     ]);
   });
