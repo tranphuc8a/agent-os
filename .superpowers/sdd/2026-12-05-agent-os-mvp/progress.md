@@ -40,10 +40,22 @@ Plan: docs/superpowers/plans/2026-12-05-agent-os-mvp-implementation.md
 - Task không có tiêu chí bắt buộc: hiện bị từ chối `completed` (theo "hoàn tất chỉ khi có bằng chứng đã xác minh").
 
 ### Bàn giao kỹ thuật cho phiên sau
-- Số migration đã dùng: 1–5 (6 là số kế tiếp). Quy ước worktree: `.claude/worktrees/<tên>` (đã exclude cục bộ, ESLint bỏ qua), mỗi agent một worktree + một nhánh, PM cherry-pick vào nhánh slice sau khi verify độc lập.
+- Số migration đã dùng: 1–6 (7 là số kế tiếp; B3 dùng 7). Quy ước worktree: `.claude/worktrees/<tên>` (đã exclude cục bộ, ESLint bỏ qua), mỗi agent một worktree + một nhánh, PM cherry-pick vào nhánh slice sau khi verify độc lập.
 - Máy tải cao ⇒ test tích hợp có thể timeout 5s ở test đầu mỗi file; chạy lại với `--testTimeout=60000` để phân biệt tải với lỗi thật.
 - Khoảng trống contract: `ErrorEnvelope` chưa có `details` có cấu trúc (client tự tính đường chu trình); `ApiClientError` không mang message server; chưa có sửa/xóa tiêu chí và dependency; `EvidenceRef` không có ghi chú văn bản.
 - Hợp đồng cho MOD-05/07/14 khi gọi guard: dùng đúng `canonicalPath`, mở với `O_NOFOLLOW` và kiểm lại sau khi mở (TOCTOU); `defaultProjectId` của agent đã được kiểm tra với MOD-03.
+
+## Phase 2 / Slice B — nhánh `phase2/slice-b` (đang làm)
+- [x] ADR 0009 (Gemini + Antigravity), ADR 0010 (bước `prepare` bất đồng bộ)
+- [x] B2a lớp chạy tiến trình an toàn: spawn không shell, env allow-list, đọc dòng có giới hạn, dừng cây tiến trình có bằng chứng, parser stream-json Claude (`src/server/infrastructure/process/`)
+- [x] B1 MOD-01 server: runtime registry, discover/register/probe, bằng chứng capability append-only, rule `ready` cần bằng chứng verified cho start/output/stop — migration 6
+- [ ] B3 lõi session server MOD-05 (migration 7, supervisor, port runtime, fake) — đang chạy
+- [ ] B4 trang Runtime UI — đang chạy
+- [ ] B3b adapter Claude Code thật + kiểm chứng capability do người dùng kích hoạt (có cảnh báo chi phí ~0,005 USD)
+- [ ] B5 trang Sessions UI (demo D2)
+- Kiểm tra bản gộp B1+B2a: lint 0 warning, typecheck, build, 1207 test xanh 2 lần
+- Chưa kiểm chứng: Windows (chỉ giả lập; chờ CI), `--safe-mode` với tài khoản đã đăng nhập, định dạng `claude auth status` thật, Gemini/agy
+- Khoảng trống ghi nhận: env policy cho `ANTHROPIC_API_KEY`; `runFixedCommand` (B1) chỉ kill tiến trình con, nên thay bằng lớp process B2a khi nối; chưa có API đọc lịch sử `runtime_checks`; tiến trình `detached` còn sống nếu backend crash (MOD-16 xử lý)
 
 ## Backlog ghi nhận từ review
 - Test điều kiện `process.platform` cho Windows (spawn/kill) ở Slice B
