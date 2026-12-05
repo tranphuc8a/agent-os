@@ -45,6 +45,18 @@
 - Review bảo mật (`codeguard-security-*`, `security-review`) và review kiến trúc toàn nhánh.
 - Ma trận FR → test → commit; đóng gói lệnh chạy Linux/Windows; tài liệu chạy thử.
 
+## Mốc demo sớm (owner nghiệm thu song song)
+Khởi chạy bằng một cú click: `start.sh` (Linux) hoặc `start.bat` (Windows). Cả hai tự cài dependency, build khi mã nguồn đổi, chạy service, mở trình duyệt; log hiển thị trong chính cửa sổ terminal đó.
+
+| Demo | Nội dung xem được | Gắn với |
+|---|---|---|
+| **D0** | Mở app, khung điều hướng UI-001, trạng thái backend/kết nối | cuối Phase 0–1 |
+| **D1** | Trang Runtime: phát hiện Claude Code, phiên bản, capability (unknown/verified); Project + Task (bảng trạng thái, phụ thuộc) | Slice A + B (phần discovery) |
+| **D2** | Tạo Agent, mở Session với Claude Code, xem output realtime, stop | Slice B |
+| **D3** | Run nhiều agent có task/dependency trên canvas, approval, pause/resume/stop | Slice C + D + E |
+| **D4** | Kịch bản end-to-end spec §13, báo cáo cuối, khôi phục sau restart | Phase 3 |
+Mỗi demo: PM báo owner kèm hướng dẫn xem và phần chưa làm; phản hồi của owner được ghi vào tracker và điều chỉnh backlog trước slice kế tiếp.
+
 ## Phase 4 — Sau MVP (chờ owner quyết)
 Skills/tools (MOD-10), MCP (MOD-11), usage báo cáo/ngân sách, memory (MOD-13), artifact versioning, visual workflow editor (nền React Flow).
 

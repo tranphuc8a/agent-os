@@ -21,4 +21,5 @@ We will viết adapter Gemini theo cùng `RuntimeAdapter`, nhưng capability c�
 - Revisit khi: owner đăng ký gói hoặc free tier xác nhận dùng được cho headless.
 
 ## Evidence
-- `docs/spikes/2026-12-05-runtime-cli-spike.md` (đang thực hiện).
+- `docs/spikes/2026-12-05-runtime-cli-spike.md`.
+- Phát hiện spike (2026-12-05, nguồn Google, chưa tự xác minh): từ 2026-06-18 Gemini CLI không còn phục vụ người dùng free đăng nhập Google; nhóm này chuyển sang Antigravity CLI (`agy`). Gemini CLI còn dùng được với Code Assist Standard/Enterprise và API key trả phí; API key miễn phí của AI Studio chưa rõ. Cần quyết định sản phẩm: giữ "Gemini CLI" hay thay/thêm `agy` trong FR-003.
