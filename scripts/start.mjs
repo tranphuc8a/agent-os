@@ -39,7 +39,8 @@ let bootstrapUrlPrinted = false;
 function printBootstrapUrl(reason) {
   if (bootstrapUrlPrinted) return;
   bootstrapUrlPrinted = true;
-  log(`${reason} Mở URL này trong trình duyệt (chỉ dùng được một lần, không chia sẻ): ${bootstrapUrl}`);
+  log(`${reason} Mở liên kết dưới đây trong trình duyệt (chỉ dùng được một lần, không chia sẻ):`);
+  console.log(bootstrapUrl);
 }
 const stamp = join(root, 'dist', '.build-stamp');
 const serverEntry = join(root, 'dist', 'server', 'server', 'bootstrap', 'main.js');
@@ -102,7 +103,12 @@ ensureDeps();
 ensureBuild();
 if (!existsSync(serverEntry)) fail(`Không thấy ${serverEntry} sau khi build.`);
 
-log(`Khởi động service tại ${url} (Ctrl+C để dừng)`);
+const alreadyServing = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1500) }).then(() => true, () => false);
+if (alreadyServing) {
+  fail(`Cổng ${port} đã có một service đang chạy (thường là lần chạy trước chưa dừng). Dừng lần chạy trước rồi chạy lại; nếu không, liên kết khởi động mới sẽ không dùng được.`);
+}
+
+log(`Khởi động service ở cổng ${port} (Ctrl+C để dừng)`);
 // Chạy node trực tiếp (không qua npm/shell) để tín hiệu dừng tới đúng tiến trình service.
 const server = spawn(process.execPath, [serverEntry], {
   stdio: 'inherit',
