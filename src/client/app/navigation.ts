@@ -9,6 +9,7 @@ export type PageId =
   | "projects"
   | "tasks"
   | "agents"
+  | "runtimes"
   | "sessions"
   | "runs"
   | "skills-tools"
@@ -85,6 +86,19 @@ export const PAGES: readonly PageDefinition[] = [
     outsideMvp: false,
     description:
       "Sẽ hiển thị cấu hình agent cùng bằng chứng capability của runtime đã phát hiện.",
+    placeholder: false,
+  },
+  {
+    id: "runtimes",
+    path: "/runtimes",
+    label: "Runtime",
+    moduleId: "MOD-01",
+    moduleName: "Runtime Manager",
+    priority: "P0",
+    sourcePriority: "P0",
+    outsideMvp: false,
+    description:
+      "Tìm, đăng ký và kiểm tra runtime cài trên máy cùng bằng chứng khả năng start/output/stop; khả năng chưa xác minh không bao giờ hiển thị như hỗ trợ.",
     placeholder: false,
   },
   {
