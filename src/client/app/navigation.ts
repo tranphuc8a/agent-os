@@ -71,8 +71,8 @@ export const PAGES: readonly PageDefinition[] = [
     sourcePriority: "P0",
     outsideMvp: false,
     description:
-      "Sẽ hiển thị task với trạng thái, người phụ trách, phụ thuộc và tiêu chí chấp nhận.",
-    placeholder: true,
+      "Task theo project với trạng thái, người phụ trách theo vai trò, phụ thuộc và tiêu chí nghiệm thu có bằng chứng.",
+    placeholder: false,
   },
   {
     id: "agents",
