@@ -321,7 +321,7 @@ describe("MOD-07 source scan", () => {
 
   it("reaches no shell, filesystem, process or timer; reads other modules only through read functions and a short list of files", () => {
     for (const file of orchestrationFiles) {
-      expect(importViolations(read(file), file.includes("/domain/")), rel(file)).toEqual([]);
+      expect(importViolations(read(file), rel(file).includes("/domain/")), rel(file)).toEqual([]);
     }
   });
 
