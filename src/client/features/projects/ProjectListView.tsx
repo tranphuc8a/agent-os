@@ -1,6 +1,13 @@
+import { Flex, Typography, type TableProps } from "antd";
 import { Link } from "react-router-dom";
 import type { Project, ProjectList } from "../../../shared/contracts/index.js";
+import { EmptyState } from "../../ui/EmptyState.js";
+import { LoadingBlock } from "../../ui/LoadingBlock.js";
+import { ResponsiveTable } from "../../ui/ResponsiveTable.js";
+import { SectionCard } from "../../ui/SectionCard.js";
 import { isFiltering } from "./ProjectFilterForm.js";
+import { LoadErrorAlert } from "./LoadErrorAlert.js";
+import { PathText } from "./PathText.js";
 import { AccessibilityBadge, LifecycleBadge } from "./StatusBadges.js";
 import type { LoadState } from "./loadState.js";
 import { describeProjectError, formatDateTime } from "./projectModel.js";
@@ -14,19 +21,52 @@ export const EMPTY_FILTERED_TEXT = "Không có project nào khớp với bộ l�
 export const STALE_TEXT = "Không làm mới được danh sách; dữ liệu bên dưới có thể đã cũ.";
 export const LIMIT_TEXT = `Chỉ hiển thị tối đa ${String(LIST_LIMIT)} project mới nhất; hãy dùng ô tìm kiếm để thu hẹp.`;
 
-function ProjectRow({ project }: { project: Project }) {
+export const describeCount = (count: number): string => `${String(count)} project, sắp xếp theo thay đổi gần nhất`;
+
+const checkedAt = (project: Project) => (
+  <time dateTime={project.accessibilityCheckedAt}>{formatDateTime(project.accessibilityCheckedAt)}</time>
+);
+
+/** Table layout (>= md). Secondary columns drop out below lg; the card layout keeps every fact. */
+export const PROJECT_COLUMNS: NonNullable<TableProps<Project>["columns"]> = [
+  {
+    key: "name",
+    title: "Tên",
+    rowScope: "row",
+    render: (_value, project) => (
+      <Link to={projectDetailPath(project.projectId)} className="projects-name">
+        {project.name}
+      </Link>
+    ),
+  },
+  {
+    key: "path",
+    title: "Đường dẫn workspace",
+    render: (_value, project) => <PathText path={project.workspacePath} compact />,
+  },
+  { key: "lifecycle", title: "Vòng đời", render: (_value, project) => <LifecycleBadge value={project.lifecycle} /> },
+  {
+    key: "accessibility",
+    title: "Truy cập workspace",
+    render: (_value, project) => <AccessibilityBadge value={project.accessibility} />,
+  },
+  { key: "checked", title: "Kiểm tra lúc", responsive: ["xl"], render: (_value, project) => checkedAt(project) },
+];
+
+/** Narrow layout (< md): one card per project with the same facts as the table. */
+export function ProjectCard({ project }: { project: Project }) {
   return (
-    <tr>
-      <th scope="row">
-        <Link to={projectDetailPath(project.projectId)}>{project.name}</Link>
-      </th>
-      <td><code className="projects-path">{project.workspacePath}</code></td>
-      <td><LifecycleBadge value={project.lifecycle} /></td>
-      <td><AccessibilityBadge value={project.accessibility} /></td>
-      <td>
-        <time dateTime={project.accessibilityCheckedAt}>{formatDateTime(project.accessibilityCheckedAt)}</time>
-      </td>
-    </tr>
+    <Flex vertical gap={6}>
+      <Link to={projectDetailPath(project.projectId)} className="projects-card__name">
+        {project.name}
+      </Link>
+      <Flex wrap gap={8}>
+        <LifecycleBadge value={project.lifecycle} />
+        <AccessibilityBadge value={project.accessibility} />
+      </Flex>
+      <PathText path={project.workspacePath} />
+      <Typography.Text type="secondary">Kiểm tra lúc {checkedAt(project)}</Typography.Text>
+    </Flex>
   );
 }
 
@@ -41,50 +81,36 @@ export function ProjectListView({ state, filters, onRetry }: ProjectListViewProp
   const projects = state.data?.projects ?? null;
   const filtering = isFiltering(filters);
   return (
-    <section className="card" aria-labelledby="project-list-heading">
-      <h2 id="project-list-heading">Danh sách project</h2>
-      {state.phase === "loading" && projects === null ? (
-        <p className="muted" role="status">{LOADING_TEXT}</p>
-      ) : null}
-      {state.phase === "loading" && projects !== null ? <p className="muted" role="status">{REFRESHING_TEXT}</p> : null}
-      {state.phase === "error" ? (
-        <div role="alert" className="result result--error">
-          <p>{describeProjectError(state.error)}</p>
-          {projects === null ? null : <p>{STALE_TEXT}</p>}
-          {state.error.kind === "session_required" ? null : (
-            <button type="button" className="btn btn--secondary" onClick={onRetry}>Thử lại</button>
-          )}
-        </div>
-      ) : null}
-      {projects !== null && projects.length === 0 && state.phase !== "loading" ? (
-        <p className="muted">{filtering ? EMPTY_FILTERED_TEXT : EMPTY_TEXT}</p>
-      ) : null}
-      {projects !== null && projects.length > 0 ? (
-        <>
-          <div className="table-wrap">
-            <table className="event-table projects-table">
-              <caption>
-                {String(projects.length)} project, sắp xếp theo thay đổi gần nhất
-              </caption>
-              <thead>
-                <tr>
-                  <th scope="col">Tên</th>
-                  <th scope="col">Đường dẫn workspace</th>
-                  <th scope="col">Vòng đời</th>
-                  <th scope="col">Truy cập workspace</th>
-                  <th scope="col">Kiểm tra lúc</th>
-                </tr>
-              </thead>
-              <tbody>
-                {projects.map((project) => (
-                  <ProjectRow key={project.projectId} project={project} />
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {projects.length >= LIST_LIMIT ? <p className="muted">{LIMIT_TEXT}</p> : null}
-        </>
-      ) : null}
-    </section>
+    <SectionCard title="Danh sách project">
+      <Flex vertical gap={12}>
+        {state.phase === "loading" && projects === null ? <LoadingBlock label={LOADING_TEXT} /> : null}
+        {state.phase === "loading" && projects !== null ? (
+          <Typography.Text type="secondary" role="status">{REFRESHING_TEXT}</Typography.Text>
+        ) : null}
+        {state.phase === "error" ? (
+          <LoadErrorAlert
+            message={describeProjectError(state.error)}
+            extra={projects === null ? undefined : STALE_TEXT}
+            onRetry={state.error.kind === "session_required" ? undefined : onRetry}
+          />
+        ) : null}
+        {projects !== null && projects.length === 0 && state.phase !== "loading" ? (
+          <EmptyState description={filtering ? EMPTY_FILTERED_TEXT : EMPTY_TEXT} />
+        ) : null}
+        {projects !== null && projects.length > 0 ? (
+          <>
+            <Typography.Text type="secondary">{describeCount(projects.length)}</Typography.Text>
+            <ResponsiveTable
+              label="Danh sách project"
+              rows={projects}
+              rowKey={(project) => project.projectId}
+              columns={PROJECT_COLUMNS}
+              renderCard={(project) => <ProjectCard project={project} />}
+            />
+            {projects.length >= LIST_LIMIT ? <Typography.Text type="secondary">{LIMIT_TEXT}</Typography.Text> : null}
+          </>
+        ) : null}
+      </Flex>
+    </SectionCard>
   );
 }

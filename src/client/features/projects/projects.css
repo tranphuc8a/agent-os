@@ -1,27 +1,12 @@
-.projects-page.page {
-  max-width: 72rem;
+/* Project-only tweaks on top of antd (ADR 0011): wrapping paths, focus rings of programmatic focus targets, readable error text. */
+.projects-page {
+  --projects-error: #a8071a;
 }
 
-.projects-page h2 {
-  font-size: 1.25rem;
-}
-
-.projects-page h3 {
-  margin: 1rem 0 0.5rem;
-  font-size: 1.0625rem;
-}
-
-.projects-table th,
-.projects-table td {
-  white-space: normal;
-  vertical-align: top;
-}
-
-.projects-table caption {
-  padding: 0.25rem 0 0.5rem;
-  color: var(--muted);
-  font-size: 0.875rem;
-  text-align: left;
+@media (prefers-color-scheme: dark) {
+  .projects-page {
+    --projects-error: #ff7875;
+  }
 }
 
 .projects-path {
@@ -29,115 +14,103 @@
   word-break: break-all;
 }
 
-.projects-facts {
-  margin: 0.5rem 0;
+.projects-path--cell {
+  display: block;
+  max-width: 12rem;
 }
 
-.projects-evidence {
+.projects-name {
+  display: block;
+  max-width: 10rem;
+  overflow-wrap: anywhere;
+}
+
+.projects-card__name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.projects-detail__title.ant-typography {
   margin: 0;
-  padding-left: 1.25rem;
+  font-size: 18px;
+  overflow-wrap: anywhere;
 }
 
-.projects-filter {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 0.5rem 1rem;
-  margin: 1rem 0 0.5rem;
+.projects-subheading.ant-typography {
+  margin: 0 0 8px;
+  font-size: 15px;
 }
 
-.projects-filter .btn-row {
+.projects-alert-title {
   margin: 0;
-}
-
-.status--warn {
-  color: var(--todo);
-  background: var(--todo-bg);
-  border-style: dashed;
-}
-
-.projects-field {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  margin: 0.75rem 0;
-}
-
-.projects-field label,
-.projects-fieldset legend {
+  font-size: 15px;
   font-weight: 600;
 }
 
-.projects-field input,
-.projects-field select {
-  min-width: 14rem;
-  padding: 0.5rem 0.625rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-}
-
-.projects-field input[aria-invalid="true"] {
-  border-color: var(--bad);
-  border-width: 2px;
-}
-
-.projects-field input[readonly] {
-  opacity: 0.8;
-}
-
-.projects-hint {
+.projects-confirm__title {
   margin: 0;
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
-.projects-error {
-  margin: 0;
-  color: var(--bad);
+  font-size: 15px;
   font-weight: 600;
+}
+
+.projects-confirm__body p {
+  margin: 0 0 8px;
+}
+
+.projects-back {
+  margin: 0;
 }
 
 .projects-fieldset {
-  margin: 1rem 0;
-  padding: 0.5rem 1rem 1rem;
-  border: 1px solid var(--border);
-  border-radius: 8px;
+  min-width: 0;
+  margin: 0 0 16px;
+  padding: 8px 16px 16px;
+  border: 1px solid var(--ant-color-border-secondary, #f0f0f0);
+  border-radius: var(--ant-border-radius, 6px);
 }
 
-.projects-meta-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 0.25rem 1rem;
-}
-
-.projects-meta-row .btn {
-  margin-bottom: 0.75rem;
-}
-
-.projects-outcome {
-  margin: 0.75rem 0;
-}
-
-.projects-outcome:focus,
-.projects-page [tabindex="-1"]:focus {
-  outline: 3px solid var(--focus);
-  outline-offset: 2px;
-}
-
-.projects-warning {
-  padding: 0.5rem 0.75rem;
-  border: 1px dashed var(--todo);
-  border-radius: 6px;
-  background: var(--todo-bg);
-  color: var(--todo);
+.projects-fieldset legend {
+  width: auto;
+  margin: 0;
+  padding: 0 4px;
+  border: 0;
+  color: var(--ant-color-text, #1f1f1f);
+  font-size: inherit;
   font-weight: 600;
 }
 
-.projects-confirm {
-  border-color: var(--bad);
-  border-width: 2px;
+.projects-hint {
+  margin: 0 0 12px;
+  color: var(--ant-color-text-secondary, #595959);
+}
+
+.projects-error,
+.projects-page .ant-form-item-explain-error {
+  color: var(--projects-error);
+  font-weight: 600;
+}
+
+.projects-error {
+  margin: 8px 0 0;
+}
+
+.projects-stale {
+  margin-bottom: 12px;
+}
+
+.projects-outcome,
+.projects-summary {
+  margin: 0;
+}
+
+.projects-outcome > .ant-flex + *,
+.projects-outcome > .ant-alert + * {
+  margin-top: 12px;
+}
+
+.projects-outcome:focus,
+.projects-summary:focus,
+.projects-page [tabindex="-1"]:focus {
+  outline: 3px solid var(--ant-color-primary, #1f55c0);
+  outline-offset: 2px;
 }

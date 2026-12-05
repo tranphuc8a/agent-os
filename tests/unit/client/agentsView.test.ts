@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  COMPATIBILITY_ALERT_TYPES,
+  LIFECYCLE_TONES,
   buildCreateInput,
   buildUpdateInput,
   describeCompatibility,
@@ -31,6 +33,14 @@ describe("lifecycle labels", () => {
     const views = (["draft", "active", "disabled", "deleted"] as const).map(describeLifecycle);
     expect(views.map((view) => view.label)).toEqual(["Bản nháp", "Đang bật", "Đã tắt", "Đã xóa"]);
     expect(new Set(views.map((view) => view.icon)).size).toBe(4);
+  });
+
+  it("gives every lifecycle a tone; an active agent is the only success and a deleted one is an error", () => {
+    expect(LIFECYCLE_TONES).toEqual({ draft: "warning", active: "success", disabled: "neutral", deleted: "error" });
+  });
+
+  it("never shows an unknown compatibility verdict as success", () => {
+    expect(COMPATIBILITY_ALERT_TYPES).toEqual({ compatible: "success", incompatible: "error", unknown: "warning" });
   });
 
   it("maps the filter to the API filter: default hides deleted by sending no lifecycle", () => {
