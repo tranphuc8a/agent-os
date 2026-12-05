@@ -677,4 +677,138 @@ END;
 ALTER TABLE runtimes ADD COLUMN executable_identity TEXT NULL;
 `,
   },
+  {
+    version: 11,
+    name: "collaboration_messages_handoffs_transport_evidence",
+    // MOD-06. messages and handoffs are immutable: neither stores a transport state or a handoff state. The transport
+    // state is DERIVED from message_transport_events (append-only evidence), the handoff state from the message state
+    // plus message_attempts and supersedes_handoff_id, so no flag can be overwritten or drift from the evidence (CE-004,
+    // CE-006). message_attempts: attempt 1 is the original send, attempt n > 1 is a retry LINKED to n - 1 (retry_of_attempt),
+    // never a second message. message_transport_events: UNIQUE (message_id, evidence_id) is the persisted dedupe key of
+    // transport events; `timed_out` is an observation that no answer arrived (state `unknown`). CHECKs and triggers keep
+    // the two rules that matter most inside the database as well: a message that came from the browser has the one
+    // local user as sender (sender spoofing), and nothing here can be updated or deleted. run_id has no foreign key
+    // (MOD-07 does not exist yet) and is only ever written after a RunLookupPort verified it.
+    sql: `
+CREATE TABLE messages (
+  seq                INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id         TEXT NOT NULL UNIQUE,
+  kind               TEXT NOT NULL CHECK (kind IN ('request', 'question', 'response', 'report', 'handoff', 'error')),
+  origin             TEXT NOT NULL CHECK (origin IN ('browser', 'agent')),
+  sender_id          TEXT NOT NULL,
+  sender_kind        TEXT NOT NULL CHECK (sender_kind IN ('user', 'agent')),
+  sender_role        TEXT NULL CHECK (sender_role IN ('owner', 'contributor', 'reviewer')),
+  recipient_id       TEXT NOT NULL,
+  recipient_kind     TEXT NOT NULL CHECK (recipient_kind IN ('user', 'agent')),
+  recipient_role     TEXT NULL CHECK (recipient_role IN ('owner', 'contributor', 'reviewer')),
+  content            TEXT NOT NULL,
+  correlation_id     TEXT NOT NULL,
+  task_id            TEXT NULL REFERENCES tasks (task_id) ON DELETE RESTRICT,
+  run_id             TEXT NULL,
+  session_id         TEXT NULL REFERENCES sessions (session_id) ON DELETE RESTRICT,
+  related_message_id TEXT NULL REFERENCES messages (message_id) ON DELETE RESTRICT,
+  idempotency_key    TEXT NULL,
+  request_hash       TEXT NOT NULL CHECK (length(request_hash) = 64),
+  created_event_id   TEXT NOT NULL,
+  created_at         TEXT NOT NULL,
+  CHECK ((sender_kind = 'user') = (sender_id = '00000000-0000-4000-8000-000000000001')),
+  CHECK ((recipient_kind = 'user') = (recipient_id = '00000000-0000-4000-8000-000000000001')),
+  CHECK (origin <> 'browser' OR sender_kind = 'user'),
+  CHECK (sender_id <> recipient_id)
+);
+CREATE UNIQUE INDEX idx_messages_idempotency ON messages (sender_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX idx_messages_task ON messages (task_id, seq);
+CREATE INDEX idx_messages_run ON messages (run_id, seq);
+CREATE INDEX idx_messages_session ON messages (session_id, seq);
+CREATE INDEX idx_messages_correlation ON messages (correlation_id, seq);
+CREATE INDEX idx_messages_related ON messages (related_message_id, seq);
+CREATE INDEX idx_messages_recipient ON messages (recipient_id, seq);
+
+CREATE TRIGGER messages_no_update BEFORE UPDATE ON messages
+BEGIN
+  SELECT RAISE(ABORT, 'messages is immutable: UPDATE rejected');
+END;
+CREATE TRIGGER messages_no_delete BEFORE DELETE ON messages
+BEGIN
+  SELECT RAISE(ABORT, 'messages is immutable: DELETE rejected');
+END;
+
+CREATE TABLE handoffs (
+  seq                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  handoff_id             TEXT NOT NULL UNIQUE,
+  message_id             TEXT NOT NULL UNIQUE REFERENCES messages (message_id) ON DELETE RESTRICT,
+  summary                TEXT NULL,
+  artifact_refs_json     TEXT NOT NULL,
+  decisions_json         TEXT NOT NULL,
+  open_issues_json       TEXT NOT NULL,
+  next_action            TEXT NULL,
+  missing_fields_json    TEXT NOT NULL,
+  supersedes_handoff_id  TEXT NULL REFERENCES handoffs (handoff_id) ON DELETE RESTRICT,
+  created_at             TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_handoffs_supersedes ON handoffs (supersedes_handoff_id) WHERE supersedes_handoff_id IS NOT NULL;
+
+CREATE TRIGGER handoffs_no_update BEFORE UPDATE ON handoffs
+BEGIN
+  SELECT RAISE(ABORT, 'handoffs is immutable: UPDATE rejected');
+END;
+CREATE TRIGGER handoffs_no_delete BEFORE DELETE ON handoffs
+BEGIN
+  SELECT RAISE(ABORT, 'handoffs is immutable: DELETE rejected');
+END;
+CREATE TRIGGER handoffs_only_for_handoff_messages BEFORE INSERT ON handoffs
+WHEN (SELECT kind FROM messages WHERE message_id = NEW.message_id) IS NOT 'handoff'
+BEGIN
+  SELECT RAISE(ABORT, 'a handoff must belong to a message of kind handoff');
+END;
+
+CREATE TABLE message_attempts (
+  message_id       TEXT NOT NULL REFERENCES messages (message_id) ON DELETE RESTRICT,
+  attempt          INTEGER NOT NULL CHECK (attempt >= 1),
+  retry_of_attempt INTEGER NULL,
+  requested_by     TEXT NOT NULL,
+  correlation_id   TEXT NOT NULL,
+  created_at       TEXT NOT NULL,
+  PRIMARY KEY (message_id, attempt),
+  CHECK ((attempt = 1 AND retry_of_attempt IS NULL) OR (attempt > 1 AND retry_of_attempt IS NOT NULL AND retry_of_attempt = attempt - 1)),
+  FOREIGN KEY (message_id, retry_of_attempt) REFERENCES message_attempts (message_id, attempt) ON DELETE RESTRICT
+);
+
+CREATE TRIGGER message_attempts_no_update BEFORE UPDATE ON message_attempts
+BEGIN
+  SELECT RAISE(ABORT, 'message_attempts is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER message_attempts_no_delete BEFORE DELETE ON message_attempts
+BEGIN
+  SELECT RAISE(ABORT, 'message_attempts is append-only: DELETE rejected');
+END;
+
+CREATE TABLE message_transport_events (
+  seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id       TEXT NOT NULL REFERENCES messages (message_id) ON DELETE RESTRICT,
+  attempt          INTEGER NOT NULL,
+  evidence_id      TEXT NOT NULL CHECK (length(evidence_id) BETWEEN 1 AND 200),
+  outcome          TEXT NOT NULL CHECK (outcome IN ('queued', 'sent', 'received', 'failed', 'timed_out')),
+  source           TEXT NOT NULL CHECK (length(source) BETWEEN 1 AND 64),
+  source_sequence  INTEGER NULL,
+  reason_code      TEXT NULL,
+  observed_at      TEXT NOT NULL,
+  recorded_at      TEXT NOT NULL,
+  journal_event_id TEXT NOT NULL,
+  correlation_id   TEXT NOT NULL,
+  UNIQUE (message_id, evidence_id),
+  FOREIGN KEY (message_id, attempt) REFERENCES message_attempts (message_id, attempt) ON DELETE RESTRICT
+);
+CREATE INDEX idx_message_transport_events_message ON message_transport_events (message_id, attempt, seq);
+
+CREATE TRIGGER message_transport_events_no_update BEFORE UPDATE ON message_transport_events
+BEGIN
+  SELECT RAISE(ABORT, 'message_transport_events is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER message_transport_events_no_delete BEFORE DELETE ON message_transport_events
+BEGIN
+  SELECT RAISE(ABORT, 'message_transport_events is append-only: DELETE rejected');
+END;
+`,
+  },
 ];
