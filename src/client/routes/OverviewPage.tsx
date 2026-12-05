@@ -5,6 +5,7 @@ import {
   ConnectionDetail,
   LastCheckText,
 } from "../features/connection/ConnectionStatus.js";
+import { DiagnosticsCard } from "../features/diagnostics/DiagnosticsCard.js";
 import type { ConnectionState } from "../features/connection/connectionState.js";
 
 export function OverviewPage() {
@@ -27,6 +28,8 @@ export function OverviewPage() {
           <LastCheckText state={connection} />
         </p>
       </section>
+
+      <DiagnosticsCard />
 
       <section className="card" aria-labelledby="project-heading">
         <h2 id="project-heading">Trạng thái dự án</h2>

@@ -1,0 +1,39 @@
+import { randomUUID } from "node:crypto";
+import {
+  pingDataSchema,
+  pingPayloadSchema,
+  SYSTEM_PING,
+  type PingData,
+} from "../../shared/contracts/index.js";
+import { CommandRegistry, defineCommand } from "./commands.js";
+
+export const SYSTEM_EVENT_SOURCE = "system.diagnostics";
+
+/**
+ * SKELETON / DIAGNOSTIC command (kept on purpose): appends one SystemPinged event so the whole
+ * browser -> API -> SQLite -> journal -> bus path and idempotent replay can be observed end to end.
+ */
+export const pingCommand = defineCommand({
+  name: SYSTEM_PING,
+  payloadSchema: pingPayloadSchema,
+  handler: (tx, payload, ctx) => {
+    const pingId = randomUUID();
+    const event = tx.appendEvent({
+      entityType: "system",
+      entityId: pingId,
+      eventType: "SystemPinged",
+      occurredAt: ctx.now(),
+      source: SYSTEM_EVENT_SOURCE,
+      correlationId: ctx.correlationId,
+      payload: payload.note === undefined ? {} : { note: payload.note },
+    });
+    // Evidence is derived from the appended event (verified, owner source system.diagnostics).
+    const data: PingData = pingDataSchema.parse({ pingId, eventId: event.eventId, seq: event.seq });
+    return { data };
+  },
+});
+
+/** Every command reachable from the browser. Adding an operation is an explicit edit here. */
+export function createDefaultCommandRegistry(): CommandRegistry {
+  return new CommandRegistry([pingCommand]);
+}

@@ -3,9 +3,13 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import { CommandRegistry } from "../application/commands.js";
+import { createDefaultCommandRegistry } from "../application/systemCommands.js";
+import type { UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { BOOTSTRAP_ENV, resolveBootstrapToken } from "../security/bootstrap.js";
 import { buildLoggerOptions } from "../security/redact.js";
 import { SessionStore } from "../security/session.js";
+import { registerCommandRoutes } from "./commands.js";
 import { sendError } from "./errors.js";
 import { registerGuards } from "./guards.js";
 import { registerHealthRoute } from "./health.js";
@@ -33,6 +37,13 @@ export type AppOptions = {
    * Host/Origin/session/CSRF enforcement as real routes. Never set by production code.
    */
   extraRoutes?: (app: FastifyInstance) => void;
+  /**
+   * Persistence (db + journal + bus). When present, POST /api/commands/:operation is served; when
+   * absent the app is API-only (health/session) and that route does not exist.
+   */
+  container?: UnitOfWorkDeps;
+  /** Command allow-list. Defaults to the built-in registry; tests inject their own. */
+  commands?: CommandRegistry;
 };
 
 // dist/server/server/http/app.js -> dist/client
@@ -70,6 +81,8 @@ export function buildApp({
   sessionTtl,
   loggerStream,
   extraRoutes,
+  container,
+  commands,
 }: AppOptions): FastifyInstance {
   const app = Fastify({
     // The request logger masks the bootstrap token in URLs and never prints cookie/CSRF headers.
@@ -101,6 +114,13 @@ export function buildApp({
   // Before static serving so `/?bootstrap=` is handled instead of serving the SPA shell.
   registerSessionSecurity(app, { bootstrap: bootstrap.token, sessions, now: clock });
   registerHealthRoute(app);
+  if (container !== undefined) {
+    registerCommandRoutes(app, {
+      deps: { db: container.db, journal: container.journal, bus: container.bus },
+      registry: commands ?? createDefaultCommandRegistry(),
+      clock,
+    });
+  }
   extraRoutes?.(app);
 
   const hasClient = existsSync(`${clientDir}/index.html`);

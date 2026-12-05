@@ -31,8 +31,16 @@ export type ApiClientError = {
   correlationId?: string;
 };
 
+export const REPLAY_HEADER = "x-idempotent-replay";
+
 export type ClientResult<T> =
-  | { ok: true; data: T; evidence: EvidenceRef[] }
+  | {
+      ok: true;
+      data: T;
+      evidence: EvidenceRef[];
+      /** Present (true) only when the server answered from the stored result of an earlier execution. */
+      replayed?: true;
+    }
   | { ok: false; error: ApiClientError };
 
 export const MESSAGES = {
@@ -135,7 +143,13 @@ export function createApiClient({ fetch: fetchImpl, baseUrl = "" }: ApiClientOpt
     const result = parsed.data as ApiResult<z.infer<D>>;
     if (result.ok) {
       if (!response.ok) return errorOf("invalid_response");
-      return { ok: true, data: result.data, evidence: result.evidence };
+      const replayed = response.headers.get(REPLAY_HEADER) === "true";
+      return {
+        ok: true,
+        data: result.data,
+        evidence: result.evidence,
+        ...(replayed ? { replayed: true as const } : {}),
+      };
     }
     const { code, retryable, correlationId } = result.error;
     const kind = CODE_KIND[code] ?? kindForStatus(response.status);

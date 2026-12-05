@@ -8,15 +8,21 @@ const SHUTDOWN_TIMEOUT_MS = 5000;
 const config = loadConfig(process.env);
 const { host, port } = config;
 
+// The logger belongs to the app, which is built after the container; bind it late.
+let logListenerError: (error: unknown) => void = (error) => {
+  console.error(`agent-os: event listener failed: ${String(error)}`);
+};
+
 let container: Container;
 try {
-  container = createContainer(config);
+  container = createContainer(config, { onListenerError: (error) => { logListenerError(error); } });
 } catch (error) {
   console.error(`agent-os: cannot initialize database at ${config.dbPath}: ${String(error)}`);
   process.exit(1);
 }
 
-const app = buildApp({ port, logger: true });
+const app = buildApp({ port, logger: true, container });
+logListenerError = (error) => { app.log.error({ err: error }, "event listener failed"); };
 app.log.info({ dataDir: config.dataDir, schemaVersion: container.schemaVersion }, "persistence ready");
 
 let closing = false;
