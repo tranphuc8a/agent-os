@@ -9,7 +9,10 @@ import { missingHandoffFields } from "../../../src/server/domain/collaboration/h
 import { roleOnTask } from "../../../src/server/domain/collaboration/participants.js";
 import {
   canRetry,
-  maxState,
+  conflictsOfAttempt,
+  conflictsOfMessage,
+  maxOutcome,
+  rankOfOutcome,
   rankOfState,
   stateOfAttempt,
   stateOfHandoff,
@@ -26,11 +29,11 @@ function permutations<T>(items: readonly T[]): T[][] {
 
 describe("evidence order of a transport attempt (CE-004, CE-006)", () => {
   it("maps every observation to the state it proves; a timeout is unknown, never failed", () => {
-    expect(TRANSPORT_OUTCOMES.map(stateOfOutcome)).toEqual(["queued", "sent", "received", "failed", "unknown"]);
+    expect(TRANSPORT_OUTCOMES.map(stateOfOutcome)).toEqual(["unknown", "queued", "sent", "received", "failed", "unknown"]);
   });
 
-  it("orders queued < sent < unknown < failed < received", () => {
-    const order: MessageTransportState[] = ["queued", "sent", "unknown", "failed", "received"];
+  it("orders queued < unknown < sent < failed < received", () => {
+    const order: MessageTransportState[] = ["queued", "unknown", "sent", "failed", "received"];
     expect([...MESSAGE_TRANSPORT_STATES].sort((a, b) => rankOfState(a) - rankOfState(b))).toEqual(order);
   });
 
@@ -39,14 +42,22 @@ describe("evidence order of a transport attempt (CE-004, CE-006)", () => {
     expect(stateOfMessage([])).toBe("unknown");
   });
 
-  it("a single queued row is queued, never received or sent", () => {
+  it("a single queued row is queued, never received or sent; a stored row alone is unknown (nothing was handed to a transport)", () => {
     expect(stateOfAttempt(["queued"])).toBe("queued");
+    expect(stateOfAttempt(["stored"])).toBe("unknown");
+    expect(stateOfAttempt(["stored", "queued"])).toBe("queued");
+    expect(stateOfAttempt(["stored", "queued", "timed_out"])).toBe("unknown");
+  });
+
+  it("orders the evidence rows stored < queued < timed_out < sent < failed < received", () => {
+    const order = ["stored", "queued", "timed_out", "sent", "failed", "received"] as const;
+    expect([...TRANSPORT_OUTCOMES].sort((a, b) => rankOfOutcome(a) - rankOfOutcome(b))).toEqual([...order]);
   });
 
   it("does not depend on arrival order: every permutation of the same evidence gives the same state", () => {
     const sets: TransportOutcome[][] = [
-      ["queued", "sent", "received"],
-      ["queued", "sent", "timed_out"],
+      ["stored", "queued", "sent", "received"],
+      ["stored", "queued", "sent", "timed_out"],
       ["queued", "sent", "failed"],
       ["queued", "timed_out", "sent", "failed"],
       ["queued", "failed", "received"],
@@ -58,19 +69,51 @@ describe("evidence order of a transport attempt (CE-004, CE-006)", () => {
     }
   });
 
-  it("late or older evidence never moves the state down (monotone for every prefix and every extra row)", () => {
+  it("late or older evidence never moves an attempt down in the evidence order (every prefix and every extra row)", () => {
     for (const first of TRANSPORT_OUTCOMES) {
       for (const second of TRANSPORT_OUTCOMES) {
-        const before = stateOfAttempt([first]);
-        const after = stateOfAttempt([first, second]);
-        expect(rankOfState(after), `${first} then ${second}`).toBeGreaterThanOrEqual(rankOfState(before));
+        const before = rankOfOutcome(first);
+        const after = rankOfOutcome(maxOutcome(first, second));
+        expect(after, `${first} then ${second}`).toBeGreaterThanOrEqual(before);
+        expect(stateOfAttempt([first, second]), `${first} then ${second}`).toBe(stateOfOutcome(maxOutcome(first, second)));
       }
     }
   });
 
-  it("a late sent after a timeout stays unknown; a late timeout after failed stays failed", () => {
-    expect(stateOfAttempt(["queued", "timed_out", "sent"])).toBe("unknown");
+  it("stored then queued is the one step that reads lower by label (unknown to queued): stored is only the floor of the order, never a state", () => {
+    expect(stateOfAttempt(["stored"])).toBe("unknown");
+    expect(stateOfAttempt(["stored", "queued"])).toBe("queued");
+    expect(rankOfOutcome("stored")).toBeLessThan(rankOfOutcome("queued"));
+  });
+
+  it("a verified sent after a timeout is sent (positive evidence is not lost); a late timeout after failed stays failed", () => {
+    expect(stateOfAttempt(["queued", "timed_out", "sent"])).toBe("sent");
+    expect(stateOfAttempt(["queued", "sent", "timed_out"])).toBe("sent");
     expect(stateOfAttempt(["queued", "sent", "failed", "timed_out"])).toBe("failed");
+  });
+
+  it("flags contradicting evidence without changing the state: failed and received, sent and timed_out", () => {
+    expect(conflictsOfAttempt(["queued", "failed", "received"])).toEqual(["failed_and_received"]);
+    expect(conflictsOfAttempt(["queued", "timed_out", "sent"])).toEqual(["sent_and_timed_out"]);
+    expect(conflictsOfAttempt(["sent", "timed_out", "failed", "received"])).toEqual(["failed_and_received", "sent_and_timed_out"]);
+    expect(conflictsOfAttempt(["stored", "queued", "sent", "received"])).toEqual([]);
+    expect(conflictsOfAttempt(["queued", "timed_out", "failed"])).toEqual([]);
+    expect(conflictsOfAttempt([])).toEqual([]);
+  });
+
+  it("a receipt for a superseded handoff is a conflict at message level; a failure on one attempt and a receipt on a retry is not", () => {
+    expect(conflictsOfMessage([{ attempt: 1, outcomes: ["stored", "received"] }], true)).toEqual(["received_after_superseded"]);
+    expect(conflictsOfMessage([{ attempt: 1, outcomes: ["stored", "received"] }], false)).toEqual([]);
+    expect(conflictsOfMessage([{ attempt: 1, outcomes: ["stored", "queued"] }], true)).toEqual([]);
+    expect(
+      conflictsOfMessage(
+        [
+          { attempt: 1, outcomes: ["stored", "failed"] },
+          { attempt: 2, outcomes: ["stored", "received"] },
+        ],
+        false,
+      ),
+    ).toEqual([]);
   });
 
   it("a verified failure resolves an unknown; a receipt wins over an earlier failure report", () => {
@@ -78,10 +121,10 @@ describe("evidence order of a transport attempt (CE-004, CE-006)", () => {
     expect(stateOfAttempt(["queued", "failed", "received"])).toBe("received");
   });
 
-  it("maxState keeps the higher state and the first one on a tie", () => {
-    expect(maxState("sent", "queued")).toBe("sent");
-    expect(maxState("queued", "failed")).toBe("failed");
-    expect(maxState("unknown", "unknown")).toBe("unknown");
+  it("maxOutcome keeps the higher outcome and the first one on a tie", () => {
+    expect(maxOutcome("sent", "queued")).toBe("sent");
+    expect(maxOutcome("queued", "failed")).toBe("failed");
+    expect(maxOutcome("timed_out", "timed_out")).toBe("timed_out");
   });
 });
 
@@ -89,8 +132,8 @@ describe("message state over linked attempts", () => {
   it("is the state of the LATEST attempt: a retry after a failure shows queued, the history keeps the failure", () => {
     expect(
       stateOfMessage([
-        { attempt: 1, outcomes: ["queued", "sent", "failed"] },
-        { attempt: 2, outcomes: ["queued"] },
+        { attempt: 1, outcomes: ["stored", "queued", "sent", "failed"] },
+        { attempt: 2, outcomes: ["stored", "queued"] },
       ]),
     ).toBe("queued");
   });
@@ -113,8 +156,16 @@ describe("message state over linked attempts", () => {
     ).toBe("received");
   });
 
-  it("allows a retry only after failed or unknown", () => {
-    expect(MESSAGE_TRANSPORT_STATES.filter(canRetry)).toEqual(["failed", "unknown"]);
+  it("allows a retry only after the latest attempt ENDED: failed, or unknown because a timeout was recorded", () => {
+    expect(canRetry(["stored"])).toBe(false);
+    expect(canRetry(["stored", "queued"])).toBe(false);
+    expect(canRetry(["stored", "queued", "sent"])).toBe(false);
+    expect(canRetry(["stored", "queued", "timed_out", "sent"])).toBe(false);
+    expect(canRetry(["stored", "queued", "received"])).toBe(false);
+    expect(canRetry(["stored", "queued", "timed_out"])).toBe(true);
+    expect(canRetry(["stored", "queued", "sent", "failed"])).toBe(true);
+    expect(canRetry([])).toBe(false);
+    expect(MESSAGE_TRANSPORT_STATES).toHaveLength(5);
   });
 });
 
@@ -126,8 +177,8 @@ describe("handoff state", () => {
     }
   });
 
-  it("delivered is terminal: a superseding handoff does not change it", () => {
-    expect(stateOfHandoff("received", "other")).toBe("delivered");
+  it("superseded is terminal: a receipt that arrives after the replacement does not make the handoff delivered", () => {
+    expect(stateOfHandoff("received", "other")).toBe("superseded");
   });
 
   it("superseded wins over failed and pending; failed and pending otherwise follow the transport", () => {

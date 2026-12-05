@@ -37,6 +37,14 @@ export const COLLABORATION_LIST_DEFAULT_LIMIT = 50;
 export const COLLABORATION_LIST_MAX_LIMIT = 200;
 /** A transport that has not answered within this time is recorded as `unknown`, never as `failed` or `received`. */
 export const COLLABORATION_DELIVERY_TIMEOUT_MS = 30_000;
+/** An attempt that was handed to a transport (`queued`) and has no later evidence after this long is recorded as `timed_out`. */
+export const COLLABORATION_QUEUED_STALE_MS = 60_000;
+export const COLLABORATION_SWEEP_INTERVAL_MS = 15_000;
+/** `reasonCode` of the outbox evidence when no transport can ever take the attempt. */
+export const COLLABORATION_REASON_NO_TRANSPORT = "no_transport";
+export const COLLABORATION_REASON_RECIPIENT_NOT_AGENT = "recipient_not_agent";
+/** evidenceId prefixes the collaboration owner reserves for itself; a transport's ids are always prefixed with its own name. */
+export const COLLABORATION_RESERVED_EVIDENCE_PREFIXES = ["outbox", "dispatch", "timeout", "error", "sweep"] as const;
 
 export const MESSAGE_KINDS = ["request", "question", "response", "report", "handoff", "error"] as const;
 export const messageKindSchema = z.enum(MESSAGE_KINDS);
@@ -51,10 +59,22 @@ export const MESSAGE_TRANSPORT_STATES = ["queued", "sent", "received", "failed",
 export const messageTransportStateSchema = z.enum(MESSAGE_TRANSPORT_STATES);
 export type MessageTransportState = z.infer<typeof messageTransportStateSchema>;
 
-/** What a stored transport evidence row observed; `timed_out` maps to the `unknown` state. */
-export const TRANSPORT_OUTCOMES = ["queued", "sent", "received", "failed", "timed_out"] as const;
+/**
+ * What a stored transport evidence row observed. `stored` (owner outbox) and `timed_out` map to the `unknown` state;
+ * `queued` (the dispatcher really handed the attempt to a transport) is the only row that proves the state `queued`.
+ */
+export const TRANSPORT_OUTCOMES = ["stored", "queued", "sent", "received", "failed", "timed_out"] as const;
 export const transportOutcomeSchema = z.enum(TRANSPORT_OUTCOMES);
 export type TransportOutcome = z.infer<typeof transportOutcomeSchema>;
+
+/** The only outcomes a transport may report; every other row is written by the collaboration owner itself. */
+export const TRANSPORT_REPORT_OUTCOMES = ["sent", "received", "failed"] as const;
+export const transportReportOutcomeSchema = z.enum(TRANSPORT_REPORT_OUTCOMES);
+export type TransportReportOutcome = z.infer<typeof transportReportOutcomeSchema>;
+
+export const EVIDENCE_CONFLICTS = ["failed_and_received", "sent_and_timed_out", "received_after_superseded"] as const;
+export const evidenceConflictSchema = z.enum(EVIDENCE_CONFLICTS);
+export type EvidenceConflict = z.infer<typeof evidenceConflictSchema>;
 
 export const HANDOFF_STATES = ["pending", "delivered", "failed", "superseded"] as const;
 export const handoffStateSchema = z.enum(HANDOFF_STATES);
@@ -83,6 +103,8 @@ export const COLLABORATION_ERROR_CODES = {
   sessionNotFound: "COLLABORATION_SESSION_NOT_FOUND",
   contextMismatch: "COLLABORATION_CONTEXT_MISMATCH",
   contextRequired: "COLLABORATION_CONTEXT_REQUIRED",
+  taskClosed: "COLLABORATION_TASK_CLOSED",
+  sessionClosed: "COLLABORATION_SESSION_CLOSED",
   runUnavailable: "RUN_CONTEXT_UNAVAILABLE",
   runNotFound: "COLLABORATION_RUN_NOT_FOUND",
   relatedNotFound: "COLLABORATION_RELATED_MESSAGE_NOT_FOUND",
@@ -105,6 +127,7 @@ export const COLLABORATION_EVENT_TYPES = {
   handoffDelivered: "HandoffDelivered",
   handoffDeliveryFailed: "HandoffDeliveryFailed",
   handoffSuperseded: "HandoffSuperseded",
+  evidenceConflict: "MessageEvidenceConflict",
 } as const;
 
 const idSchema = z.uuid();
@@ -122,19 +145,43 @@ export function hasDisallowedControlCharacters(value: string): boolean {
   return false;
 }
 
+/** A UTF-16 surrogate without its pair. SQLite would store it as U+FFFD and silently change the length, so it is refused. */
+export function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = value.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      return true;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\p{Z}\s]/gu;
+
+/** True when nothing a person can see is left: empty, whitespace, zero-width and other format or control characters only. */
+export const isBlankText = (value: string | undefined): boolean => value === undefined || value.replace(INVISIBLE, "") === "";
+
 const noControls = { message: "text contains control characters" };
+const noLoneSurrogate = { message: "text contains an unpaired surrogate" };
 
-const boundedText = (max: number) => z.string().max(max).refine((value) => !hasDisallowedControlCharacters(value), noControls);
+const boundedText = (max: number) =>
+  z
+    .string()
+    .max(max)
+    .refine((value) => !hasDisallowedControlCharacters(value), noControls)
+    .refine((value) => !hasLoneSurrogate(value), noLoneSurrogate);
 
-export const messageContentSchema = boundedText(MESSAGE_CONTENT_MAX_LENGTH).refine((value) => value.trim() !== "", {
+export const messageContentSchema = boundedText(MESSAGE_CONTENT_MAX_LENGTH).refine((value) => !isBlankText(value), {
   message: "content is empty",
 });
 
-const itemSchema = z
-  .string()
-  .max(HANDOFF_ITEM_MAX_LENGTH)
-  .refine((value) => !hasDisallowedControlCharacters(value), noControls)
-  .refine((value) => value.trim() !== "", { message: "item is empty" });
+const itemSchema = boundedText(HANDOFF_ITEM_MAX_LENGTH).refine((value) => !isBlankText(value), { message: "item is empty" });
 
 const itemListSchema = z.array(itemSchema).max(HANDOFF_LIST_MAX_ITEMS);
 
@@ -210,6 +257,14 @@ export type CreateHandoffInput = z.infer<typeof createHandoffInputSchema>;
 export const deliverHandoffInputSchema = z.strictObject({ handoffId: handoffIdSchema });
 export type DeliverHandoffInput = z.infer<typeof deliverHandoffInputSchema>;
 
+/** One transport evidence row as the browser sees it; `outcome`, `reasonCode` and `sourceSequence` are what the source actually said. */
+export const transportEvidenceRefSchema = evidenceRefSchema.extend({
+  outcome: transportOutcomeSchema,
+  reasonCode: z.string().optional(),
+  sourceSequence: z.number().int().nonnegative().optional(),
+});
+export type TransportEvidenceRef = z.infer<typeof transportEvidenceRefSchema>;
+
 export const messageRecordSchema = z.object({
   messageId: messageIdSchema,
   kind: messageKindSchema,
@@ -230,7 +285,9 @@ export const messageRecordSchema = z.object({
   relatedMessageId: messageIdSchema.optional(),
   idempotencyKey: z.string().optional(),
   handoffId: handoffIdSchema.optional(),
-  evidence: z.array(evidenceRefSchema),
+  /** True when the stored evidence contradicts itself (failed and received, sent and timed out, a receipt after superseded). */
+  evidenceConflict: z.literal(true).optional(),
+  evidence: z.array(transportEvidenceRefSchema),
 });
 export type MessageRecord = z.infer<typeof messageRecordSchema>;
 
@@ -247,6 +304,7 @@ export const handoffPayloadSchema = z.object({
   state: handoffStateSchema,
   supersedesHandoffId: handoffIdSchema.optional(),
   supersededByHandoffId: handoffIdSchema.optional(),
+  evidenceConflict: z.literal(true).optional(),
   createdAt: z.iso.datetime(),
 });
 export type HandoffPayload = z.infer<typeof handoffPayloadSchema>;
@@ -263,7 +321,8 @@ export const transportAttemptSchema = z.object({
   retryOfAttempt: z.number().int().positive().optional(),
   state: messageTransportStateSchema,
   createdAt: z.iso.datetime(),
-  evidence: z.array(evidenceRefSchema),
+  evidenceConflict: z.literal(true).optional(),
+  evidence: z.array(transportEvidenceRefSchema),
 });
 export type TransportAttempt = z.infer<typeof transportAttemptSchema>;
 

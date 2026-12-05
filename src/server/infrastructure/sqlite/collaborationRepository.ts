@@ -404,3 +404,28 @@ export function listTransportEventsOf(db: Db, messageIds: readonly string[]): Ma
   }
   return byMessage;
 }
+
+export type UnansweredAttempt = { messageId: string; attempt: number };
+
+/**
+ * Attempts whose newest hand-over evidence is older than `cutoff` and that never got any later answer: handed to a
+ * transport (`queued`) or stored with a route (`reason_code` NULL) but never handed over, with no `timed_out`, `sent`,
+ * `failed` or `received` row. These are exactly the attempts that would otherwise stay in flight forever.
+ */
+export function listUnansweredAttempts(db: Db, cutoff: string): UnansweredAttempt[] {
+  const rows = db
+    .prepare(
+      `SELECT s.message_id AS message_id, s.attempt AS attempt
+         FROM message_transport_events s
+        WHERE s.outcome IN ('stored', 'queued') AND (s.outcome = 'queued' OR s.reason_code IS NULL)
+          AND NOT EXISTS (
+            SELECT 1 FROM message_transport_events o
+             WHERE o.message_id = s.message_id AND o.attempt = s.attempt
+               AND o.outcome IN ('timed_out', 'sent', 'failed', 'received'))
+        GROUP BY s.message_id, s.attempt
+       HAVING MAX(s.recorded_at) <= ?
+        ORDER BY MIN(s.seq)`,
+    )
+    .all(cutoff) as { message_id: string; attempt: number }[];
+  return rows.map((row) => ({ messageId: row.message_id, attempt: row.attempt }));
+}

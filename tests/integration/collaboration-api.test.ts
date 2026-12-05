@@ -142,7 +142,7 @@ describe("browser trust boundary", () => {
 });
 
 describe("sender is always the local user (browser)", () => {
-  it("derives the sender from the session: the user, with transport state queued and an outbox evidence", async () => {
+  it("derives the sender from the session: the user, with an outbox evidence and the state unknown (no transport)", async () => {
     const res = await env.send(report());
     expect(res.status).toBe(200);
     const message = unwrap(res.body);
@@ -152,14 +152,16 @@ describe("sender is always the local user (browser)", () => {
       senderKind: "user",
       recipientId: env.owner,
       recipientKind: "agent",
-      transportState: "queued",
+      transportState: "unknown",
     });
     expect(message.senderRole).toBeUndefined();
     expect(message.recipientRole).toBeUndefined();
     expect(message.messageId).toMatch(/^[0-9a-f-]{36}$/);
     expect(Date.parse(message.createdAt)).not.toBeNaN();
     expect(message.correlationId).toMatch(/^[0-9a-f-]{36}$/);
-    expect(message.evidence).toEqual([expect.objectContaining({ source: "collaboration.outbox", status: "verified" })]);
+    expect(message.evidence).toEqual([
+      expect.objectContaining({ source: "collaboration.outbox", status: "verified", outcome: "stored", reasonCode: "no_transport" }),
+    ]);
     expect(message.evidence[0]?.eventId).toBeTruthy();
     expect(res.body.ok && res.body.evidence).toEqual([expect.objectContaining({ source: "collaboration", status: "verified" })]);
   });
@@ -254,12 +256,12 @@ describe("recipient and context validation", () => {
   });
 
   it("refuses a session that belongs to another task or another project than the given task", async () => {
-    const otherTask = await createTask(env.h, env.auth, env.projectId, { title: "Other" });
+    const otherTask = await createTask(env.h, env.auth, env.projectId, { title: "Other", ownerAgentId: env.owner });
     const mismatch = await env.send(report({ taskId: otherTask.task.taskId, sessionId: env.sessionId }));
     expect(errorOf(mismatch.body)).toMatchObject({ code: "COLLABORATION_CONTEXT_MISMATCH" });
 
     const foreignProject = seedProject(env.h);
-    const foreignTask = await createTask(env.h, env.auth, foreignProject, { title: "Foreign" });
+    const foreignTask = await createTask(env.h, env.auth, foreignProject, { title: "Foreign", ownerAgentId: env.owner });
     const sessionWithoutTask = randomUUID();
     insertSession(env.h.container.db, {
       sessionId: sessionWithoutTask,
@@ -460,7 +462,8 @@ describe("events commit with the message and are published after commit", () => 
         recipientId: env.owner,
         taskId: env.taskId,
         contentLength: text.length,
-        outcome: "queued",
+        outcome: "stored",
+        reasonCode: "no_transport",
         attempt: 1,
       },
     });
@@ -599,9 +602,9 @@ describe("reading messages", () => {
   it("a message detail shows its attempts and evidence; `received` never appears without a receipt", async () => {
     const message = unwrap((await env.send(report())).body);
     const detail = unwrap((await env.message(message.messageId)).body);
-    expect(detail.message.transportState).toBe("queued");
+    expect(detail.message.transportState).toBe("unknown");
     expect(detail.attempts).toEqual([
-      expect.objectContaining({ attempt: 1, state: "queued", evidence: [expect.objectContaining({ source: "collaboration.outbox" })] }),
+      expect.objectContaining({ attempt: 1, state: "unknown", evidence: [expect.objectContaining({ source: "collaboration.outbox" })] }),
     ]);
     expect(JSON.stringify(detail)).not.toMatch(/"(received|delivered|read)"/);
   });
@@ -628,7 +631,7 @@ describe("handoff (CE-005)", () => {
       missingFields: ["decisions", "openIssues"],
       state: "pending",
     });
-    expect(detail.message).toMatchObject({ kind: "handoff", transportState: "queued", handoffId: detail.handoff.handoffId, content: "" });
+    expect(detail.message).toMatchObject({ kind: "handoff", transportState: "unknown", handoffId: detail.handoff.handoffId, content: "" });
     const read = unwrap((await env.handoffDetail(detail.handoff.handoffId)).body);
     expect(read).toEqual(detail);
   });

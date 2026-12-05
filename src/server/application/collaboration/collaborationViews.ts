@@ -1,14 +1,17 @@
 import {
   COLLABORATION_ERROR_CODES,
-  type EvidenceRef,
+  type EvidenceConflict,
   type HandoffDetail,
   type HandoffPayload,
   type MessageDetail,
   type MessageRecord,
   type MessageTransportState,
   type TransportAttempt,
+  type TransportEvidenceRef,
 } from "../../../shared/contracts/index.js";
 import {
+  conflictsOfAttempt,
+  conflictsOfMessage,
   stateOfAttempt,
   stateOfHandoff,
   stateOfMessage,
@@ -27,13 +30,20 @@ import {
 import type { Db } from "../../infrastructure/sqlite/database.js";
 import { collaborationFailure, type CollaborationOutcome } from "./collaborationSupport.js";
 
-/** Transport evidence as the browser sees it: the owner's journal event behind each row, `unknown` for a timeout. */
-export function evidenceOf(event: StoredTransportEvent): EvidenceRef {
+/**
+ * Transport evidence as the browser sees it: the owner's journal event behind each row, with what the source said
+ * (`outcome`, `reasonCode`, `sourceSequence`). Status: `unknown` for a timeout, `pending` for the hand-over to a
+ * transport that has not answered, `verified` for everything that was actually observed or stored.
+ */
+export function evidenceOf(event: StoredTransportEvent): TransportEvidenceRef {
   return {
     source: event.source,
     occurredAt: event.observedAt,
     eventId: event.journalEventId,
-    status: event.outcome === "timed_out" ? "unknown" : "verified",
+    status: event.outcome === "timed_out" ? "unknown" : event.outcome === "queued" ? "pending" : "verified",
+    outcome: event.outcome,
+    ...(event.reasonCode === null ? {} : { reasonCode: event.reasonCode }),
+    ...(event.sourceSequence === null ? {} : { sourceSequence: event.sourceSequence }),
   };
 }
 
@@ -54,10 +64,18 @@ export const transportStateOf = (events: readonly StoredTransportEvent[]): Messa
 export const currentTransportState = (db: Db, messageId: string): MessageTransportState =>
   transportStateOf(listTransportEvents(db, messageId));
 
+/** The contradictions in the stored evidence of a message; `superseded` is whether its handoff was replaced. */
+export const evidenceConflictsOf = (events: readonly StoredTransportEvent[], superseded: boolean): EvidenceConflict[] =>
+  conflictsOfMessage(groupByAttempt(events), superseded);
+
+export const currentEvidenceConflicts = (db: Db, messageId: string, supersededBy: string | undefined): EvidenceConflict[] =>
+  evidenceConflictsOf(listTransportEvents(db, messageId), supersededBy !== undefined);
+
 export function toMessageRecord(
   stored: StoredMessage,
   events: readonly StoredTransportEvent[],
   handoffId: string | undefined,
+  supersededBy: string | undefined,
 ): MessageRecord {
   return {
     messageId: stored.messageId,
@@ -78,19 +96,22 @@ export function toMessageRecord(
     ...(stored.relatedMessageId === null ? {} : { relatedMessageId: stored.relatedMessageId }),
     ...(stored.idempotencyKey === null ? {} : { idempotencyKey: stored.idempotencyKey }),
     ...(handoffId === undefined ? {} : { handoffId }),
+    ...(evidenceConflictsOf(events, supersededBy !== undefined).length === 0 ? {} : { evidenceConflict: true as const }),
     evidence: events.map(evidenceOf),
   };
 }
 
 export function loadMessageRecord(db: Db, stored: StoredMessage): MessageRecord {
   const handoff = findHandoffByMessage(db, stored.messageId);
-  return toMessageRecord(stored, listTransportEvents(db, stored.messageId), handoff?.handoffId);
+  const supersededBy = handoff === undefined ? undefined : findSupersedingHandoffId(db, handoff.handoffId);
+  return toMessageRecord(stored, listTransportEvents(db, stored.messageId), handoff?.handoffId, supersededBy);
 }
 
 export function toHandoffPayload(
   stored: StoredHandoff,
   messageState: MessageTransportState,
   supersededByHandoffId: string | undefined,
+  conflict: boolean,
 ): HandoffPayload {
   return {
     handoffId: stored.handoffId,
@@ -104,12 +125,20 @@ export function toHandoffPayload(
     state: stateOfHandoff(messageState, supersededByHandoffId),
     ...(stored.supersedesHandoffId === null ? {} : { supersedesHandoffId: stored.supersedesHandoffId }),
     ...(supersededByHandoffId === undefined ? {} : { supersededByHandoffId }),
+    ...(conflict ? { evidenceConflict: true as const } : {}),
     createdAt: stored.createdAt,
   };
 }
 
 export function loadHandoffPayload(db: Db, stored: StoredHandoff): HandoffPayload {
-  return toHandoffPayload(stored, currentTransportState(db, stored.messageId), findSupersedingHandoffId(db, stored.handoffId));
+  const events = listTransportEvents(db, stored.messageId);
+  const supersededBy = findSupersedingHandoffId(db, stored.handoffId);
+  return toHandoffPayload(
+    stored,
+    transportStateOf(events),
+    supersededBy,
+    evidenceConflictsOf(events, supersededBy !== undefined).length > 0,
+  );
 }
 
 export function loadHandoffDetail(db: Db, stored: StoredHandoff): HandoffDetail | undefined {
@@ -122,11 +151,13 @@ export function loadAttempts(db: Db, messageId: string): TransportAttempt[] {
   const events = listTransportEvents(db, messageId);
   return listAttempts(db, messageId).map((attempt) => {
     const rows = events.filter((event) => event.attempt === attempt.attempt);
+    const outcomes = rows.map((row) => row.outcome);
     return {
       attempt: attempt.attempt,
       ...(attempt.retryOfAttempt === null ? {} : { retryOfAttempt: attempt.retryOfAttempt }),
-      state: stateOfAttempt(rows.map((row) => row.outcome)),
+      state: stateOfAttempt(outcomes),
       createdAt: attempt.createdAt,
+      ...(conflictsOfAttempt(outcomes).length === 0 ? {} : { evidenceConflict: true as const }),
       evidence: rows.map(evidenceOf),
     };
   });

@@ -1,4 +1,4 @@
-import type { ParticipantKind, TransportOutcome } from "../../../shared/contracts/index.js";
+import type { ParticipantKind, TransportReportOutcome } from "../../../shared/contracts/index.js";
 
 /**
  * MOD-07 owns the Run. Until it exists nothing can be verified, so a message cannot be tied to a run: the
@@ -15,7 +15,15 @@ export type RunLookupPort = {
 
 export const runLookupUnavailable: RunLookupPort = { lookup: () => ({ status: "unavailable" }) };
 
+/** Why a message to this kind of recipient can never reach a transport (`reasonCode` of the outbox evidence); undefined when it can. */
+export type DeliveryRouting = (recipientKind: ParticipantKind) => string | undefined;
+
 export type TransportDispatchRequest = {
+  /**
+   * Stable per attempt (`<messageId>:<attempt>`): a transport that receives the same key twice (a retry while the
+   * first call is still outstanding) must treat it as one delivery.
+   */
+  idempotencyKey: string;
   messageId: string;
   attempt: number;
   recipientId: string;
@@ -23,10 +31,13 @@ export type TransportDispatchRequest = {
   correlationId: string;
 };
 
-/** What a transport observed about one attempt. `evidenceId` is its own stable id: reporting it twice is harmless. */
+/**
+ * What a transport observed about one attempt. `evidenceId` is its own stable id: reporting it twice is harmless (the
+ * dispatcher prefixes it with the transport name, so it can never collide with an owner's id).
+ */
 export type TransportReport = {
   evidenceId: string;
-  outcome: Exclude<TransportOutcome, "queued" | "timed_out">;
+  outcome: TransportReportOutcome;
   observedAt: string;
   sourceSequence?: number;
   reasonCode?: string;
@@ -34,7 +45,7 @@ export type TransportReport = {
 
 /**
  * The way a message actually reaches a recipient (MOD-07/MOD-05 later). There is none by default: a message then
- * stays `queued`. A transport reports only what it observed; `received` only when the recipient acknowledged.
+ * stays `unknown` with the reason `no_transport`. A transport reports only what it observed; `received` only when the recipient acknowledged.
  */
 export type MessageTransportPort = {
   /** Becomes the `source` of the evidence it reports (a short lowercase identifier such as `transport.session`). */
