@@ -86,19 +86,26 @@ describe("openDatabase", () => {
   });
 });
 
+// Mechanics tests below add migrations on top of whatever the build ships.
+const SHIPPED = MIGRATIONS.length;
+const NEXT = SHIPPED + 1;
+
 describe("migrations", () => {
   it("applies once and is idempotent across reopen", () => {
     const file = path.join(tmp, "m.db");
     const first = open(file);
-    expect(runMigrations(first)).toEqual({ applied: [1], currentVersion: 1 });
+    expect(runMigrations(first)).toEqual({
+      applied: MIGRATIONS.map((m) => m.version),
+      currentVersion: SHIPPED,
+    });
     const appliedAt = first.prepare("SELECT applied_at FROM schema_migrations").get();
     first.close();
 
     const second = open(file);
-    expect(runMigrations(second)).toEqual({ applied: [], currentVersion: 1 });
-    expect(count(second, "schema_migrations")).toBe(1);
+    expect(runMigrations(second)).toEqual({ applied: [], currentVersion: SHIPPED });
+    expect(count(second, "schema_migrations")).toBe(SHIPPED);
     expect(second.prepare("SELECT applied_at FROM schema_migrations").get()).toEqual(appliedAt);
-    expect(currentSchemaVersion(second)).toBe(1);
+    expect(currentSchemaVersion(second)).toBe(SHIPPED);
   });
 
   it("creates events and commands tables", () => {
@@ -112,14 +119,14 @@ describe("migrations", () => {
 
   it("applies later migrations incrementally, each recorded with a checksum", () => {
     const db = open(":memory:");
-    const v2: Migration = { version: 2, name: "extra", sql: "CREATE TABLE extra (id INTEGER PRIMARY KEY);" };
+    const v2: Migration = { version: NEXT, name: "extra", sql: "CREATE TABLE extra (id INTEGER PRIMARY KEY);" };
     runMigrations(db);
-    expect(runMigrations(db, [...MIGRATIONS, v2])).toEqual({ applied: [2], currentVersion: 2 });
+    expect(runMigrations(db, [...MIGRATIONS, v2])).toEqual({ applied: [NEXT], currentVersion: NEXT });
     const rows = db.prepare("SELECT version, checksum FROM schema_migrations ORDER BY version").all() as {
       version: number;
       checksum: string;
     }[];
-    expect(rows.map((r) => r.version)).toEqual([1, 2]);
+    expect(rows.map((r) => r.version)).toEqual([...MIGRATIONS.map((m) => m.version), NEXT]);
     expect(rows.every((r) => /^[0-9a-f]{64}$/.test(r.checksum))).toBe(true);
   });
 
@@ -127,12 +134,12 @@ describe("migrations", () => {
     const db = open(":memory:");
     runMigrations(db);
     const bad: Migration = {
-      version: 2,
+      version: NEXT,
       name: "bad",
       sql: "CREATE TABLE half_done (id INTEGER); THIS IS NOT SQL;",
     };
     expect(() => runMigrations(db, [...MIGRATIONS, bad])).toThrow();
-    expect(currentSchemaVersion(db)).toBe(1);
+    expect(currentSchemaVersion(db)).toBe(SHIPPED);
     expect(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'half_done'").get()).toBeUndefined();
   });
 
@@ -154,7 +161,7 @@ describe("migrations", () => {
   it("refuses a database newer than the build", () => {
     const file = path.join(tmp, "n.db");
     const db = open(file);
-    const v2: Migration = { version: 2, name: "extra", sql: "CREATE TABLE extra (id INTEGER);" };
+    const v2: Migration = { version: NEXT, name: "extra", sql: "CREATE TABLE extra (id INTEGER);" };
     runMigrations(db, [...MIGRATIONS, v2]);
     db.close();
     const reopened = open(file);
@@ -173,11 +180,11 @@ describe("migrations", () => {
   it("refuses applied versions with a gap", () => {
     const db = open(":memory:");
     runMigrations(db);
-    db.prepare("INSERT INTO schema_migrations VALUES (3, 'x', 'y', 'z')").run();
+    db.prepare(`INSERT INTO schema_migrations VALUES (${NEXT + 1}, 'x', 'y', 'z')`).run();
     const defs: Migration[] = [
       ...MIGRATIONS,
-      { version: 2, name: "two", sql: "SELECT 1;" },
-      { version: 3, name: "three", sql: "SELECT 1;" },
+      { version: NEXT, name: "two", sql: "SELECT 1;" },
+      { version: NEXT + 1, name: "three", sql: "SELECT 1;" },
     ];
     expect(() => runMigrations(db, defs)).toThrow(/gap/);
   });
@@ -399,6 +406,7 @@ describe("commandRepository", () => {
     operation: "run.start",
     correlationId: randomUUID(),
     status: "completed" as const,
+    payloadHash: "a".repeat(64),
     result: { ok: true, data: { runId: "r" } },
     createdAt: new Date().toISOString(),
   });
@@ -439,7 +447,7 @@ describe("createContainer", () => {
     const dataDir = path.join(tmp, "nested", "agent-os");
     const config = loadConfig({ AGENT_OS_DATA_DIR: dataDir });
     const first = createContainer(config);
-    expect(first.schemaVersion).toBe(1);
+    expect(first.schemaVersion).toBe(MIGRATIONS.length);
     expect(fs.existsSync(path.join(dataDir, "agent-os.db"))).toBe(true);
     if (process.platform !== "win32") expect(fs.statSync(dataDir).mode & 0o777).toBe(0o700);
     withTransaction(first, (tx) => tx.appendEvent(newEvent()));
@@ -457,7 +465,7 @@ describe("createContainer", () => {
     ensureDataDir(dataDir);
     const dbPath = path.join(dataDir, "agent-os.db");
     const db = open(dbPath);
-    runMigrations(db, [...MIGRATIONS, { version: 2, name: "future", sql: "SELECT 1;" }]);
+    runMigrations(db, [...MIGRATIONS, { version: MIGRATIONS.length + 1, name: "future", sql: "SELECT 1;" }]);
     db.close();
     expect(() => createContainer(loadConfig({ AGENT_OS_DATA_DIR: dataDir }))).toThrow(/newer than this build/);
   });

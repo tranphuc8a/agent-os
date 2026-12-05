@@ -1,0 +1,99 @@
+import type { AddressInfo } from "node:net";
+import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import { CommandRegistry } from "../../../src/server/application/commands.js";
+import { createDefaultCommandRegistry } from "../../../src/server/application/systemCommands.js";
+import { createContainer, type Container } from "../../../src/server/bootstrap/container.js";
+import { buildApp, type AppOptions } from "../../../src/server/http/app.js";
+import { apiResultSchema, sessionInfoSchema } from "../../../src/shared/contracts/index.js";
+import { SseClient } from "./sse.js";
+
+/** The port the app is told it serves on (Host allow-list); the real socket uses an ephemeral port. */
+export const LOGICAL_PORT = 4321;
+export const HOST_HEADER = `127.0.0.1:${LOGICAL_PORT}`;
+export const TOKEN = "T0kenForStreamTests_0123456789abcdefghijklmnopq";
+
+export type Auth = { cookie: string; csrf: string };
+
+export type Harness = {
+  app: FastifyInstance;
+  container: Container;
+  port: number;
+  login(): Promise<Auth>;
+  post(auth: Auth | null, operation: string, body: unknown, headers?: Record<string, string>): Promise<LightMyRequestResponse>;
+  stream(options?: { auth?: Auth | null; path?: string; headers?: Record<string, string> }): Promise<SseClient>;
+  close(): Promise<void>;
+};
+
+export type HarnessOptions = {
+  dbPath?: string;
+  dataDir?: string;
+  commands?: CommandRegistry;
+  app?: Partial<AppOptions>;
+};
+
+/** Real listening server on 127.0.0.1:0 (ephemeral) with a real SQLite DB and the real hooks. */
+export async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
+  const container = createContainer({
+    host: "127.0.0.1",
+    port: LOGICAL_PORT,
+    dataDir: options.dataDir ?? "unused",
+    dbPath: options.dbPath ?? ":memory:",
+  });
+  const app = buildApp({
+    port: LOGICAL_PORT,
+    bootstrapToken: TOKEN,
+    container,
+    commands: options.commands ?? createDefaultCommandRegistry(),
+    ...options.app,
+  });
+  await app.listen({ host: "127.0.0.1", port: 0 });
+  const port = (app.server.address() as AddressInfo).port;
+  let closed = false;
+
+  const login = async (): Promise<Auth> => {
+    const res = await app.inject({
+      method: "GET",
+      url: `/?bootstrap=${TOKEN}`,
+      headers: { host: HOST_HEADER, accept: "text/html" },
+    });
+    const id = /^agent_os_session=([^;]+)/.exec(String(res.headers["set-cookie"]))?.[1] ?? "";
+    const cookie = `agent_os_session=${id}`;
+    const info = await app.inject({ method: "GET", url: "/api/session", headers: { host: HOST_HEADER, cookie } });
+    const parsed = apiResultSchema(sessionInfoSchema).parse(info.json());
+    if (!parsed.ok) throw new Error("no session");
+    return { cookie, csrf: parsed.data.csrfToken };
+  };
+
+  return {
+    app,
+    container,
+    port,
+    login,
+    post: (auth, operation, body, headers = {}) => {
+      const all: Record<string, string> = { host: HOST_HEADER, "content-type": "application/json", ...headers };
+      if (auth !== null) {
+        all["cookie"] = auth.cookie;
+        all["x-csrf-token"] = auth.csrf;
+      }
+      return app.inject({
+        method: "POST",
+        url: `/api/commands/${operation}`,
+        headers: all,
+        payload: JSON.stringify(body),
+      });
+    },
+    stream: ({ auth = null, path = "/api/events/stream", headers = {} } = {}) =>
+      SseClient.connect({
+        port,
+        path,
+        host: HOST_HEADER,
+        headers: { ...(auth === null ? {} : { cookie: auth.cookie }), ...headers },
+      }),
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      await app.close();
+      container.close();
+    },
+  };
+}

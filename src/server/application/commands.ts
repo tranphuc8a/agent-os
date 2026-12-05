@@ -7,6 +7,7 @@ import {
   type ErrorEnvelope,
   type EvidenceRef,
 } from "../../shared/contracts/index.js";
+import { payloadHashOf } from "./canonicalJson.js";
 import { findCommand, saveCommand } from "../infrastructure/sqlite/commandRepository.js";
 import type { StoredEvent } from "../infrastructure/sqlite/eventJournal.js";
 import { withTransaction, type Tx, type UnitOfWorkDeps } from "./unitOfWork.js";
@@ -130,8 +131,10 @@ function normalize(result: ApiResult<unknown>): ApiResult<unknown> {
 /**
  * Idempotent execution of one command in ONE unit of work (contracts.md "Correlation, idempotency
  * and ordering", "Transaction and publication rules"):
- * known commandId + same operation -> stored result, no handler, no events; known commandId +
- * other operation -> COMMAND_ID_REUSED, nothing executed; otherwise handler + command row commit
+ * known commandId + same operation + same payload -> stored result, no handler, no events; known
+ * commandId + other operation OR different payload (sha256 of the canonical JSON; rows recorded
+ * before migration 2 have no hash and skip this comparison) -> COMMAND_ID_REUSED, nothing
+ * executed or stored; otherwise handler + command row commit
  * together and events are published after commit. Exceptions roll back and propagate.
  */
 export function executeCommand(
@@ -141,21 +144,26 @@ export function executeCommand(
   clock: () => number = Date.now,
 ): ExecutionOutcome {
   const { commandId, correlationId } = request;
+  const payloadHash = payloadHashOf(request.payload);
+  const reused = (message: string): ExecutionOutcome => ({
+    result: fail({
+      code: "COMMAND_ID_REUSED",
+      message,
+      source: COMMANDS_SOURCE,
+      retryable: false,
+      correlationId,
+    }),
+    replayed: false,
+    correlationId,
+  });
   return withTransaction(deps, (tx): ExecutionOutcome => {
     const existing = findCommand(tx.db, commandId);
     if (existing !== undefined) {
       if (existing.operation !== command.name) {
-        return {
-          result: fail({
-            code: "COMMAND_ID_REUSED",
-            message: "This commandId was already used for a different operation",
-            source: COMMANDS_SOURCE,
-            retryable: false,
-            correlationId,
-          }),
-          replayed: false,
-          correlationId,
-        };
+        return reused("This commandId was already used for a different operation");
+      }
+      if (existing.payloadHash !== "" && existing.payloadHash !== payloadHash) {
+        return reused("This commandId was already used with different content");
       }
       return {
         result: existing.result as ApiResult<unknown>,
@@ -199,6 +207,7 @@ export function executeCommand(
       operation: command.name,
       correlationId,
       status: stored.ok ? "completed" : "failed",
+      payloadHash,
       result: stored,
       createdAt: now(),
     });
