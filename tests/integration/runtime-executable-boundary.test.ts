@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -5,6 +6,7 @@ import type { CapabilityVerifier } from "../../src/server/application/runtime/ca
 import { executableIdentityOf } from "../../src/server/infrastructure/filesystem/executableInspector.js";
 import { createClaudeCodeAdapter } from "../../src/server/infrastructure/runtime-adapters/claudeCode.js";
 import {
+  isWindows,
   linkDirectory,
   makeTempDir,
   symlinksSupported,
@@ -230,6 +232,26 @@ describe("the pinned identity of a registered runtime", () => {
     expect(verifyMock).not.toHaveBeenCalled();
     expect(fake.adapters["claude-code"].calls.probe).toHaveLength(probesBefore);
   });
+
+  it.skipIf(isWindows)(
+    "refuses a replacement with the same size and modification time but another inode",
+    async () => {
+      const { file, runtimeId } = await registeredAndProbed();
+      const before = fs.statSync(file, { bigint: true });
+      const replacement = `${file}.new`;
+      fs.copyFileSync(file, replacement);
+      fs.chmodSync(replacement, 0o755);
+      execFileSync("touch", ["-r", file, replacement]);
+      fs.renameSync(replacement, file);
+      const after = fs.statSync(file, { bigint: true });
+      expect(after.size).toBe(before.size);
+      expect(after.mtimeNs).toBe(before.mtimeNs);
+      expect(after.ino).not.toBe(before.ino);
+      const res = await verify(runtimeId);
+      expect(errorCode(res.body)).toBe("RUNTIME_REPROBE_REQUIRED");
+      expect(verifyMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("a new probe pins the file as it is now, and verification works again", async () => {
     const { file, runtimeId } = await registeredAndProbed();
