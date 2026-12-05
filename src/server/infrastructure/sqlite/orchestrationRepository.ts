@@ -12,6 +12,7 @@ import {
   type WorkflowLifecycle,
   type WorkflowNode,
 } from "../../../shared/contracts/index.js";
+import { checkNodeTransition, checkRunTransition, type VerifiedCompletion } from "../../domain/orchestration/stateMachine.js";
 import type { Db } from "./database.js";
 
 const structureSchema = z.object({ nodes: z.array(workflowNodeSchema), edges: z.array(workflowEdgeSchema) });
@@ -434,6 +435,19 @@ export function listRunNodes(db: Db, runId: string): StoredRunNode[] {
   }));
 }
 
+/** The agents a run captured: the agent of every agent snapshot its nodes use. */
+export function listRunAgentIds(db: Db, runId: string): string[] {
+  return (
+    db
+      .prepare(
+        `SELECT DISTINCT s.agent_id FROM run_nodes n
+           JOIN agent_snapshots s ON s.snapshot_id = n.agent_snapshot_id
+          WHERE n.run_id = ? ORDER BY s.agent_id`,
+      )
+      .all(runId) as { agent_id: string }[]
+  ).map((row) => row.agent_id);
+}
+
 export type NewStateRecord<S extends string> = {
   from: S | null;
   to: S;
@@ -446,42 +460,102 @@ export type NewStateRecord<S extends string> = {
   occurredAt: string;
 };
 
-export function insertRunStateRecord(db: Db, runId: string, record: NewStateRecord<RunState>): void {
+/** A transition the state machine refuses, or one whose proof does not match the stored run. Never the user's input. */
+export class TransitionRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TransitionRejectedError";
+  }
+}
+
+export type NewTransition<S extends string> = {
+  to: S;
+  source: RunStateSource;
+  evidence: readonly EvidenceRef[];
+  reason?: string;
+  eventId: string;
+  correlationId: string;
+  occurredAt: string;
+};
+
+const RUN_STEP = "SELECT step, to_state FROM run_state_history WHERE run_id = ? ORDER BY step DESC LIMIT 1";
+const NODE_STEP = "SELECT step, to_state FROM run_node_state_history WHERE node_id = ? ORDER BY step DESC LIMIT 1";
+
+const historyValues = (id: string, step: number, from: string | null, transition: NewTransition<string>): (string | number | null)[] => [
+  id,
+  step,
+  from,
+  transition.to,
+  transition.source,
+  JSON.stringify(transition.evidence),
+  transition.reason ?? null,
+  transition.eventId,
+  transition.correlationId,
+  transition.occurredAt,
+];
+
+function insertRunHistoryRow(db: Db, runId: string, step: number, from: string | null, transition: NewTransition<string>): void {
   db.prepare(
     `INSERT INTO run_state_history
        (run_id, step, from_state, to_state, source, evidence_json, reason, event_id, correlation_id, occurred_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    runId,
-    record.step,
-    record.from,
-    record.to,
-    record.source,
-    JSON.stringify(record.evidence),
-    record.reason ?? null,
-    record.eventId,
-    record.correlationId,
-    record.occurredAt,
-  );
+  ).run(...historyValues(runId, step, from, transition));
 }
 
-export function insertNodeStateRecord(db: Db, nodeId: string, record: NewStateRecord<NodeState>): void {
+function insertNodeHistoryRow(db: Db, nodeId: string, step: number, from: string | null, transition: NewTransition<string>): void {
   db.prepare(
     `INSERT INTO run_node_state_history
        (node_id, step, from_state, to_state, source, evidence_json, reason, event_id, correlation_id, occurred_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(
-    nodeId,
-    record.step,
-    record.from,
-    record.to,
-    record.source,
-    JSON.stringify(record.evidence),
-    record.reason ?? null,
-    record.eventId,
-    record.correlationId,
-    record.occurredAt,
+  ).run(...historyValues(nodeId, step, from, transition));
+}
+
+/**
+ * The only way a run's state is written. `step` and `from` are not the caller's to give: they come from the stored
+ * history, and the state machine decides whether the move is allowed before anything is written. `completed` needs a
+ * `VerifiedCompletion` that names exactly the run's required nodes. The database re-checks all of it (triggers).
+ */
+export function appendRunTransition(db: Db, runId: string, transition: NewTransition<RunState>, completion?: VerifiedCompletion): void {
+  const last = db.prepare(RUN_STEP).get(runId) as { step: number; to_state: RunState } | undefined;
+  const from = last?.to_state ?? null;
+  const verdict = checkRunTransition(
+    { from, to: transition.to, source: transition.source, evidence: transition.evidence },
+    completion,
   );
+  if (!verdict.ok) throw new TransitionRejectedError(verdict.reason);
+  if (transition.to === "completed") {
+    const required = (
+      db.prepare("SELECT node_key FROM run_nodes WHERE run_id = ? AND required = 1 ORDER BY node_key").all(runId) as {
+        node_key: string;
+      }[]
+    ).map((row) => row.node_key);
+    const proven = [...(completion?.requiredNodeKeys ?? [])].sort();
+    if (JSON.stringify(required) !== JSON.stringify(proven)) {
+      throw new TransitionRejectedError("the completion proof does not name exactly the required nodes of the run");
+    }
+  }
+  insertRunHistoryRow(db, runId, (last?.step ?? 0) + 1, from, transition);
+}
+
+export function appendNodeTransition(db: Db, nodeId: string, transition: NewTransition<NodeState>): void {
+  const last = db.prepare(NODE_STEP).get(nodeId) as { step: number; to_state: NodeState } | undefined;
+  const from = last?.to_state ?? null;
+  const verdict = checkNodeTransition({ from, to: transition.to, source: transition.source, evidence: transition.evidence });
+  if (!verdict.ok) throw new TransitionRejectedError(verdict.reason);
+  insertNodeHistoryRow(db, nodeId, (last?.step ?? 0) + 1, from, transition);
+}
+
+/** Runs that have not ended, from the database's own claim table (no scan of the state history). */
+export function listActiveRunIds(db: Db): string[] {
+  return (db.prepare("SELECT DISTINCT run_id FROM active_run_tasks ORDER BY run_id").all() as { run_id: string }[]).map(
+    (row) => row.run_id,
+  );
+}
+
+/** The run that currently holds a task, if any. */
+export function findActiveRunOfTask(db: Db, taskId: string): string | undefined {
+  const row = db.prepare("SELECT run_id FROM active_run_tasks WHERE task_id = ?").get(taskId) as { run_id: string } | undefined;
+  return row?.run_id;
 }
 
 export type StoredRunStateRecord = Omit<NewStateRecord<RunState>, "correlationId">;

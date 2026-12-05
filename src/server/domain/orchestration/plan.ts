@@ -21,12 +21,23 @@ export type TaskFact = {
   projectId: string;
   title: string;
   lifecycle: TaskLifecycle;
+  /** Fingerprint of everything the task says that an agent would act on (computed by the application layer). */
+  contentHash: string;
+  /** The run that holds the task and has not ended, if any: a task is in at most one such run. */
+  activeRunId?: string;
   ownerAgentId?: string;
   contributorAgentIds: readonly string[];
   reviewerAgentIds: readonly string[];
 };
 
-export type AgentFact = { agentId: string; name: string; lifecycle: string; runtimeId: string };
+export type AgentFact = {
+  agentId: string;
+  name: string;
+  lifecycle: string;
+  runtimeId: string;
+  /** Fingerprint of the whole configuration a run would capture (computed by the application layer). */
+  configHash: string;
+};
 
 export type ExternalPrerequisiteFact = { taskId: string; title: string; lifecycle: DependencyLifecycle; reason?: string };
 
@@ -60,6 +71,8 @@ export type PlanBody = Omit<PlanPreview, "planHash">;
 const WORKSPACE_ACTIONS: readonly WorkspaceAction[] = ["read", "write", "create", "destructive", "outside_workspace"];
 /** What `session.start` asks MOD-09 for; a node's session needs to write in the workspace root. */
 const NODE_ACTION: WorkspaceAction = "write";
+/** What a node cannot run without: start it, read what it printed, stop it. All three need verified evidence. */
+const BASELINE_CAPABILITIES = ["start", "output", "stop"] as const;
 
 const roleHolders = (task: TaskFact, role: AgentRole): readonly string[] =>
   role === "owner"
@@ -117,6 +130,11 @@ export function buildPlanBody(facts: PlanFacts): PlanBody {
       reasons.push(`the task is ${task.lifecycle}`);
       blocked = true;
     }
+    if (task?.activeRunId !== undefined) {
+      blockers.push({ code: "task_in_active_run", nodeKey: node.key, entityId: node.taskId, message: `Node "${node.key}": the task already belongs to a run that has not ended` });
+      reasons.push("the task belongs to a run that has not ended");
+      blocked = true;
+    }
     const agent = facts.agents.get(node.agentId);
     if (agent === undefined) {
       blockers.push({ code: "agent_missing", nodeKey: node.key, entityId: node.agentId, message: `Node "${node.key}": the agent does not exist` });
@@ -172,6 +190,7 @@ export function buildPlanBody(facts: PlanFacts): PlanBody {
     if (task !== undefined) {
       planned.taskTitle = task.title;
       planned.taskLifecycle = task.lifecycle;
+      planned.taskContentHash = task.contentHash;
     }
     return planned;
   });
@@ -181,7 +200,7 @@ export function buildPlanBody(facts: PlanFacts): PlanBody {
     const fact = facts.agents.get(agentId);
     return fact === undefined
       ? { agentId }
-      : { agentId, name: fact.name, lifecycle: fact.lifecycle, runtimeId: fact.runtimeId };
+      : { agentId, name: fact.name, lifecycle: fact.lifecycle, runtimeId: fact.runtimeId, configHash: fact.configHash };
   });
 
   const runtimeIds = [...new Set(agents.flatMap((agent) => (agent.runtimeId === undefined ? [] : [agent.runtimeId])))].sort(byText);
@@ -195,25 +214,24 @@ export function buildPlanBody(facts: PlanFacts): PlanBody {
     };
     runtimes.push(runtime);
     if (!runtime.found) {
-      risks.push({ code: "runtime_not_found", entityId: runtimeId, message: "A configured runtime is not registered, so its agents cannot start" });
+      blockers.push({ code: "runtime_not_found", entityId: runtimeId, message: "A configured runtime is not registered, so its agents cannot start" });
       continue;
     }
     if (runtime.lifecycle !== "ready") {
       risks.push({ code: "runtime_not_ready", entityId: runtimeId, message: `A runtime is ${runtime.lifecycle ?? "not ready"}, not ready` });
     }
-    const names = ["start", "output", "stop"] as const;
-    const unsupported = names.filter((name) => runtime.capabilities[name] === "unsupported");
-    const unknown = names.filter((name) => runtime.capabilities[name] === "unknown");
+    const unsupported = BASELINE_CAPABILITIES.filter((name) => runtime.capabilities[name] === "unsupported");
+    const unknown = BASELINE_CAPABILITIES.filter((name) => runtime.capabilities[name] === "unknown");
     if (unsupported.length > 0) {
       blockers.push({ code: "runtime_capability_unsupported", entityId: runtimeId, message: `A runtime does not support: ${unsupported.join(", ")}` });
     }
     if (unknown.length > 0) {
-      risks.push({ code: "runtime_capability_unknown", entityId: runtimeId, message: `No verified evidence for: ${unknown.join(", ")}; those actions stay unavailable until verified` });
+      blockers.push({ code: "runtime_capability_unknown", entityId: runtimeId, message: `No verified evidence for: ${unknown.join(", ")}; verify the runtime before starting a run` });
     }
   }
 
   if (facts.grant.state !== "granted") {
-    risks.push({ code: "workspace_not_granted", entityId: workflow.projectId, message: `The project workspace grant is ${facts.grant.state}; no session can be started in it` });
+    blockers.push({ code: "workspace_not_granted", entityId: workflow.projectId, message: `The project workspace grant is ${facts.grant.state}; no session can be started in it` });
   }
   const permissions: PlanPermissions = {
     workspace: { state: facts.grant.state, ...(facts.grant.grantId === undefined ? {} : { grantId: facts.grant.grantId }) },
@@ -260,7 +278,7 @@ export function buildPlanBody(facts: PlanFacts): PlanBody {
  */
 export function planHashInput(body: PlanBody, confirmedAgentIds: readonly string[]): unknown {
   return {
-    kind: "agent-os/workflow-plan/v1",
+    kind: "agent-os/workflow-plan/v2",
     confirmedAgentIds: [...confirmedAgentIds].sort(byText),
     plan: {
       ...body,
@@ -269,6 +287,7 @@ export function planHashInput(body: PlanBody, confirmedAgentIds: readonly string
         found: runtime.found,
         lifecycle: runtime.lifecycle,
         capabilities: runtime.capabilities,
+        configHash: runtime.configHash,
       })),
     },
   };

@@ -1,13 +1,14 @@
-import type { PlanEdge, WorkflowEdge, WorkflowNode } from "../../../shared/contracts/index.js";
+import { WORKFLOW_MAX_AGENTS, type PlanEdge, type WorkflowEdge, type WorkflowNode } from "../../../shared/contracts/index.js";
 
 export type DefinitionIssue = { code: string; message: string };
 
 /**
  * Structure of a definition that does not need any other module: unique keys and tasks, edges between known nodes,
- * no self edge, no duplicate edge, and at least one required node (completion is defined over required nodes).
+ * no self edge, no duplicate edge, at least one required node (completion is defined over required nodes) and no
+ * more distinct agents than a plan can confirm.
  */
 export function checkDefinitionShape(
-  nodes: readonly Pick<WorkflowNode, "key" | "taskId" | "required">[],
+  nodes: readonly Pick<WorkflowNode, "key" | "taskId" | "required" | "agentId">[],
   edges: readonly WorkflowEdge[],
 ): DefinitionIssue[] {
   const issues: DefinitionIssue[] = [];
@@ -23,6 +24,10 @@ export function checkDefinitionShape(
   }
   if (!nodes.some((node) => node.required)) {
     issues.push({ code: "no_required_node", message: "At least one node must be required" });
+  }
+  const agents = new Set(nodes.map((node) => node.agentId));
+  if (agents.size > WORKFLOW_MAX_AGENTS) {
+    issues.push({ code: "too_many_agents", message: `A workflow has at most ${WORKFLOW_MAX_AGENTS} distinct agents, not ${agents.size}` });
   }
   const seen = new Set<string>();
   for (const edge of edges) {

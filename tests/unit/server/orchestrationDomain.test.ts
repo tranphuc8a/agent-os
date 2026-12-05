@@ -60,6 +60,13 @@ describe("checkDefinitionShape", () => {
     expect(codes([node("a", 1), node("b", 2)], [edge("a", "b"), edge("a", "b")])).toContain("duplicate_edge");
     expect(codes([node("a", 1, { required: false })], [])).toContain("no_required_node");
   });
+
+  it("allows 50 distinct agents and refuses 51, because a plan can confirm at most 50", () => {
+    const many = (agents: number) => Array.from({ length: agents }, (_, i) => node(`n${i}`, i + 1, { agentId: id(1000 + i) }));
+    expect(checkDefinitionShape(many(50), [])).toEqual([]);
+    expect(checkDefinitionShape(many(51), []).map((issue) => issue.code)).toEqual(["too_many_agents"]);
+    expect(checkDefinitionShape([...many(50), node("again", 99, { agentId: id(1000) })], [])).toEqual([]);
+  });
 });
 
 describe("effectiveGraph, findCycle and stagesOf", () => {
@@ -228,17 +235,18 @@ describe("buildPlanBody and the plan hash", () => {
     lifecycle: "ready",
     capabilities: { start: "verified", output: "verified", stop: "verified" },
     evidence: [evidence()],
+    configHash: "e".repeat(64),
   };
 
   function facts(overrides: Partial<PlanFacts> = {}): PlanFacts {
     const tasks = new Map<string, TaskFact>(
       workflowNodes.map((n) => [
         n.taskId,
-        { taskId: n.taskId, projectId, title: `Task ${n.key}`, lifecycle: "pending", ownerAgentId: n.agentId, contributorAgentIds: [], reviewerAgentIds: [] },
+        { taskId: n.taskId, projectId, title: `Task ${n.key}`, lifecycle: "pending", contentHash: "c".repeat(64), ownerAgentId: n.agentId, contributorAgentIds: [], reviewerAgentIds: [] },
       ]),
     );
     const agents = new Map<string, AgentFact>(
-      workflowNodes.map((n) => [n.agentId, { agentId: n.agentId, name: `Agent ${n.key}`, lifecycle: "active", runtimeId: "rt" }]),
+      workflowNodes.map((n) => [n.agentId, { agentId: n.agentId, name: `Agent ${n.key}`, lifecycle: "active", runtimeId: "rt", configHash: "d".repeat(64) }]),
     );
     return {
       request,
@@ -320,25 +328,68 @@ describe("buildPlanBody and the plan hash", () => {
     );
   });
 
-  it("blocks a runtime that does not support a capability; unknown capability, not ready and no grant are risks only", () => {
+  it("hashes what the agent and the task say and how the runtime is registered, so a change after the plan is a different plan", () => {
+    const base = hashOf(facts());
+    const f = facts();
+    const firstAgent = f.workflow.nodes[0]?.agentId ?? "";
+    const firstTask = f.workflow.nodes[0]?.taskId ?? "";
+    const agents = new Map(f.agents);
+    const agent = agents.get(firstAgent);
+    if (agent !== undefined) agents.set(firstAgent, { ...agent, configHash: "f".repeat(64) });
+    expect(hashOf(facts({ agents }))).not.toBe(base);
+    const tasks = new Map(f.tasks);
+    const task = tasks.get(firstTask);
+    if (task !== undefined) tasks.set(firstTask, { ...task, contentHash: "f".repeat(64) });
+    expect(hashOf(facts({ tasks }))).not.toBe(base);
+    expect(hashOf(facts({ runtimes: new Map([["rt", { ...readyRuntime, configHash: "f".repeat(64) }]]) }))).not.toBe(base);
+    const body = buildPlanBody(f);
+    expect(body.agents.every((entry) => entry.configHash === "d".repeat(64))).toBe(true);
+    expect(body.nodes.every((entry) => entry.taskContentHash === "c".repeat(64))).toBe(true);
+    expect((planHashInput(body, f.request.agentIds) as { kind: string }).kind).toBe("agent-os/workflow-plan/v2");
+  });
+
+  it("blocks a task that already belongs to a run that has not ended", () => {
+    const f = facts();
+    const tasks = new Map(f.tasks);
+    const task = tasks.get(workflowNodes[0]?.taskId ?? "");
+    if (task !== undefined) tasks.set(task.taskId, { ...task, activeRunId: id(300) });
+    const body = buildPlanBody({ ...f, tasks });
+    expect(body.startable).toBe(false);
+    expect(body.blockers.map((issue) => `${issue.code}:${issue.nodeKey}`)).toEqual(["task_in_active_run:build"]);
+  });
+
+  it("blocks a runtime that does not support or cannot show verified evidence for start, output or stop; only a runtime that is not ready is a risk", () => {
     const unsupported = buildPlanBody(
       facts({ runtimes: new Map([["rt", { ...readyRuntime, capabilities: { ...readyRuntime.capabilities, stop: "unsupported" } }]]) }),
     );
     expect(unsupported.startable).toBe(false);
     expect(unsupported.blockers.map((issue) => issue.code)).toEqual(["runtime_capability_unsupported"]);
 
-    const weak = buildPlanBody(
-      facts({
-        runtimes: new Map([["rt", { ...readyRuntime, lifecycle: "unready", capabilities: { start: "verified", output: "unknown", stop: "verified" } }]]),
-        grant: { state: "missing" },
-      }),
-    );
-    expect(weak.startable).toBe(true);
-    expect(weak.risks.map((issue) => issue.code).sort()).toEqual(["runtime_capability_unknown", "runtime_not_ready", "workspace_not_granted"]);
+    for (const name of ["start", "output", "stop"] as const) {
+      const unknown = buildPlanBody(
+        facts({ runtimes: new Map([["rt", { ...readyRuntime, capabilities: { ...readyRuntime.capabilities, [name]: "unknown" } }]]) }),
+      );
+      expect(unknown.startable, name).toBe(false);
+      expect(unknown.blockers.map((issue) => issue.code), name).toEqual(["runtime_capability_unknown"]);
+      expect(unknown.blockers[0]?.message, name).toContain(name);
+    }
+
+    const unready = buildPlanBody(facts({ runtimes: new Map([["rt", { ...readyRuntime, lifecycle: "unready" }]]) }));
+    expect(unready.startable).toBe(true);
+    expect(unready.risks.map((issue) => issue.code)).toEqual(["runtime_not_ready"]);
 
     const gone = buildPlanBody(facts({ runtimes: new Map() }));
-    expect(gone.startable).toBe(true);
-    expect(gone.risks.map((issue) => issue.code)).toContain("runtime_not_found");
+    expect(gone.startable).toBe(false);
+    expect(gone.blockers.map((issue) => issue.code)).toContain("runtime_not_found");
+  });
+
+  it("blocks a workspace grant that is missing or only pending; a granted one is no issue", () => {
+    for (const state of ["missing", "pending"] as const) {
+      const body = buildPlanBody(facts({ grant: { state } }));
+      expect(body.startable, state).toBe(false);
+      expect(body.blockers.map((issue) => issue.code), state).toEqual(["workspace_not_granted"]);
+    }
+    expect(buildPlanBody(facts()).blockers).toEqual([]);
   });
 
   it("reports a failed prerequisite outside the workflow as a blocked node (not a blocker of the start) and an unsatisfied one as waiting", () => {

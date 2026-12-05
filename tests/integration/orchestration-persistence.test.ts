@@ -27,6 +27,7 @@ import {
 import {
   HASH,
   STAMP,
+  journalEvent,
   nextNodeState,
   nextRunState,
   pendingEvidence,
@@ -295,7 +296,7 @@ describe("snapshots, runs and nodes", () => {
         workflowVersion: 1,
         projectId: env.projectId,
         snapshotId: ok.snapshotId,
-        goal: "g",
+        goal: "Goal",
         concurrencyLimit: 2,
         maxRetriesPerNode: 1,
         timeLimitMs: null,
@@ -331,7 +332,7 @@ describe("snapshots, runs and nodes", () => {
     expect(() => seedRun(env, { nodeA: { title: "" } })).toThrow(/CHECK/);
     expect(() => seedRun(env, { nodeB: { nodeKey: "a" } })).toThrow(/UNIQUE/);
     expect(() => seedRun(env, { nodeB: { position: 0 } })).toThrow(/UNIQUE/);
-    expect(() => seedRun(env, { nodeB: { taskId: env.taskA, agentId: env.agentA, agentSnapshotId: env.snapshotA } })).toThrow(/UNIQUE/);
+    expect(() => seedRun(env, { nodeA: { taskId: env.taskA }, nodeB: { taskId: env.taskA, agentId: env.agentA, agentSnapshotId: env.snapshotA } })).toThrow(/UNIQUE/);
     const run = seedRun(env);
     expect(() =>
       insertRunNode(dbOf(env), {
@@ -346,7 +347,7 @@ describe("snapshots, runs and nodes", () => {
         agentRole: "owner",
         required: false,
       }),
-    ).toThrow(/UNIQUE/);
+    ).toThrow(/before its first state/);
   });
 
   it("node_attempts links retries to the previous attempt of the same node and is unused by 7a", async () => {
@@ -412,7 +413,7 @@ describe("state history chain", () => {
         to_state: "queued",
         source: "user",
         evidence_json: JSON.stringify([verified()]),
-        event_id: randomUUID(),
+        event_id: journalEvent(env),
         correlation_id: randomUUID(),
         occurred_at: STAMP,
         ...over,
@@ -432,7 +433,7 @@ describe("state history chain", () => {
     expect(() => insert({ step: 0 })).toThrow(/CHECK|continues/);
     expect(() => insert({ from_state: "queued" })).toThrow(/CHECK|continues/);
     expect(() => insert({ to_state: "unknown" })).toThrow(/CHECK/);
-    expect(() => insert({ event_id: "" })).toThrow(/CHECK/);
+    expect(() => insert({ event_id: "" })).toThrow(/CHECK|names an event/);
     expect(() => insert({ correlation_id: "" })).toThrow(/CHECK/);
     expect(() => insert({ occurred_at: "now" })).toThrow(/CHECK/);
     insert({});
@@ -449,7 +450,7 @@ describe("state history chain", () => {
           `INSERT INTO run_state_history (run_id, step, from_state, to_state, source, evidence_json, event_id, correlation_id, occurred_at)
            VALUES (?, ?, ?, ?, 'scheduler', ?, ?, ?, ?)`,
         )
-        .run(runId, step, from, to, JSON.stringify([pendingEvidence()]), randomUUID(), randomUUID(), STAMP);
+        .run(runId, step, from, to, JSON.stringify([pendingEvidence()]), journalEvent(env), randomUUID(), STAMP);
     expect(() => raw(3, "queued", "running")).toThrow(/continues the previous state/);
     expect(() => raw(2, "running", "waiting")).toThrow(/continues the previous state/);
     expect(() => raw(2, "planning", "running")).toThrow(/continues the previous state/);
@@ -462,7 +463,7 @@ describe("state history chain", () => {
           `INSERT INTO run_node_state_history (node_id, step, from_state, to_state, source, evidence_json, event_id, correlation_id, occurred_at)
            VALUES (?, ?, ?, ?, 'scheduler', ?, ?, ?, ?)`,
         )
-        .run(nodeA, step, from, to, JSON.stringify([pendingEvidence()]), randomUUID(), randomUUID(), STAMP);
+        .run(nodeA, step, from, to, JSON.stringify([pendingEvidence()]), journalEvent(env), randomUUID(), STAMP);
     expect(() => rawNode(3, "pending", "queued")).toThrow(/continues the previous state/);
     expect(() => rawNode(2, "queued", "running")).toThrow(/continues the previous state/);
     expect(() => rawNode(2, null, "queued")).toThrow(/CHECK|continues/);
@@ -476,17 +477,17 @@ describe("state history chain", () => {
       db
         .prepare(
           `INSERT INTO run_state_history (run_id, step, from_state, to_state, source, evidence_json, event_id, correlation_id, occurred_at)
-           VALUES (?, 1, NULL, 'queued', 'user', ?, 'e', 'c', ?)`,
+           VALUES (?, 1, NULL, 'queued', 'user', ?, ?, 'c', ?)`,
         )
-        .run(randomUUID(), JSON.stringify([verified()]), STAMP),
+        .run(randomUUID(), JSON.stringify([verified()]), journalEvent(env), STAMP),
     ).toThrow(/FOREIGN KEY/);
     expect(() =>
       db
         .prepare(
           `INSERT INTO run_node_state_history (node_id, step, from_state, to_state, source, evidence_json, event_id, correlation_id, occurred_at)
-           VALUES (?, 1, NULL, 'pending', 'user', ?, 'e', 'c', ?)`,
+           VALUES (?, 1, NULL, 'pending', 'user', ?, ?, 'c', ?)`,
         )
-        .run(randomUUID(), JSON.stringify([verified()]), STAMP),
+        .run(randomUUID(), JSON.stringify([verified()]), journalEvent(env), STAMP),
     ).toThrow(/FOREIGN KEY/);
   });
 });
@@ -552,9 +553,9 @@ describe("transition pairs agree with the TypeScript tables", () => {
     const env = await open();
     for (const terminal of ["failed", "cancelled"] as const) {
       const { runId, nodeA } = seedRun(env);
+      reachNode(env, nodeA, terminal);
       reachRun(env, runId, terminal);
       for (const to of RUN_STATES) expect(() => nextRunState(env, runId, to), `run ${terminal} -> ${to}`).toThrow();
-      reachNode(env, nodeA, terminal);
       for (const to of NODE_STATES) expect(() => nextNodeState(env, nodeA, to, { evidence: [verified()] }), `node ${terminal} -> ${to}`).toThrow();
     }
   });

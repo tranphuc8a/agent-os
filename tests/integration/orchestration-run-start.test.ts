@@ -114,11 +114,20 @@ describe("workflow.run.start (criterion 1 of 7a: a confirmed, hashed plan become
     expect(snapshot.content.definition.nodes).toEqual(detail.latest.nodes);
     expect(snapshot.content.dependencyGraph.edges).toEqual([{ from: "build", to: "review", source: "workflow" }]);
     expect(snapshot.content.dependencyGraph.nodes.map((n) => [n.key, n.stage])).toEqual([["build", 0], ["review", 1]]);
+    expect(snapshot.content.dependencyGraph.nodes.every((n) => /^[0-9a-f]{64}$/.test(n.taskContentHash))).toBe(true);
+    expect(snapshot.content.agents.every((a) => /^[0-9a-f]{64}$/.test(a.configHash))).toBe(true);
     expect(snapshot.content.agents.map((a) => a.agentId).sort()).toEqual([env.agentA, env.agentB].sort());
     const stored = env.h.container.db.prepare("SELECT snapshot_id FROM agent_snapshots WHERE agent_id = ?").all(env.agentA) as { snapshot_id: string }[];
     expect(stored.map((s) => s.snapshot_id)).toContain(snapshot.content.agents.find((a) => a.agentId === env.agentA)?.agentSnapshotId);
+    const captured = env.h.container.db
+      .prepare("SELECT agent_id, runtime_evidence_json FROM agent_snapshots WHERE snapshot_id = ?")
+      .get(snapshot.content.agents.find((a) => a.agentId === env.agentA)?.agentSnapshotId) as { agent_id: string; runtime_evidence_json: string };
+    const runtimeEvidence = JSON.parse(captured.runtime_evidence_json) as { status: string }[];
+    expect(runtimeEvidence.length).toBeGreaterThan(0);
+    expect(runtimeEvidence.every((item) => item.status === "verified")).toBe(true);
+    expect(snapshot.content.capabilityEvidence[0]?.evidence.length).toBe(runtimeEvidence.length);
     expect(snapshot.content.capabilityEvidence[0]?.capabilities).toEqual({ start: "verified", output: "verified", stop: "verified" });
-    expect(snapshot.content.permissions.workspace.state).toBe("missing");
+    expect(snapshot.content.permissions.workspace).toEqual({ state: "granted", grantId: env.grantId });
     expect(snapshot.content.policy).toEqual({ concurrencyLimit: 2, retryPolicy: { maxRetriesPerNode: 1 }, timeLimitMs: 3_600_000 });
     expect(snapshot.content.confirmation).toMatchObject({ confirmed: true, planHash: snapshot.planHash });
     expect(snapshot.content.confirmation.confirmedAt).toBe(run.run.confirmedAt);
@@ -168,7 +177,11 @@ describe("workflow.run.start (criterion 1 of 7a: a confirmed, hashed plan become
   it("pages runs with a cursor", async () => {
     const { payload } = await prepared();
     const ids: string[] = [];
-    for (let i = 0; i < 3; i += 1) ids.push(dataOf<RunDetail>((await start(payload)).body).run.runId);
+    for (let i = 0; i < 3; i += 1) {
+      const runId = dataOf<RunDetail>((await start(payload)).body).run.runId;
+      ids.push(runId);
+      dataOf<RunDetail>((await command(env.h, env.auth, "workflow.run.cancel", { runId })).body);
+    }
     const first = (await get(env.h, env.auth, "/api/runs?limit=2")).body as { ok: true; data: RunList };
     expect(first.data.runs.map((r) => r.runId)).toEqual([ids[2], ids[1]]);
     const second = (await get(env.h, env.auth, `/api/runs?limit=2&cursor=${first.data.nextCursor}`)).body as { ok: true; data: RunList };
@@ -260,7 +273,7 @@ describe("the plan hash binds the confirmation", () => {
     const blockedPlan = await previewOf(env, request);
     expect(blockedPlan.startable).toBe(false);
     const blocked = await start({ ...payload, planHash: blockedPlan.planHash });
-    expect([blocked.status, codeOf(blocked.body)]).toEqual([422, "PLAN_NOT_STARTABLE"]);
+    expect([blocked.status, codeOf(blocked.body)]).toEqual([409, "PLAN_NOT_STARTABLE"]);
     expect(blocked.body.ok ? "" : blocked.body.error.message).toContain("agent_not_active");
     await command(env.h, env.auth, "agent.enable", { agentId: env.agentA });
     await command(env.h, env.auth, "workflow.archive", { workflowId: detail.workflow.workflowId });
@@ -343,7 +356,7 @@ describe("the browser cannot choose what the server owns", () => {
   it("completed is unreachable through any command: the run is queued and stays so", async () => {
     const { payload } = await prepared();
     const run = dataOf<RunDetail>((await start(payload)).body);
-    for (const operation of ["workflow.run.complete", "workflow.run.cancel", "workflow.run.pause", "workflow.run.setState"]) {
+    for (const operation of ["workflow.run.complete", "workflow.run.pause", "workflow.run.setState"]) {
       const res = await command(env.h, env.auth, operation, { runId: run.run.runId, state: "completed" });
       expect(res.status, operation).toBe(404);
     }
@@ -381,9 +394,10 @@ describe("replay and idempotency", () => {
     expect(counts().runs).toBe(0);
   });
 
-  it("a new commandId is a new, separately confirmed run (two runs of one workflow are allowed)", async () => {
+  it("a new commandId is a new, separately confirmed run, but only once the first run no longer holds the tasks", async () => {
     const { payload } = await prepared();
     const a = dataOf<RunDetail>((await start(payload)).body);
+    dataOf<RunDetail>((await command(env.h, env.auth, "workflow.run.cancel", { runId: a.run.runId })).body);
     const b = dataOf<RunDetail>((await start(payload)).body);
     expect(a.run.runId).not.toBe(b.run.runId);
     expect(a.run.snapshotId).not.toBe(b.run.snapshotId);
@@ -411,6 +425,7 @@ describe("criterion 4: editing the definition after a run started", () => {
     expect(read.run.workflowVersion).toBe(1);
     expect(read.nodes.map((n) => n.title)).toEqual(["Build", "Review"]);
     expect((await get(env.h, env.auth, `/api/runs/${r.run.runId}/snapshot`)).body).toEqual(snapshotBefore);
+    dataOf<RunDetail>((await command(env.h, env.auth, "workflow.run.cancel", { runId: r.run.runId })).body);
 
     const request2 = planRequestOf(env, updated);
     expect(request2.version).toBe(2);
