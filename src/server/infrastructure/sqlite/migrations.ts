@@ -148,4 +148,107 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 5,
+    name: "tasks_dependencies_acceptance",
+    // Task lifecycle follows contracts.md. Dependency lifecycle is NOT stored: it is evaluated from
+    // the predecessor's committed state on read. task_roles: one owner per task (partial unique
+    // index), contributors/reviewers unique per role. task_status_history is append-only (TK-007).
+    // Same-project dependencies are enforced by the application; project_id is copied onto each
+    // edge so the whole project graph is one indexed read.
+    sql: `
+CREATE TABLE tasks (
+  task_id          TEXT PRIMARY KEY,
+  project_id       TEXT NOT NULL REFERENCES projects (project_id) ON DELETE RESTRICT,
+  title            TEXT NOT NULL,
+  description      TEXT NULL,
+  priority         TEXT NOT NULL CHECK (priority IN ('low', 'medium', 'high')),
+  lifecycle        TEXT NOT NULL CHECK (lifecycle IN
+                     ('pending', 'blocked', 'running', 'waiting', 'failed', 'completed', 'cancelled')),
+  search_text      TEXT NOT NULL,
+  session_ids_json TEXT NOT NULL DEFAULT '[]',
+  run_ids_json     TEXT NOT NULL DEFAULT '[]',
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+CREATE INDEX idx_tasks_project ON tasks (project_id, created_at, task_id);
+CREATE INDEX idx_tasks_project_lifecycle ON tasks (project_id, lifecycle);
+
+CREATE TRIGGER tasks_no_delete BEFORE DELETE ON tasks
+BEGIN
+  SELECT RAISE(ABORT, 'tasks are never physically deleted: DELETE rejected');
+END;
+
+CREATE TABLE task_roles (
+  task_id   TEXT NOT NULL REFERENCES tasks (task_id) ON DELETE RESTRICT,
+  role      TEXT NOT NULL CHECK (role IN ('owner', 'contributor', 'reviewer')),
+  agent_id  TEXT NOT NULL REFERENCES agents (agent_id),
+  position  INTEGER NOT NULL,
+  PRIMARY KEY (task_id, role, agent_id)
+);
+CREATE UNIQUE INDEX idx_task_roles_one_owner ON task_roles (task_id) WHERE role = 'owner';
+CREATE INDEX idx_task_roles_agent ON task_roles (agent_id);
+
+CREATE TABLE task_dependencies (
+  dependency_id       TEXT PRIMARY KEY,
+  project_id          TEXT NOT NULL REFERENCES projects (project_id) ON DELETE RESTRICT,
+  predecessor_task_id TEXT NOT NULL REFERENCES tasks (task_id) ON DELETE RESTRICT,
+  successor_task_id   TEXT NOT NULL REFERENCES tasks (task_id) ON DELETE RESTRICT,
+  created_at          TEXT NOT NULL,
+  CHECK (predecessor_task_id <> successor_task_id),
+  UNIQUE (predecessor_task_id, successor_task_id)
+);
+CREATE INDEX idx_task_dependencies_project ON task_dependencies (project_id);
+CREATE INDEX idx_task_dependencies_successor ON task_dependencies (successor_task_id);
+
+CREATE TRIGGER task_dependencies_no_update BEFORE UPDATE ON task_dependencies
+BEGIN
+  SELECT RAISE(ABORT, 'task_dependencies is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER task_dependencies_no_delete BEFORE DELETE ON task_dependencies
+BEGIN
+  SELECT RAISE(ABORT, 'task_dependencies is append-only: DELETE rejected');
+END;
+
+CREATE TABLE acceptance_criteria (
+  criterion_id  TEXT PRIMARY KEY,
+  task_id       TEXT NOT NULL REFERENCES tasks (task_id) ON DELETE RESTRICT,
+  position      INTEGER NOT NULL,
+  description   TEXT NOT NULL,
+  required      INTEGER NOT NULL CHECK (required IN (0, 1)),
+  lifecycle     TEXT NOT NULL CHECK (lifecycle IN ('pending', 'verified', 'failed', 'unavailable')),
+  evidence_json TEXT NOT NULL,
+  verified_at   TEXT NULL,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+);
+CREATE INDEX idx_acceptance_criteria_task ON acceptance_criteria (task_id, position);
+
+CREATE TABLE task_status_history (
+  history_id        TEXT PRIMARY KEY,
+  task_id           TEXT NOT NULL REFERENCES tasks (task_id) ON DELETE RESTRICT,
+  from_lifecycle    TEXT NULL,
+  to_lifecycle      TEXT NOT NULL,
+  occurred_at       TEXT NOT NULL,
+  source            TEXT NOT NULL CHECK (source IN ('user', 'dependency', 'execution', 'recovery')),
+  event_id          TEXT NOT NULL,
+  reason            TEXT NULL,
+  agent_id          TEXT NULL,
+  run_id            TEXT NULL,
+  session_id        TEXT NULL,
+  related_task_id   TEXT NULL,
+  correlation_id    TEXT NOT NULL
+);
+CREATE INDEX idx_task_status_history_task ON task_status_history (task_id, occurred_at);
+
+CREATE TRIGGER task_status_history_no_update BEFORE UPDATE ON task_status_history
+BEGIN
+  SELECT RAISE(ABORT, 'task_status_history is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER task_status_history_no_delete BEFORE DELETE ON task_status_history
+BEGIN
+  SELECT RAISE(ABORT, 'task_status_history is append-only: DELETE rejected');
+END;
+`,
+  },
 ];

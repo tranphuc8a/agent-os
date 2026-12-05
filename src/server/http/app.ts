@@ -19,6 +19,7 @@ import { registerGuards } from "./guards.js";
 import { registerHealthRoute } from "./health.js";
 import { registerProjectRoutes } from "./projects.js";
 import { registerSessionSecurity } from "./session.js";
+import { registerTaskRoutes } from "./tasks.js";
 
 export type AppOptions = {
   port: number;
@@ -140,6 +141,7 @@ export function buildApp({
       clock,
       ...(eventStream === undefined ? {} : { stream: eventStream }),
     });
+    registerTaskRoutes(app, { db: container.db });
     registerAgentRoutes(app, {
       db: container.db,
       clock,

@@ -6,3 +6,4 @@ export * from "./commands.js";
 export * from "./stream.js";
 export * from "./projects.js";
 export * from "./agents.js";
+export * from "./tasks.js";
