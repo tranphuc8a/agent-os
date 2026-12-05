@@ -36,6 +36,25 @@ function spawnStubbornChild(detached = false) {
   });
 }
 
+// The leaf is started by an intermediate process that exits right away: the leaf is left with another parent
+// (init or a subreaper), its own session and its own group, and is no child of this process any more.
+function spawnReparentedChild() {
+  return new Promise((resolve) => {
+    const leaf = [fileURLToPath(import.meta.url), "--mode=stubborn-leaf"];
+    const script = [
+      'const { spawn } = require("node:child_process");',
+      `const c = spawn(process.execPath, ${JSON.stringify(leaf)}, { stdio: ["ignore", "pipe", "ignore"], detached: true });`,
+      'c.stdout.once("data", () => { process.stdout.write(String(c.pid)); c.stdout.destroy(); c.unref(); process.exit(0); });',
+    ].join("\n");
+    const middle = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "ignore"] });
+    let out = "";
+    middle.stdout.on("data", (chunk) => {
+      out += chunk;
+    });
+    middle.on("close", () => resolve(Number(out)));
+  });
+}
+
 const FAKE_SESSION_ID = "3f2b8c1e-5a47-4d0e-9b61-2c7e4a9d1f10";
 const fakeInit = () => ({
   type: "system",
@@ -89,6 +108,11 @@ async function runClaudeSession() {
   if (scenario === "ignore-term") ignoreSigterm();
   if (scenario === "escaped-child") {
     const childPid = await spawnStubbornChild(true);
+    const childRecord = options.get("child-record");
+    if (childRecord) writeFileSync(childRecord, String(childPid));
+  }
+  if (scenario === "reparented-child" || scenario === "reparented-child-exit") {
+    const childPid = await spawnReparentedChild();
     const childRecord = options.get("child-record");
     if (childRecord) writeFileSync(childRecord, String(childPid));
   }
@@ -152,7 +176,7 @@ async function runClaudeSession() {
     }
     emitJson(fakeAssistant(`${options.get("reply") ?? "OK"} #${turns}: ${content}`));
     emitJson(fakeResult());
-    if (scenario === "exit-after-result") setTimeout(() => process.exit(0), 30);
+    if (scenario === "exit-after-result" || scenario === "reparented-child-exit") setTimeout(() => process.exit(0), 30);
   };
   process.stdin.setEncoding("utf8");
   process.stdin.on("data", (chunk) => {

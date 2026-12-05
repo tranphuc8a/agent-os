@@ -3,7 +3,6 @@ import fs from "node:fs";
 import {
   RUNTIME_ERROR_CODES,
   SESSION_ERROR_CODES,
-  type EvidenceRef,
   type RuntimeOutputEvent,
   type RuntimeSessionHandle,
   type RuntimeStopResult,
@@ -39,6 +38,7 @@ import {
   type TreeControl,
 } from "../process/index.js";
 import { AsyncQueue } from "./asyncQueue.js";
+import { stopEvidenceRef, stopLifecycleOf } from "./stopEvidence.js";
 import {
   ClaudeTurnMachine,
   initObservationOf,
@@ -63,10 +63,11 @@ const MAX_BUFFERED_PRE_INIT_EVENTS = 50;
 const MAX_REMEMBERED_STOPS = 200;
 const EXIT_WAIT_AFTER_CLOSED_STREAMS_MS = 5000;
 const DEFAULT_SHUTDOWN_STOP: StopOptions = { graceMs: 1500, verifyTimeoutMs: 3000 };
+const SHUTDOWN_SLACK_MS = 500;
 
 export const CLAUDE_SPAWN_EVIDENCE_SOURCE = "runtime.claude-code.spawn";
 export const CLAUDE_INIT_EVIDENCE_SOURCE = "runtime.claude-code.init";
-export const CLAUDE_STOP_EVIDENCE_SOURCE = "runtime.claude-code.stop";
+export { CLAUDE_STOP_EVIDENCE_SOURCE } from "./stopEvidence.js";
 
 export type ResolvedClaudeRuntime = {
   executablePath: string;
@@ -85,7 +86,7 @@ export type ClaudeSessionObserver = {
   onHookEvent?(sessionId: string): void;
   /**
    * `alreadyGone`: the process tree had already exited when the stop ran, so no signal demonstrated a stop.
-   * `confirmedDead` holds for `coverage` only; `survivors` = descendants found before the signals that are still alive (a count).
+   * `confirmedDead` holds for `coverage` only; `survivors` = descendants found that are still alive (a count).
    */
   onStop?(
     sessionId: string,
@@ -186,6 +187,13 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
   private readonly entries = new Map<string, Entry>();
   private readonly finished = new Map<string, RuntimeStopResult>();
   private readonly settling = new Map<string, Promise<RuntimeStopResult>>();
+  /**
+   * Stops that began and have not finished, kept until `runStop` is done: an entry leaves `entries` as soon as its
+   * output ends, but its tree may still be dying. Shutdown waits for these and the exit hook kills their groups.
+   */
+  private readonly stopping = new Map<string, { pid: number; entry: Entry; promise: Promise<unknown> }>();
+  /** Starts in progress, from the concurrency check until they returned or aborted (spawned but not yet registered included). */
+  private readonly starts = new Set<Promise<unknown>>();
   /** Starts that passed the concurrency check but have no process (entry) yet. */
   private reserved = 0;
   private closing = false;
@@ -227,10 +235,12 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
       reservationHeld = false;
       this.reserved -= 1;
     };
+    const running = this.startReserved(request, releaseReservation).finally(releaseReservation);
+    this.starts.add(running);
     try {
-      return await this.startReserved(request, releaseReservation);
+      return await running;
     } finally {
-      releaseReservation();
+      this.starts.delete(running);
     }
   }
 
@@ -435,11 +445,13 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
   }
 
   private async abortStart(entry: Entry): Promise<void> {
-    try {
-      await entry.proc.stop("error", this.options.stop);
-    } catch {
-      // The tree is probed again below through the exit promise; nothing more can be done here.
-    }
+    await this.track(
+      entry,
+      entry.proc.stop("error", this.options.stop).then(
+        () => undefined,
+        () => undefined,
+      ),
+    );
     void entry.stdout.return?.();
     void entry.stderr.return?.();
     entry.proc.stdout.destroy();
@@ -639,7 +651,27 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
     return result;
   }
 
-  private async runStop(entry: Entry, reason: StopReason, options: StopOptions | undefined): Promise<RuntimeStopResult> {
+  /** Registers `stopping` as the stop in progress of this entry's process until it settles. Never rejects if `stopping` does not. */
+  private track<T>(entry: Entry, stopping: Promise<T>): Promise<T> {
+    const id = entry.handle.nativeHandleId;
+    const record = { pid: entry.proc.pid, entry, promise: stopping };
+    this.stopping.set(id, record);
+    void stopping.then(
+      () => this.forgetStop(id, record),
+      () => this.forgetStop(id, record),
+    );
+    return stopping;
+  }
+
+  private forgetStop(id: string, record: { promise: Promise<unknown> }): void {
+    if (this.stopping.get(id) === record) this.stopping.delete(id);
+  }
+
+  private runStop(entry: Entry, reason: StopReason, options: StopOptions | undefined): Promise<RuntimeStopResult> {
+    return this.track(entry, this.executeStop(entry, reason, options));
+  }
+
+  private async executeStop(entry: Entry, reason: StopReason, options: StopOptions | undefined): Promise<RuntimeStopResult> {
     let evidence: StopEvidence;
     try {
       evidence = await entry.proc.stop(reason, options);
@@ -654,32 +686,51 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
         survivors: evidence.verification.descendants?.survivors ?? 0,
       }),
     );
-    const refs: EvidenceRef[] = [
-      {
-        source: CLAUDE_STOP_EVIDENCE_SOURCE,
-        occurredAt: evidence.completedAt,
-        status: evidence.confirmedDead ? "verified" : "unknown",
-      },
-    ];
-    const lifecycle = evidence.confirmedDead
-      ? "stopped"
-      : evidence.signals.some((signal) => signal.outcome === "failed")
-        ? "failed"
-        : "unknown";
-    return { handle: entry.handle, lifecycle, stoppedAt: evidence.completedAt, evidence: refs };
+    const ref = stopEvidenceRef(evidence);
+    return { handle: entry.handle, lifecycle: stopLifecycleOf(evidence, ref), stoppedAt: evidence.completedAt, evidence: [ref] };
   }
 
-  /** Stops every process this port still runs, those still starting included; later starts are refused. Never throws. */
+  /**
+   * Stops every process this port still runs, those still starting and those whose stop already began included,
+   * and returns when none is left or the patience (the shutdown grace) is used up and the rest was force-stopped.
+   * Later starts are refused. Never throws.
+   */
   async shutdown(): Promise<void> {
     this.closing = true;
+    const shutdownStop = this.options.shutdownStop ?? DEFAULT_SHUTDOWN_STOP;
+    const patienceMs = (shutdownStop.graceMs ?? DEFAULT_SHUTDOWN_STOP.graceMs ?? 0) + SHUTDOWN_SLACK_MS;
     await Promise.allSettled([...this.entries.values()].map((entry) => this.stopEntry(entry, "shutdown")));
+    const settled = async (): Promise<void> => {
+      while (this.starts.size > 0 || this.stopping.size > 0) {
+        await Promise.allSettled([...this.starts, ...[...this.stopping.values()].map((record) => record.promise)]);
+      }
+    };
+    let timer: NodeJS.Timeout | undefined;
+    const patience = new Promise<"late">((resolve) => {
+      timer = setTimeout(() => {
+        resolve("late");
+      }, patienceMs);
+    });
+    const outcome = await Promise.race([settled().then(() => "settled" as const), patience]);
+    if (timer !== undefined) clearTimeout(timer);
+    if (outcome === "late") await this.forceStopRemaining(shutdownStop);
   }
 
-  /** SIGKILL of every process group still known; synchronous last resort for `process.on("exit")`. Never throws. */
+  /** The stops still running after the patience: one more, without grace, for each process that has not settled. */
+  private async forceStopRemaining(options: StopOptions): Promise<void> {
+    const remaining = new Map<number, Entry>();
+    for (const entry of this.entries.values()) remaining.set(entry.proc.pid, entry);
+    for (const record of this.stopping.values()) remaining.set(record.pid, record.entry);
+    await Promise.allSettled([...remaining.values()].map((entry) => entry.proc.forceStop(options)));
+  }
+
+  /** SIGKILL of every process group still known (running or being stopped); synchronous last resort for `process.on("exit")`. Never throws. */
   killAllSync(): void {
-    for (const entry of this.entries.values()) {
+    const pids = new Set<number>([...this.entries.values()].map((entry) => entry.proc.pid));
+    for (const record of this.stopping.values()) pids.add(record.pid);
+    for (const pid of pids) {
       try {
-        process.kill(this.platform === "win32" ? entry.proc.pid : -entry.proc.pid, "SIGKILL");
+        process.kill(this.platform === "win32" ? pid : -pid, "SIGKILL");
       } catch {
         // already gone
       }
