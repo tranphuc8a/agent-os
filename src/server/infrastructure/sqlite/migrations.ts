@@ -338,4 +338,92 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 7,
+    name: "sessions_output_state_history",
+    // sessions: one mutable row per session (never physically deleted). native_pid/pid_started_at and
+    // native_handle_id are server-internal (restart recovery, MOD-16): no API or event ever carries them.
+    // output_cursor = sequence of the newest stored output line; output_bytes/output_truncated implement
+    // the per-session output budget. seq orders listings (stable cursor).
+    // session_output and session_state_history are append-only (SS-003/SS-004): rows are never edited.
+    // session_output.event_id + UNIQUE(session_id, event_id) is the persisted dedupe key of runtime events.
+    // session_state_history rows with from_lifecycle = to_lifecycle record an outcome that did not change the
+    // lifecycle (an unverified stop, for example); detail_json holds server-internal facts (pid, pid start).
+    sql: `
+CREATE TABLE sessions (
+  seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id          TEXT NOT NULL UNIQUE,
+  runtime_id          TEXT NOT NULL REFERENCES runtimes (runtime_id) ON DELETE RESTRICT,
+  agent_id            TEXT NULL REFERENCES agents (agent_id) ON DELETE RESTRICT,
+  agent_snapshot_id   TEXT NULL REFERENCES agent_snapshots (snapshot_id) ON DELETE RESTRICT,
+  project_id          TEXT NULL REFERENCES projects (project_id) ON DELETE RESTRICT,
+  task_id             TEXT NULL REFERENCES tasks (task_id) ON DELETE RESTRICT,
+  run_id              TEXT NULL,
+  name                TEXT NULL,
+  lifecycle           TEXT NOT NULL CHECK (lifecycle IN
+                        ('creating', 'running', 'waiting', 'stopped', 'failed', 'cancelled', 'archived')),
+  created_at          TEXT NOT NULL,
+  updated_at          TEXT NOT NULL,
+  last_activity_at    TEXT NULL,
+  failure_code        TEXT NULL,
+  native_handle_id    TEXT NULL,
+  native_pid          INTEGER NULL,
+  pid_started_at      TEXT NULL,
+  output_cursor       INTEGER NOT NULL DEFAULT 0,
+  output_bytes        INTEGER NOT NULL DEFAULT 0,
+  output_truncated    INTEGER NOT NULL DEFAULT 0 CHECK (output_truncated IN (0, 1))
+);
+CREATE INDEX idx_sessions_project ON sessions (project_id, seq);
+CREATE INDEX idx_sessions_task ON sessions (task_id, seq);
+CREATE INDEX idx_sessions_lifecycle ON sessions (lifecycle, seq);
+
+CREATE TRIGGER sessions_no_delete BEFORE DELETE ON sessions
+BEGIN
+  SELECT RAISE(ABORT, 'sessions are never physically deleted: DELETE rejected');
+END;
+
+CREATE TABLE session_output (
+  session_id   TEXT NOT NULL REFERENCES sessions (session_id) ON DELETE RESTRICT,
+  sequence     INTEGER NOT NULL CHECK (sequence > 0),
+  event_id     TEXT NOT NULL,
+  output_type  TEXT NOT NULL CHECK (output_type IN ('stdout', 'stderr', 'state', 'error')),
+  text         TEXT NOT NULL,
+  occurred_at  TEXT NOT NULL,
+  truncated    INTEGER NOT NULL DEFAULT 0 CHECK (truncated IN (0, 1)),
+  PRIMARY KEY (session_id, sequence),
+  UNIQUE (session_id, event_id)
+);
+
+CREATE TRIGGER session_output_no_update BEFORE UPDATE ON session_output
+BEGIN
+  SELECT RAISE(ABORT, 'session_output is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER session_output_no_delete BEFORE DELETE ON session_output
+BEGIN
+  SELECT RAISE(ABORT, 'session_output is append-only: DELETE rejected');
+END;
+
+CREATE TABLE session_state_history (
+  history_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id     TEXT NOT NULL REFERENCES sessions (session_id) ON DELETE RESTRICT,
+  from_lifecycle TEXT NULL,
+  to_lifecycle   TEXT NOT NULL,
+  reason_code    TEXT NULL,
+  evidence_json  TEXT NOT NULL,
+  detail_json    TEXT NULL,
+  correlation_id TEXT NOT NULL,
+  at             TEXT NOT NULL
+);
+CREATE INDEX idx_session_state_history_session ON session_state_history (session_id, history_id);
+
+CREATE TRIGGER session_state_history_no_update BEFORE UPDATE ON session_state_history
+BEGIN
+  SELECT RAISE(ABORT, 'session_state_history is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER session_state_history_no_delete BEFORE DELETE ON session_state_history
+BEGIN
+  SELECT RAISE(ABORT, 'session_state_history is append-only: DELETE rejected');
+END;
+`,
+  },
 ];

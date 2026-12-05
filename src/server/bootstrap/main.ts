@@ -26,6 +26,7 @@ logListenerError = (error) => { app.log.error({ err: error }, "event listener fa
 app.log.info({ dataDir: config.dataDir, schemaVersion: container.schemaVersion }, "persistence ready");
 app.log.info(container.projectRevalidation, "project workspaces revalidated");
 app.log.info({ runtimesNeedingReprobe: container.runtimesNeedingReprobe }, "runtimes are checked only on request");
+app.log.info({ sessionsFailedAfterRestart: container.sessions.recoveredSessions }, "unsettled sessions settled");
 
 let closing = false;
 function shutdown(): void {
@@ -35,8 +36,8 @@ function shutdown(): void {
   // Stop accepting work first, then close SQLite once in-flight requests have drained.
   app
     .close()
+    .then(() => container.shutdown())
     .then(() => {
-      container.close();
       process.exit(0);
     })
     .catch((error: unknown) => {

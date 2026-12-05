@@ -4,6 +4,7 @@ import { createDefaultProjectDeps } from "../application/projects/defaults.js";
 import type { ProjectModuleDeps } from "../application/projects/ports.js";
 import { createDefaultRuntimeDeps, type RuntimeModuleDeps } from "../application/runtime/ports.js";
 import { demoteReadyRuntimesAfterRestart } from "../application/runtime/restartRecovery.js";
+import { createSessionModule, type SessionModule, type SessionModuleOptions } from "../application/sessions/index.js";
 import { revalidateProjects, type RevalidationSummary } from "../application/projects/revalidate.js";
 import type { DomainEventBus, UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { openDatabase, type Db } from "../infrastructure/sqlite/database.js";
@@ -24,6 +25,10 @@ export type Container = UnitOfWorkDeps & {
   runtimeDeps: RuntimeModuleDeps;
   /** Runtimes that were `ready` before the restart and now need a new probe (state rewrite only, no CLI run). */
   runtimesNeedingReprobe: number;
+  /** MOD-05: supervisor of live sessions, its runtime port and the session command dependencies. */
+  sessions: SessionModule;
+  /** Stops live sessions (reason `shutdown`, bounded wait), then closes the database. Prefer it to close(). */
+  shutdown(): Promise<void>;
   /** Closes the database. Call only after in-flight work has finished (after app.close()). */
   close(): void;
 };
@@ -34,6 +39,8 @@ export type ContainerOptions = {
   projects?: ProjectModuleDeps;
   /** MOD-01 collaborators; defaults to the real CLI adapters. Tests only. */
   runtime?: RuntimeModuleDeps;
+  /** MOD-05 runtime port and supervisor tuning; defaults to the unavailable port (adapters arrive in B3b). Tests inject a fake. */
+  sessions?: SessionModuleOptions;
 };
 
 /**
@@ -54,6 +61,12 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
     // Before the server accepts work: a failing project is counted, never fatal.
     const projectRevalidation = revalidateProjects({ db, journal, bus }, projectDeps);
     const runtimesNeedingReprobe = demoteReadyRuntimesAfterRestart({ db, journal, bus });
+    // State rewrite only: sessions that had a live process before the restart cannot be verified any more.
+    const sessions = createSessionModule({ db, journal, bus }, projectDeps, options.sessions);
+    const closeDatabase = (): void => {
+      sessions.detach();
+      if (db.open) db.close();
+    };
     return {
       config,
       db,
@@ -64,9 +77,12 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       projectRevalidation,
       runtimeDeps: options.runtime ?? createDefaultRuntimeDeps(),
       runtimesNeedingReprobe,
-      close: () => {
-        if (db.open) db.close();
+      sessions,
+      shutdown: async () => {
+        await sessions.supervisor.shutdown();
+        closeDatabase();
       },
+      close: closeDatabase,
     };
   } catch (error) {
     db.close();

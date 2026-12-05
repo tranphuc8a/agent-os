@@ -12,6 +12,7 @@ import type { ProjectModuleDeps } from "./projects/ports.js";
 import { createProjectCommands } from "./projects/projectCommands.js";
 import { createDefaultRuntimeDeps, type RuntimeModuleDeps } from "./runtime/ports.js";
 import { createRuntimeCommands } from "./runtime/runtimeCommands.js";
+import { createSessionCommands, type SessionCommandDeps } from "./sessions/sessionCommands.js";
 import { taskCommands } from "./tasks/taskCommands.js";
 
 export const SYSTEM_EVENT_SOURCE = "system.diagnostics";
@@ -46,6 +47,8 @@ export type DefaultRegistryOptions = {
   projects?: ProjectModuleDeps;
   /** MOD-01 collaborators (real CLI adapters and filesystem by default); tests inject fakes. */
   runtime?: RuntimeModuleDeps;
+  /** MOD-05 collaborators (port, supervisor, workspace guard). Without them the session.* operations are not registered. */
+  sessions?: SessionCommandDeps;
 };
 
 export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {}): CommandRegistry {
@@ -55,5 +58,6 @@ export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {
     ...agentCommands,
     ...taskCommands,
     ...createRuntimeCommands(options.runtime ?? createDefaultRuntimeDeps()),
+    ...(options.sessions === undefined ? [] : createSessionCommands(options.sessions)),
   ]);
 }
