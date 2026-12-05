@@ -122,6 +122,13 @@ main:focus {
   gap: 0.25rem 0.75rem;
 }
 
+.shell__statuses {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.25rem;
+}
+
 .status-time {
   color: var(--muted);
   font-size: 0.875rem;
@@ -272,6 +279,50 @@ main:focus {
   font-weight: 600;
 }
 
+.notice {
+  margin: 0.5rem 0;
+  padding: 0.5rem 0.75rem;
+  border: 1px dashed var(--wait);
+  border-radius: 6px;
+  background: var(--wait-bg);
+  color: var(--wait);
+  font-weight: 600;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+.event-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9375rem;
+}
+
+.event-table th,
+.event-table td {
+  padding: 0.375rem 0.625rem;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.event-table th {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .placeholder-list {
   margin: 0;
   padding-left: 1.25rem;
@@ -320,6 +371,10 @@ main:focus {
 }
 
 @media (max-width: 960px) {
+  .shell__statuses {
+    align-items: flex-start;
+  }
+
   .shell {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:
