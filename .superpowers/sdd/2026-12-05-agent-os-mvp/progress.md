@@ -49,9 +49,10 @@ Plan: docs/superpowers/plans/2026-12-05-agent-os-mvp-implementation.md
 - [x] ADR 0009 (Gemini + Antigravity), ADR 0010 (bước `prepare` bất đồng bộ)
 - [x] B2a lớp chạy tiến trình an toàn: spawn không shell, env allow-list, đọc dòng có giới hạn, dừng cây tiến trình có bằng chứng, parser stream-json Claude (`src/server/infrastructure/process/`)
 - [x] B1 MOD-01 server: runtime registry, discover/register/probe, bằng chứng capability append-only, rule `ready` cần bằng chứng verified cho start/output/stop — migration 6
-- [ ] B3 lõi session server MOD-05 (migration 7, supervisor, port runtime, fake) — đang chạy
-- [ ] B4 trang Runtime UI — đang chạy
-- [ ] B3b adapter Claude Code thật + kiểm chứng capability do người dùng kích hoạt (có cảnh báo chi phí ~0,005 USD)
+- [x] B3 lõi session server MOD-05 (migration 7, supervisor, port runtime, fake): 1412 test xanh trên bản gộp
+- [x] B4 trang Runtime UI (kiểu CSS cũ; sẽ restyle bằng antd)
+- [ ] U0 nền tảng UI Ant Design + layout responsive (ADR 0011) — đang chạy; sau đó restyle Projects/Agents/Tasks/Runtime
+- [ ] B3b (đang chạy) adapter Claude Code thật + kiểm chứng capability do người dùng kích hoạt (có cảnh báo chi phí ~0,005 USD)
 - [ ] B5 trang Sessions UI (demo D2)
 - Kiểm tra bản gộp B1+B2a: lint 0 warning, typecheck, build, 1207 test xanh 2 lần
 - Chưa kiểm chứng: Windows (chỉ giả lập; chờ CI), `--safe-mode` với tài khoản đã đăng nhập, định dạng `claude auth status` thật, Gemini/agy

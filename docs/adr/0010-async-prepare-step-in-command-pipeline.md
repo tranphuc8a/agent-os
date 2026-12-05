@@ -21,7 +21,8 @@ We will thêm hook tùy chọn `prepare(payload, {db, commandId, correlationId})
 ## Consequences
 - Positive: lệnh cũ không đổi; probe/discover idempotent; transaction luôn ngắn.
 - Negative / cost: hai lần đọc `findCommand` (route và executor) nên có cửa sổ race: hai request cùng `commandId` song song cùng chạy `prepare`, chỉ một cái commit, cái còn lại replay; `prepare` phải không có hiệu ứng phụ.
-- Follow-ups / how to revisit: khi MOD-05/07 cần `prepare` có hiệu ứng phụ (spawn session), thiết kế riêng (start ghi `creating` trước rồi gọi port sau commit), không dùng `prepare` cho hiệu ứng phụ.
+- Ngoại lệ có kiểm soát: `runtime.verifyCapabilities` chạy một phiên thật có chi phí trong `prepare` (người dùng xác nhận chi phí bằng `acknowledgeCost: true`); an toàn nhờ single-flight theo `runtimeId` (đang chạy thì từ chối 409), thời hạn tối đa, và `commandId` replay không chạy lại. Hiệu ứng phụ trong `prepare` chỉ được phép khi có cả ba biện pháp này.
+- Follow-ups / how to revisit: lệnh start/stop session không dùng `prepare` cho hiệu ứng phụ: `session.start` ghi `creating` rồi supervisor gọi port sau commit; xem lại nếu cần hai lệnh song song cùng `commandId` được xử lý nghiêm ngặt hơn.
 
 ## Evidence
 - `src/server/application/commands.ts`, `src/server/http/commands.ts`, `tests/integration/runtime.test.ts` (nhánh `phase2/slice-b`).
