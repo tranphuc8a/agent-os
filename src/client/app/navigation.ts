@@ -9,6 +9,7 @@ export type PageId =
   | "projects"
   | "tasks"
   | "agents"
+  | "runtimes"
   | "sessions"
   | "runs"
   | "skills-tools"
@@ -88,6 +89,19 @@ export const PAGES: readonly PageDefinition[] = [
     placeholder: false,
   },
   {
+    id: "runtimes",
+    path: "/runtimes",
+    label: "Runtime",
+    moduleId: "MOD-01",
+    moduleName: "Runtime Manager",
+    priority: "P0",
+    sourcePriority: "P0",
+    outsideMvp: false,
+    description:
+      "Tìm, đăng ký và kiểm tra runtime cài trên máy cùng bằng chứng khả năng start/output/stop; khả năng chưa xác minh không bao giờ hiển thị như hỗ trợ.",
+    placeholder: false,
+  },
+  {
     id: "sessions",
     path: "/sessions",
     label: "Sessions",
@@ -97,8 +111,8 @@ export const PAGES: readonly PageDefinition[] = [
     sourcePriority: "P0; điều khiển riêng runtime tùy capability",
     outsideMvp: false,
     description:
-      "Sẽ hiển thị vòng đời session, output có giới hạn và các điều khiển phụ thuộc capability.",
-    placeholder: true,
+      "Tạo và theo dõi phiên làm việc với runtime: vòng đời, output có giới hạn, gửi tin nhắn, dừng, đổi tên, lưu trữ; điều khiển riêng của runtime chỉ hiện khi có bằng chứng capability.",
+    placeholder: false,
   },
   {
     id: "runs",

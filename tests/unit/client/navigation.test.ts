@@ -12,6 +12,7 @@ const REQUIRED_PATHS = [
   "/projects",
   "/tasks",
   "/agents",
+  "/runtimes",
   "/sessions",
   "/runs",
   "/skills-tools",
@@ -37,7 +38,7 @@ function readModuleIndex(): Map<string, string> {
 }
 
 describe("navigation table", () => {
-  it("has the nine UI-001 sections at the required paths, in order", () => {
+  it("has the nine UI-001 sections plus Runtime (MOD-01) at the required paths, in order", () => {
     expect(PAGES.map((page) => page.path)).toEqual(REQUIRED_PATHS);
   });
 
@@ -69,6 +70,8 @@ describe("navigation table", () => {
       "projects",
       "tasks",
       "agents",
+      "runtimes",
+      "sessions",
     ]);
   });
 

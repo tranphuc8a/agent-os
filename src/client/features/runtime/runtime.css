@@ -1,0 +1,177 @@
+/* Runtime page details that antd and ui/ui.css do not cover. */
+
+.runtimes-page {
+  min-width: 0;
+}
+
+.runtime-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.runtime-hint {
+  margin: 12px 0 0;
+}
+
+.runtime-live {
+  margin-top: 8px;
+}
+
+.runtime-live > div:empty {
+  display: none;
+}
+
+.runtime-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (min-width: 1200px) {
+  .runtime-list {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.runtime-card__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  min-width: 0;
+}
+
+.runtime-card__title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.runtime-card .ant-card-head {
+  min-height: 0;
+  padding-block: 8px;
+}
+
+.runtime-card .ant-card-head-title {
+  white-space: normal;
+}
+
+.runtime-card__desc {
+  margin: 0 0 12px;
+}
+
+.runtime-reason.ant-alert {
+  margin-bottom: 12px;
+}
+
+.runtime-reason p {
+  margin: 4px 0;
+}
+
+.runtime-facts {
+  margin-bottom: 12px;
+}
+
+.runtime-path {
+  word-break: break-all;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.runtime-block {
+  margin-bottom: 12px;
+}
+
+.runtime-block__title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.runtime-block__meta {
+  margin: 8px 0 0;
+}
+
+.runtime-caps {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.runtime-caps li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  max-width: 28rem;
+}
+
+.runtime-evidence {
+  margin: 8px 0 12px;
+}
+
+.runtime-evidence summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.runtime-evidence ul {
+  margin: 4px 0 0;
+  padding-left: 20px;
+}
+
+.runtime-card__actions {
+  margin-bottom: 4px;
+}
+
+.runtime-verify {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.runtime-verify .ant-alert,
+.runtime-verify .ui-live {
+  width: 100%;
+}
+
+.runtime-verify-note {
+  margin: 8px 0 0;
+}
+
+.runtime-verify-cost.ant-alert {
+  margin-bottom: 12px;
+}
+
+.runtime-verify-lines {
+  margin: 0 0 12px;
+  padding-left: 20px;
+}
+
+.runtimes-page .ant-btn[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.runtime-field-error {
+  margin-top: 4px;
+  color: var(--ant-color-error-text, #a8071a);
+}
+
+.runtimes-page .ant-btn {
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  white-space: normal;
+  text-align: left;
+}

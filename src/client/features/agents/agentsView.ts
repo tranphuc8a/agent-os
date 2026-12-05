@@ -17,6 +17,7 @@ import {
   type EvidenceRef,
   type UpdateAgentInput,
 } from "../../../shared/contracts/index.js";
+import type { StatusTone } from "../../ui/StatusTag.js";
 import type { ListFilter } from "./agentsApi.js";
 
 export type LifecycleView = {
@@ -35,6 +36,14 @@ const LIFECYCLE_VIEWS: Record<AgentLifecycle, LifecycleView> = {
 export function describeLifecycle(lifecycle: AgentLifecycle): LifecycleView {
   return LIFECYCLE_VIEWS[lifecycle];
 }
+
+/** Visual tone of a lifecycle tag; the text label stays the primary signal. */
+export const LIFECYCLE_TONES: Record<AgentLifecycle, StatusTone> = {
+  draft: "warning",
+  active: "success",
+  disabled: "neutral",
+  deleted: "error",
+};
 
 export type LifecycleFilterValue = "visible" | "all" | AgentLifecycle;
 
@@ -268,6 +277,13 @@ export function describeCompatibility(result: AgentCompatibilityResult): Compati
       };
   }
 }
+
+/** `unknown` is a warning, never a success: no evidence means the agent is not known to be usable. */
+export const COMPATIBILITY_ALERT_TYPES: Record<CompatibilityView["tone"], "success" | "error" | "warning"> = {
+  compatible: "success",
+  incompatible: "error",
+  unknown: "warning",
+};
 
 export const EVIDENCE_STATUS_LABELS: Record<EvidenceRef["status"], string> = {
   verified: "Đã xác minh",

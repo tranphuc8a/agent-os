@@ -1,13 +1,17 @@
-import { useState, type FormEvent } from "react";
-import {
-  type Dependency,
-  type TaskDetail,
-  type TaskView,
-} from "../../../shared/contracts/index.js";
+import { Button, Form, Select } from "antd";
+import { useState } from "react";
+import type { Dependency, TaskDetail, TaskView } from "../../../shared/contracts/index.js";
+import { LiveMessage, type LiveTone } from "../../ui/LiveMessage.js";
 import type { TasksApi } from "./tasksApi.js";
 import { DependencyBadge, TaskStatusBadge } from "./TaskBadges.js";
-import { dependencyFailureText, dependencyReason, isTerminalTask, titleLookup } from "./tasksView.js";
-import "./tasks.css";
+import { SubSection } from "./TaskSections.js";
+import {
+  dependencyCandidates,
+  dependencyFailureText,
+  dependencyReason,
+  isTerminalTask,
+  titleLookup,
+} from "./tasksView.js";
 
 export const NO_PREREQUISITES_TEXT = "Task này không phụ thuộc task nào khác.";
 export const NO_DEPENDENTS_TEXT = "Chưa có task nào chờ task này.";
@@ -25,24 +29,31 @@ type ListProps = {
 
 export function DependencyItems({ title, empty, items, side, titleOf, onOpen }: ListProps) {
   return (
-    <div>
-      <h4>{title}</h4>
+    <div className="task-deps-group">
+      <h4 className="task-deps-group__title">{title}</h4>
       {items.length === 0 ? (
-        <p className="muted">{empty}</p>
+        <p className="ui-muted">{empty}</p>
       ) : (
-        <ul className="task-deps">
+        <ul className="ui-plain-list">
           {items.map((dependency) => {
             const otherId = side === "predecessor" ? dependency.predecessorTaskId : dependency.successorTaskId;
             return (
               <li key={dependency.dependencyId} className="task-deps__item">
-                <p>
-                  <button type="button" className="task-link" onClick={() => { onOpen(otherId); }}>
+                <div className="task-map__line">
+                  <Button
+                    type="link"
+                    size="small"
+                    className="task-link"
+                    onClick={() => {
+                      onOpen(otherId);
+                    }}
+                  >
                     {side === "predecessor" ? dependency.predecessorTitle : titleOf(otherId)}
-                  </button>{" "}
-                  {side === "predecessor" ? <TaskStatusBadge lifecycle={dependency.predecessorLifecycle} /> : null}{" "}
+                  </Button>
+                  {side === "predecessor" ? <TaskStatusBadge lifecycle={dependency.predecessorLifecycle} /> : null}
                   <DependencyBadge lifecycle={dependency.lifecycle} />
-                </p>
-                {side === "predecessor" ? <p className="muted">{dependencyReason(dependency)}</p> : null}
+                </div>
+                {side === "predecessor" ? <p className="ui-muted task-deps__reason">{dependencyReason(dependency)}</p> : null}
               </li>
             );
           })}
@@ -63,7 +74,7 @@ type Props = {
   onOpen: (taskId: string) => void;
 };
 
-type Message = { tone: "ok" | "error" | "notice"; text: string };
+type Message = { tone: LiveTone; text: string };
 
 export function DependencyPanel({ api, detail, projectTasks, projectDependencies, graphLoaded, onDetail, onOpen }: Props) {
   const { task, prerequisites, dependents } = detail;
@@ -71,12 +82,11 @@ export function DependencyPanel({ api, detail, projectTasks, projectDependencies
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<Message | null>(null);
   const titleOf = titleLookup([...projectTasks, task]);
-  const existing = new Set(prerequisites.map((dependency) => dependency.predecessorTaskId));
-  const candidates = projectTasks.filter((candidate) => candidate.taskId !== task.taskId && !existing.has(candidate.taskId));
+  const candidates = dependencyCandidates(projectTasks, task.taskId, prerequisites);
   const terminal = isTerminalTask(task.lifecycle);
 
-  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
+  async function submit(): Promise<void> {
+    if (busy) return;
     if (predecessorId === "") {
       setMessage({ tone: "error", text: "Hãy chọn task tiên quyết (task phải xong trước)." });
       return;
@@ -89,8 +99,8 @@ export function DependencyPanel({ api, detail, projectTasks, projectDependencies
       setPredecessorId("");
       setMessage(
         outcome.result.data.activeTaskUnchanged
-          ? { tone: "notice", text: `Đã thêm dependency. ${ACTIVE_UNCHANGED_TEXT}` }
-          : { tone: "ok", text: "Đã thêm dependency." },
+          ? { tone: "warning", text: `Đã thêm dependency. ${ACTIVE_UNCHANGED_TEXT}` }
+          : { tone: "success", text: "Đã thêm dependency." },
       );
       onDetail(outcome.result.data.successor);
       return;
@@ -108,8 +118,7 @@ export function DependencyPanel({ api, detail, projectTasks, projectDependencies
   }
 
   return (
-    <section className="card" aria-labelledby="task-deps-heading">
-      <h3 id="task-deps-heading">Phụ thuộc (dependency)</h3>
+    <SubSection id="task-deps-heading" title="Phụ thuộc (dependency)">
       <DependencyItems
         title="Phải xong trước task này (tiên quyết)"
         empty={NO_PREREQUISITES_TEXT}
@@ -128,42 +137,34 @@ export function DependencyPanel({ api, detail, projectTasks, projectDependencies
       />
 
       {terminal ? null : (
-        <form className="task-dep-form" onSubmit={(event) => { void submit(event); }} noValidate aria-busy={busy}>
-          <div className="form-field">
-            <label htmlFor="task-dep-predecessor">Thêm điều kiện tiên quyết</label>
-            <select
+        <Form
+          className="task-dep-form"
+          layout="vertical"
+          disabled={busy}
+          aria-busy={busy}
+          onFinish={() => {
+            void submit();
+          }}
+        >
+          <Form.Item label="Thêm điều kiện tiên quyết" htmlFor="task-dep-predecessor">
+            <Select
               id="task-dep-predecessor"
-              value={predecessorId}
-              disabled={busy}
               aria-describedby="task-dep-message"
-              onChange={(event) => { setPredecessorId(event.target.value); }}
-            >
-              <option value="">(Chọn task phải xong trước)</option>
-              {candidates.map((candidate) => (
-                <option key={candidate.taskId} value={candidate.taskId}>{candidate.title}</option>
-              ))}
-            </select>
-          </div>
-          <button type="submit" className="btn btn--secondary" disabled={busy}>
+              value={predecessorId === "" ? undefined : predecessorId}
+              placeholder="(Chọn task phải xong trước)"
+              showSearch={{ optionFilterProp: "label" }}
+              options={candidates.map((candidate) => ({ value: candidate.taskId, label: candidate.title }))}
+              onChange={(value: string) => {
+                setPredecessorId(value);
+              }}
+            />
+          </Form.Item>
+          <Button htmlType="submit" loading={busy}>
             {busy ? "Đang thêm…" : "Thêm dependency"}
-          </button>
-        </form>
+          </Button>
+        </Form>
       )}
-      <p
-        id="task-dep-message"
-        className={
-          message === null
-            ? "visually-hidden"
-            : message.tone === "ok"
-              ? "result result--ok"
-              : message.tone === "notice"
-                ? "notice"
-                : "result result--error"
-        }
-        role={message?.tone === "error" ? "alert" : "status"}
-      >
-        {message?.text ?? ""}
-      </p>
-    </section>
+      <LiveMessage id="task-dep-message" tone={message?.tone ?? null} text={message?.text} />
+    </SubSection>
   );
 }

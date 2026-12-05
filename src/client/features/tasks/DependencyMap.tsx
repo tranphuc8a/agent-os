@@ -1,7 +1,9 @@
+import { Button } from "antd";
 import type { Dependency, TaskView } from "../../../shared/contracts/index.js";
+import { EmptyState } from "../../ui/EmptyState.js";
+import { SectionCard } from "../../ui/SectionCard.js";
 import { DependencyBadge, TaskStatusBadge } from "./TaskBadges.js";
 import { dependencyForest, titleLookup, type TreeNode } from "./tasksView.js";
-import "./tasks.css";
 
 export const NO_DEPENDENCIES_TEXT = "Project này chưa có dependency nào giữa các task.";
 export const MAP_NOTE =
@@ -18,20 +20,22 @@ function MapNode({ node, tasks, titleOf, onOpen }: NodeProps) {
   const task = tasks.get(node.taskId);
   return (
     <li className="task-map__node">
-      <p>
-        {node.dependency === undefined ? null : <span className="muted">chờ · </span>}
-        <button type="button" className="task-link" onClick={() => { onOpen(node.taskId); }}>
+      <div className="task-map__line">
+        {node.dependency === undefined ? null : <span className="ui-muted">chờ ·</span>}
+        <Button
+          type="link"
+          size="small"
+          className="task-link"
+          onClick={() => {
+            onOpen(node.taskId);
+          }}
+        >
           {titleOf(node.taskId)}
-        </button>{" "}
+        </Button>
         {task === undefined ? null : <TaskStatusBadge lifecycle={task.lifecycle} />}
-        {node.dependency === undefined ? null : (
-          <>
-            {" "}
-            <DependencyBadge lifecycle={node.dependency.lifecycle} />
-          </>
-        )}
-        {node.repeated ? <span className="muted"> (đã hiện ở trên)</span> : null}
-      </p>
+        {node.dependency === undefined ? null : <DependencyBadge lifecycle={node.dependency.lifecycle} />}
+        {node.repeated ? <span className="ui-muted">(đã hiện ở trên)</span> : null}
+      </div>
       {node.children.length === 0 ? null : (
         <ul className="task-map__list">
           {node.children.map((child) => (
@@ -55,13 +59,12 @@ export function DependencyMap({ tasks, dependencies, onOpen }: Props) {
   const index = new Map(tasks.map((task) => [task.taskId, task]));
   const titleOf = titleLookup(tasks);
   return (
-    <section className="card" aria-labelledby="task-map-heading">
-      <h2 id="task-map-heading">Bản đồ phụ thuộc</h2>
+    <SectionCard title="Bản đồ phụ thuộc">
       {forest.length === 0 ? (
-        <p className="muted">{NO_DEPENDENCIES_TEXT}</p>
+        <EmptyState description={NO_DEPENDENCIES_TEXT} />
       ) : (
         <>
-          <p className="muted">{MAP_NOTE}</p>
+          <p className="ui-muted">{MAP_NOTE}</p>
           <ul className="task-map__list task-map__list--root">
             {forest.map((node) => (
               <MapNode key={node.taskId} node={node} tasks={index} titleOf={titleOf} onOpen={onOpen} />
@@ -69,6 +72,6 @@ export function DependencyMap({ tasks, dependencies, onOpen }: Props) {
           </ul>
         </>
       )}
-    </section>
+    </SectionCard>
   );
 }

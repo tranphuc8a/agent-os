@@ -1,4 +1,6 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { SearchOutlined } from "@ant-design/icons";
+import { Button, Card, Col, Form, Input, Row, Select, Space } from "antd";
+import { useEffect, useState } from "react";
 import { PROJECT_SEARCH_MAX_LENGTH, projectLifecycleSchema } from "../../../shared/contracts/index.js";
 import { EMPTY_FILTERS, type ProjectFilters } from "./projectsApi.js";
 import { LIFECYCLE_FILTER_OPTIONS } from "./projectModel.js";
@@ -20,55 +22,64 @@ export function ProjectFilterForm({
     setDraft(applied);
   }, [applied]);
 
-  function submit(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    onApply({ q: draft.q.trim(), lifecycle: draft.lifecycle });
-  }
-
   return (
-    <form role="search" aria-label="Tìm và lọc project" className="projects-filter" onSubmit={submit}>
-      <div className="projects-field">
-        <label htmlFor="project-search">Tìm theo tên hoặc metadata</label>
-        <input
-          id="project-search"
-          type="search"
-          autoComplete="off"
-          maxLength={PROJECT_SEARCH_MAX_LENGTH}
-          value={draft.q}
-          onChange={(event) => {
-            setDraft({ ...draft, q: event.target.value });
-          }}
-        />
-      </div>
-      <div className="projects-field">
-        <label htmlFor="project-lifecycle">Vòng đời</label>
-        <select
-          id="project-lifecycle"
-          value={draft.lifecycle}
-          onChange={(event) => {
-            const parsed = projectLifecycleSchema.safeParse(event.target.value);
-            setDraft({ ...draft, lifecycle: parsed.success ? parsed.data : "all" });
-          }}
-        >
-          {LIFECYCLE_FILTER_OPTIONS.map((option) => (
-            <option key={option.value} value={option.value}>{option.label}</option>
-          ))}
-        </select>
-      </div>
-      <div className="btn-row">
-        <button type="submit" className="btn">Tìm kiếm</button>
-        <button
-          type="button"
-          className="btn btn--secondary"
-          disabled={!isFiltering(applied) && !isFiltering(draft)}
-          onClick={() => {
-            setDraft(EMPTY_FILTERS);
-            onApply(EMPTY_FILTERS);
-          }}
-        >
-          Xóa bộ lọc
-        </button>
-      </div>
-    </form>
+    <Card size="small">
+      <Form
+        layout="vertical"
+        role="search"
+        aria-label="Tìm và lọc project"
+        onFinish={() => {
+          onApply({ q: draft.q.trim(), lifecycle: draft.lifecycle });
+        }}
+      >
+        <Row gutter={[16, 0]} align="bottom">
+          <Col xs={24} md={11}>
+            <Form.Item label="Tìm theo tên hoặc metadata" htmlFor="project-search">
+              <Input
+                id="project-search"
+                type="search"
+                autoComplete="off"
+                maxLength={PROJECT_SEARCH_MAX_LENGTH}
+                value={draft.q}
+                onChange={(event) => {
+                  setDraft({ ...draft, q: event.target.value });
+                }}
+              />
+            </Form.Item>
+          </Col>
+          <Col xs={24} md={6}>
+            <Form.Item label="Vòng đời" htmlFor="project-lifecycle">
+              <Select
+                id="project-lifecycle"
+                value={draft.lifecycle}
+                options={LIFECYCLE_FILTER_OPTIONS.map((option) => ({ value: option.value, label: option.label }))}
+                onChange={(value: string) => {
+                  const parsed = projectLifecycleSchema.safeParse(value);
+                  setDraft({ ...draft, lifecycle: parsed.success ? parsed.data : "all" });
+                }}
+              />
+            </Form.Item>
+          </Col>
+          <Col xs={24} md={7}>
+            <Form.Item>
+              <Space wrap>
+                <Button type="primary" htmlType="submit" icon={<SearchOutlined aria-hidden />}>
+                  Tìm kiếm
+                </Button>
+                <Button
+                  disabled={!isFiltering(applied) && !isFiltering(draft)}
+                  onClick={() => {
+                    setDraft(EMPTY_FILTERS);
+                    onApply(EMPTY_FILTERS);
+                  }}
+                >
+                  Xóa bộ lọc
+                </Button>
+              </Space>
+            </Form.Item>
+          </Col>
+        </Row>
+      </Form>
+    </Card>
   );
 }

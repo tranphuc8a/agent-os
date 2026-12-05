@@ -1,5 +1,4 @@
 import type { RoleGroup } from "./tasksView.js";
-import "./tasks.css";
 
 export const NO_AGENT_TEXT = "Chưa có";
 
@@ -11,7 +10,7 @@ export function RoleList({ groups }: { groups: readonly RoleGroup[] }) {
         <li key={group.role} className={`task-roles__item task-roles__item--${group.role}`}>
           <span className="task-roles__label">{group.label}:</span>{" "}
           {group.agents.length === 0 ? (
-            <span className="muted">{NO_AGENT_TEXT}</span>
+            <span className="ui-muted">{NO_AGENT_TEXT}</span>
           ) : (
             group.agents.map((agent, index) => (
               <span key={agent.id}>

@@ -1,9 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { EditOutlined, InboxOutlined, SafetyCertificateOutlined } from "@ant-design/icons";
+import { Alert, Button, Descriptions, Flex, Form, Space, Typography } from "antd";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { ProjectDetail, UpdateProjectData, WorkspaceInspection } from "../../../shared/contracts/index.js";
 import type { CommandIds } from "../../api/systemApi.js";
+import { SectionCard } from "../../ui/SectionCard.js";
+import { useIsMd } from "../../ui/useMediaQuery.js";
+import { ArchiveConfirmModal } from "./ArchiveConfirmModal.js";
 import { InspectionResult } from "./InspectionResult.js";
 import { PathConfirmPanel } from "./PathConfirmPanel.js";
+import { PathText } from "./PathText.js";
 import { ProjectFormFields, type FocusRequest } from "./ProjectFormFields.js";
 import { AccessibilityBadge, LifecycleBadge } from "./StatusBadges.js";
 import {
@@ -15,7 +21,6 @@ import {
   type FormValues,
 } from "./projectForm.js";
 import {
-  ARCHIVE_CONSEQUENCE_TEXT,
   ARCHIVED_GRANT_REVOKED_TEXT,
   describeEvidenceStatus,
   describeGrant,
@@ -37,7 +42,7 @@ export const STALE_EDIT_TEXT =
 type Pending = "save" | "validate" | "archive" | "confirm-path" | null;
 type Notice = { tone: "ok" | "warn"; text: string; inspection?: WorkspaceInspection };
 type Failure = { text: string; conflict: boolean };
-type FocusTarget = "heading" | "notice" | "failure" | "confirm" | "archive-button" | "field";
+type FocusTarget = "heading" | "notice" | "failure" | "archive-button" | "field";
 
 export type ProjectDetailViewProps = {
   detail: ProjectDetail;
@@ -48,72 +53,77 @@ export type ProjectDetailViewProps = {
   onReload: () => void;
 };
 
+function dateItem(key: string, label: string, iso: string) {
+  return { key, label, children: <time dateTime={iso}>{formatDateTime(iso)}</time> };
+}
+
 function ReadOnlyFacts({ detail }: { detail: ProjectDetail }) {
   const { project, grant } = detail;
   const metadata = Object.entries(project.metadata);
+  const wide = useIsMd();
+  const layout = wide ? "horizontal" : "vertical";
   return (
-    <>
-      <dl className="facts projects-facts">
-        <div>
-          <dt>Đường dẫn workspace</dt>
-          <dd><code className="projects-path">{project.workspacePath}</code></dd>
-        </div>
-        <div>
-          <dt>Gốc workspace đã chuẩn hóa (backend)</dt>
-          <dd><code className="projects-path">{grant.canonicalWorkspaceRoot}</code></dd>
-        </div>
-        <div>
-          <dt>Quyền truy cập workspace</dt>
-          <dd>{describeGrant(grant.lifecycle)}</dd>
-        </div>
-        <div>
-          <dt>Kiểm tra workspace lúc</dt>
-          <dd>
-            <time dateTime={project.accessibilityCheckedAt}>{formatDateTime(project.accessibilityCheckedAt)}</time>
-          </dd>
-        </div>
-        <div>
-          <dt>Tạo lúc</dt>
-          <dd><time dateTime={project.createdAt}>{formatDateTime(project.createdAt)}</time></dd>
-        </div>
-        <div>
-          <dt>Cập nhật lúc</dt>
-          <dd><time dateTime={project.updatedAt}>{formatDateTime(project.updatedAt)}</time></dd>
-        </div>
-        <div>
-          <dt>Mã project</dt>
-          <dd><code>{project.projectId}</code></dd>
-        </div>
-      </dl>
+    <Flex vertical gap={16}>
+      <Descriptions
+        size="small"
+        bordered
+        layout={layout}
+        column={{ xs: 1, md: 2 }}
+        items={[
+          { key: "path", span: "filled", label: "Đường dẫn workspace", children: <PathText path={project.workspacePath} /> },
+          {
+            key: "canonical",
+            span: "filled",
+            label: "Gốc workspace đã chuẩn hóa (backend)",
+            children: <PathText path={grant.canonicalWorkspaceRoot} />,
+          },
+          { key: "grant", label: "Quyền truy cập workspace", children: describeGrant(grant.lifecycle) },
+          dateItem("checked", "Kiểm tra workspace lúc", project.accessibilityCheckedAt),
+          dateItem("created", "Tạo lúc", project.createdAt),
+          dateItem("updated", "Cập nhật lúc", project.updatedAt),
+          { key: "id", span: "filled", label: "Mã project", children: <code className="projects-path">{project.projectId}</code> },
+        ]}
+      />
 
-      <h3>Bằng chứng truy cập workspace</h3>
-      {project.accessibilityEvidence.length === 0 ? (
-        <p className="muted">Chưa có bằng chứng nào được ghi.</p>
-      ) : (
-        <ul className="projects-evidence">
-          {project.accessibilityEvidence.map((evidence) => (
-            <li key={`${evidence.source}-${evidence.occurredAt}-${evidence.eventId ?? ""}`}>
-              <code>{evidence.source}</code> — {describeEvidenceStatus(evidence.status)} lúc{" "}
-              <time dateTime={evidence.occurredAt}>{formatDateTime(evidence.occurredAt)}</time>
-            </li>
-          ))}
-        </ul>
-      )}
+      <section aria-labelledby="project-evidence-heading">
+        <Typography.Title level={3} id="project-evidence-heading" className="projects-subheading">
+          Bằng chứng truy cập workspace
+        </Typography.Title>
+        {project.accessibilityEvidence.length === 0 ? (
+          <Typography.Text type="secondary">Chưa có bằng chứng nào được ghi.</Typography.Text>
+        ) : (
+          <ul className="ui-plain-list">
+            {project.accessibilityEvidence.map((evidence) => (
+              <li key={`${evidence.source}-${evidence.occurredAt}-${evidence.eventId ?? ""}`}>
+                <code>{evidence.source}</code> — {describeEvidenceStatus(evidence.status)} lúc{" "}
+                <time dateTime={evidence.occurredAt}>{formatDateTime(evidence.occurredAt)}</time>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
-      <h3>Metadata</h3>
-      {metadata.length === 0 ? (
-        <p className="muted">Không có metadata.</p>
-      ) : (
-        <dl className="facts projects-facts">
-          {metadata.map(([key, value]) => (
-            <div key={key}>
-              <dt>{key}</dt>
-              <dd>{typeof value === "string" ? value : JSON.stringify(value)}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
-    </>
+      <section aria-labelledby="project-metadata-heading">
+        <Typography.Title level={3} id="project-metadata-heading" className="projects-subheading">
+          Metadata
+        </Typography.Title>
+        {metadata.length === 0 ? (
+          <Typography.Text type="secondary">Không có metadata.</Typography.Text>
+        ) : (
+          <Descriptions
+            size="small"
+            bordered
+            layout={layout}
+            column={{ xs: 1, md: 2 }}
+            items={metadata.map(([key, value]) => ({
+              key,
+              label: key,
+              children: typeof value === "string" ? value : JSON.stringify(value),
+            }))}
+          />
+        )}
+      </section>
+    </Flex>
   );
 }
 
@@ -141,8 +151,7 @@ export function ProjectDetailView({ detail, api = projectsApi, onChanged, onRelo
   const headingRef = useRef<HTMLHeadingElement>(null);
   const noticeRef = useRef<HTMLDivElement>(null);
   const failureRef = useRef<HTMLDivElement>(null);
-  const confirmRef = useRef<HTMLHeadingElement>(null);
-  const archiveButtonRef = useRef<HTMLButtonElement>(null);
+  const archiveButtonRef = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
 
   const nextRowId = (): string => {
     rowCounter.current += 1;
@@ -154,7 +163,6 @@ export function ProjectDetailView({ detail, api = projectsApi, onChanged, onRelo
       heading: headingRef.current,
       notice: noticeRef.current,
       failure: failureRef.current,
-      confirm: confirmRef.current,
       "archive-button": archiveButtonRef.current,
     };
     refs[focus.target]?.focus();
@@ -217,8 +225,7 @@ export function ProjectDetailView({ detail, api = projectsApi, onChanged, onRelo
     }
   }
 
-  async function save(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
+  async function save(): Promise<void> {
     if (pending !== null || editBase === null) return;
     setFailure(null);
     setNotice(null);
@@ -312,172 +319,166 @@ export function ProjectDetailView({ detail, api = projectsApi, onChanged, onRelo
   }
 
   return (
-    <article aria-labelledby="project-detail-heading">
-      <p>
-        <Link to={PROJECTS_ROUTE}>← Quay lại danh sách project</Link>
-      </p>
-      <header className="page__header">
-        <h2 id="project-detail-heading" ref={headingRef} tabIndex={-1}>{project.name}</h2>
-        <LifecycleBadge value={project.lifecycle} />
-        <AccessibilityBadge value={project.accessibility} />
-      </header>
+    <article aria-labelledby="project-detail-heading" className="projects-detail">
+      <Flex vertical gap={16}>
+        <p className="projects-back">
+          <Link to={PROJECTS_ROUTE}>← Quay lại danh sách project</Link>
+        </p>
+        <Flex wrap align="center" gap="4px 12px">
+          <Typography.Title level={2} id="project-detail-heading" ref={headingRef} tabIndex={-1} className="projects-detail__title">
+            {project.name}
+          </Typography.Title>
+          <LifecycleBadge value={project.lifecycle} />
+          <AccessibilityBadge value={project.accessibility} />
+        </Flex>
 
-      {archived ? <p className="notice" role="status">{ARCHIVED_NOTICE_TEXT}</p> : null}
+        {archived ? <Alert type="info" showIcon role="status" title={ARCHIVED_NOTICE_TEXT} /> : null}
 
-      <section className="card" aria-labelledby="readiness-heading">
-        <h3 id="readiness-heading">{readiness.headline}</h3>
-        <p>{readiness.detail}</p>
-      </section>
-
-      {notice === null ? null : (
-        <div ref={noticeRef} tabIndex={-1} role="status" className="projects-outcome">
-          <p className={notice.tone === "ok" ? "result" : "result projects-warning"}>{notice.text}</p>
-          {notice.inspection === undefined ? null : <InspectionResult inspection={notice.inspection} />}
-          {candidate === undefined ? null : (
-            <PathConfirmPanel
-              canonicalPath={candidate}
-              pending={pending !== null}
-              onConfirm={() => {
-                void confirmNewPath(candidate);
-              }}
-            />
-          )}
-        </div>
-      )}
-      {failure === null ? null : (
-        <div ref={failureRef} tabIndex={-1} role="alert" className="result result--error">
-          <p>{failure.text}</p>
-          {failure.conflict ? (
-            <button
-              type="button"
-              className="btn btn--secondary"
-              onClick={() => {
-                setEditBase(null);
-                setFailure(null);
-                setConfirmingArchive(false);
-                onReload();
-                requestFocus("heading");
-              }}
-            >
-              Tải lại dữ liệu mới nhất
-            </button>
-          ) : null}
-        </div>
-      )}
-
-      <section className="card" aria-labelledby="project-info-heading">
-        <h3 id="project-info-heading">Thông tin project</h3>
-        {editBase === null ? (
-          <>
-            <ReadOnlyFacts detail={detail} />
-            {archived ? null : (
-              <div className="btn-row">
-                <button type="button" className="btn" disabled={pending !== null} onClick={startEdit}>
-                  Sửa thông tin
-                </button>
-                <button
-                  type="button"
-                  className="btn btn--secondary"
-                  disabled={pending !== null}
-                  onClick={() => {
-                    void revalidate();
-                  }}
-                >
-                  {pending === "validate" ? "Đang kiểm tra…" : "Kiểm tra lại workspace"}
-                </button>
-                <button
-                  ref={archiveButtonRef}
-                  type="button"
-                  className="btn btn--secondary"
-                  aria-expanded={confirmingArchive}
-                  aria-controls="archive-confirm"
-                  disabled={pending !== null}
-                  onClick={() => {
-                    setConfirmingArchive(true);
-                    requestFocus("confirm");
-                  }}
-                >
-                  Lưu trữ
-                </button>
-              </div>
-            )}
-          </>
-        ) : (
-          <form
-            noValidate
-            aria-label="Sửa thông tin project"
-            onSubmit={(event) => {
-              void save(event);
-            }}
-          >
-            {editBase.updatedAt !== project.updatedAt ? (
-              <p className="notice" role="status">{STALE_EDIT_TEXT}</p>
-            ) : null}
-            <ProjectFormFields
-              idPrefix="edit"
-              values={values}
-              errors={errors}
-              disabled={pending === "save"}
-              onChange={setValues}
-              nextRowId={nextRowId}
-              focusRequest={focus.target === "field" ? { field: focus.field, nonce: focus.nonce } : null}
-            />
-            <p className="projects-hint">
-              Đổi đường dẫn workspace sẽ kiểm tra lại thư mục và cấp lại quyền truy cập; phạm vi không tự mở rộng.
-            </p>
-            <div className="btn-row">
-              <button type="submit" className="btn" disabled={pending === "save"}>
-                {pending === "save" ? "Đang lưu…" : "Lưu thay đổi"}
-              </button>
-              <button type="button" className="btn btn--secondary" disabled={pending === "save"} onClick={cancelEdit}>
-                Hủy sửa
-              </button>
-            </div>
-          </form>
-        )}
-      </section>
-
-      {confirmingArchive && !archived ? (
-        <section
-          id="archive-confirm"
-          className="card projects-confirm"
-          aria-labelledby="archive-confirm-heading"
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && pending === null) {
-              setConfirmingArchive(false);
-              requestFocus("archive-button");
-            }
-          }}
-        >
-          <h3 id="archive-confirm-heading" ref={confirmRef} tabIndex={-1}>
-            Xác nhận lưu trữ project “{project.name}”
-          </h3>
-          <p>{ARCHIVE_CONSEQUENCE_TEXT}</p>
-          <div className="btn-row">
-            <button
-              type="button"
-              className="btn"
-              disabled={pending !== null}
-              onClick={() => {
-                void archive();
-              }}
-            >
-              {pending === "archive" ? "Đang lưu trữ…" : "Xác nhận lưu trữ"}
-            </button>
-            <button
-              type="button"
-              className="btn btn--secondary"
-              disabled={pending !== null}
-              onClick={() => {
-                setConfirmingArchive(false);
-                requestFocus("archive-button");
-              }}
-            >
-              Hủy
-            </button>
-          </div>
+        <section aria-labelledby="readiness-heading">
+          <Alert
+            type={readiness.ready ? "success" : "warning"}
+            showIcon
+            role="group"
+            title={<h3 id="readiness-heading" className="projects-alert-title">{readiness.headline}</h3>}
+            description={readiness.detail}
+          />
         </section>
-      ) : null}
+
+        {notice === null ? null : (
+          <div ref={noticeRef} tabIndex={-1} role="status" className="projects-outcome">
+            <Flex vertical gap={12}>
+              <Alert type={notice.tone === "ok" ? "success" : "warning"} showIcon role="group" title={notice.text} />
+              {notice.inspection === undefined ? null : <InspectionResult inspection={notice.inspection} />}
+              {candidate === undefined ? null : (
+                <PathConfirmPanel
+                  canonicalPath={candidate}
+                  pending={pending !== null}
+                  onConfirm={() => {
+                    void confirmNewPath(candidate);
+                  }}
+                />
+              )}
+            </Flex>
+          </div>
+        )}
+        {failure === null ? null : (
+          <div ref={failureRef} tabIndex={-1} className="projects-summary">
+            <Alert
+              type="error"
+              showIcon
+              role="alert"
+              title={failure.text}
+              description={
+                failure.conflict ? (
+                  <Button
+                    onClick={() => {
+                      setEditBase(null);
+                      setFailure(null);
+                      setConfirmingArchive(false);
+                      onReload();
+                      requestFocus("heading");
+                    }}
+                  >
+                    Tải lại dữ liệu mới nhất
+                  </Button>
+                ) : undefined
+              }
+            />
+          </div>
+        )}
+
+        <SectionCard title="Thông tin project">
+          {editBase === null ? (
+            <Flex vertical gap={16}>
+              <ReadOnlyFacts detail={detail} />
+              {archived ? null : (
+                <Flex wrap justify="space-between" gap={12}>
+                  <Space wrap>
+                    <Button
+                      type="primary"
+                      icon={<EditOutlined aria-hidden />}
+                      disabled={pending !== null}
+                      onClick={startEdit}
+                    >
+                      Sửa thông tin
+                    </Button>
+                    <Button
+                      icon={<SafetyCertificateOutlined aria-hidden />}
+                      disabled={pending !== null}
+                      loading={pending === "validate"}
+                      onClick={() => {
+                        void revalidate();
+                      }}
+                    >
+                      {pending === "validate" ? "Đang kiểm tra…" : "Kiểm tra lại workspace"}
+                    </Button>
+                  </Space>
+                  <Button
+                    ref={archiveButtonRef}
+                    danger
+                    icon={<InboxOutlined aria-hidden />}
+                    aria-haspopup="dialog"
+                    disabled={pending !== null}
+                    onClick={() => {
+                      setConfirmingArchive(true);
+                    }}
+                  >
+                    Lưu trữ
+                  </Button>
+                </Flex>
+              )}
+            </Flex>
+          ) : (
+            <Form
+              layout="vertical"
+              noValidate
+              aria-label="Sửa thông tin project"
+              onFinish={() => {
+                void save();
+              }}
+            >
+              {editBase.updatedAt !== project.updatedAt ? (
+                <Alert type="warning" showIcon role="status" title={STALE_EDIT_TEXT} className="projects-stale" />
+              ) : null}
+              <ProjectFormFields
+                idPrefix="edit"
+                values={values}
+                errors={errors}
+                disabled={pending === "save"}
+                onChange={setValues}
+                nextRowId={nextRowId}
+                focusRequest={focus.target === "field" ? { field: focus.field, nonce: focus.nonce } : null}
+              />
+              <p className="projects-hint">
+                Đổi đường dẫn workspace sẽ kiểm tra lại thư mục và cấp lại quyền truy cập; phạm vi không tự mở rộng.
+              </p>
+              <Space wrap>
+                <Button type="primary" htmlType="submit" loading={pending === "save"} disabled={pending === "save"}>
+                  {pending === "save" ? "Đang lưu…" : "Lưu thay đổi"}
+                </Button>
+                <Button disabled={pending === "save"} onClick={cancelEdit}>
+                  Hủy sửa
+                </Button>
+              </Space>
+            </Form>
+          )}
+        </SectionCard>
+      </Flex>
+
+      <ArchiveConfirmModal
+        open={confirmingArchive && !archived}
+        projectName={project.name}
+        pending={pending === "archive" ? "archive" : pending === null ? null : "other"}
+        onConfirm={() => {
+          void archive();
+        }}
+        onCancel={() => {
+          setConfirmingArchive(false);
+        }}
+        onClosed={() => {
+          requestFocus("archive-button");
+        }}
+      />
     </article>
   );
 }

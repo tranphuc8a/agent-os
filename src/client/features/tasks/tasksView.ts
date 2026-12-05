@@ -25,6 +25,7 @@ import {
   type EvidenceRef,
   type Task,
   type TaskLifecycle,
+  type TaskView,
   type TaskPriority,
   type TaskStatusSource,
   type UpdateTaskInput,
@@ -692,4 +693,14 @@ export function projectChoices(projects: readonly { projectId: string; name: str
       archived,
     };
   });
+}
+
+/** Tasks that may be added as a prerequisite of `taskId`: not itself and not already a prerequisite. */
+export function dependencyCandidates(
+  projectTasks: readonly TaskView[],
+  taskId: string,
+  prerequisites: readonly Dependency[],
+): TaskView[] {
+  const existing = new Set(prerequisites.map((dependency) => dependency.predecessorTaskId));
+  return projectTasks.filter((candidate) => candidate.taskId !== taskId && !existing.has(candidate.taskId));
 }

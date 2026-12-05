@@ -1,3 +1,4 @@
+import { Alert, Button, Descriptions } from "antd";
 import { useEffect, useRef, useState } from "react";
 import {
   TASK_ERROR_CODES,
@@ -7,6 +8,8 @@ import {
   type TaskView,
 } from "../../../shared/contracts/index.js";
 import type { ApiClientError } from "../../api/client.js";
+import { LoadingBlock } from "../../ui/LoadingBlock.js";
+import { LoadErrorAlert } from "../../ui/LoadErrorAlert.js";
 import { useFocusRequest } from "../agents/useFocusRequest.js";
 import { useRemote } from "../projects/useRemote.js";
 import type { TasksApi } from "./tasksApi.js";
@@ -16,6 +19,7 @@ import { HistoryList } from "./HistoryList.js";
 import { RoleList } from "./RoleList.js";
 import { StatusPanel, TERMINAL_TEXT } from "./StatusPanel.js";
 import { TaskStatusBadge } from "./TaskBadges.js";
+import { FocusCard, SubSection } from "./TaskSections.js";
 import { fieldDomId, FORM_MESSAGE_ID, TaskForm, type FormMessage } from "./TaskForm.js";
 import {
   agentIndex,
@@ -34,7 +38,6 @@ import {
   type FieldErrors,
   type TaskFormValues,
 } from "./tasksView.js";
-import "./tasks.css";
 
 export const DETAIL_HEADING_ID = "task-detail-heading";
 export const DETAIL_LOADING_TEXT = "Đang tải task…";
@@ -45,20 +48,30 @@ export const STALE_TEXT =
 export function TaskSummary({ task, agents }: { task: TaskView; agents: readonly AgentConfig[] }) {
   return (
     <>
-      <p>
-        <TaskStatusBadge lifecycle={task.lifecycle} />{" "}
-        <span className="task-priority">Ưu tiên: {PRIORITY_LABELS[task.priority]}</span>{" "}
-        <span className={task.dispatchEligible ? "task-dispatch task-dispatch--yes" : "task-dispatch"}>
-          {dispatchText(task.dispatchEligible)}
-        </span>
-      </p>
-      <p className="muted">
-        Mã <code>{shortId(task.taskId)}</code> · tạo <time dateTime={task.createdAt}>{formatDateTime(task.createdAt)}</time>
-        {" · "}cập nhật <time dateTime={task.updatedAt}>{formatDateTime(task.updatedAt)}</time>
-      </p>
-      <RoleList groups={roleGroups(task, agentIndex(agents))} />
+      <Descriptions
+        size="small"
+        bordered
+        column={{ xs: 1, md: 2 }}
+        items={[
+          { key: "status", label: "Trạng thái", children: <TaskStatusBadge lifecycle={task.lifecycle} /> },
+          { key: "priority", label: "Ưu tiên", children: PRIORITY_LABELS[task.priority] },
+          {
+            key: "dispatch",
+            label: "Điều phối",
+            children: (
+              <span className={task.dispatchEligible ? "task-dispatch task-dispatch--yes" : "task-dispatch"}>
+                {dispatchText(task.dispatchEligible)}
+              </span>
+            ),
+          },
+          { key: "id", label: "Mã", children: <code>{shortId(task.taskId)}</code> },
+          { key: "created", label: "Tạo lúc", children: <time dateTime={task.createdAt}>{formatDateTime(task.createdAt)}</time> },
+          { key: "updated", label: "Cập nhật lúc", children: <time dateTime={task.updatedAt}>{formatDateTime(task.updatedAt)}</time> },
+          { key: "roles", label: "Người phụ trách", span: "filled", children: <RoleList groups={roleGroups(task, agentIndex(agents))} /> },
+        ]}
+      />
       {task.description === undefined ? (
-        <p className="muted">Chưa có mô tả.</p>
+        <p className="ui-muted task-description-empty">Chưa có mô tả.</p>
       ) : (
         <pre className="task-description">{task.description}</pre>
       )}
@@ -182,15 +195,19 @@ export function TaskDetail({
   if (latest === null) {
     if (remote.state.phase === "error") {
       return (
-        <div>
-          <p className="result result--error" role="alert">{remote.state.error.message}</p>
-          {remote.state.error.kind === "session_required" ? null : (
-            <button type="button" className="btn btn--secondary" onClick={remote.reload}>Thử tải lại</button>
-          )}
-        </div>
+        <FocusCard id={DETAIL_HEADING_ID} title="Chi tiết task">
+          <LoadErrorAlert
+            message={remote.state.error.message}
+            onRetry={remote.state.error.kind === "session_required" ? undefined : remote.reload}
+          />
+        </FocusCard>
       );
     }
-    return <p className="muted" role="status">{DETAIL_LOADING_TEXT}</p>;
+    return (
+      <FocusCard id={DETAIL_HEADING_ID} title="Chi tiết task">
+        <LoadingBlock label={DETAIL_LOADING_TEXT} />
+      </FocusCard>
+    );
   }
 
   const { task } = latest;
@@ -198,20 +215,25 @@ export function TaskDetail({
   const stale = base !== null && task.updatedAt !== base.updatedAt;
 
   return (
-    <section className="card task-detail" aria-labelledby={DETAIL_HEADING_ID}>
-      <h2 id={DETAIL_HEADING_ID} tabIndex={-1}>Chi tiết task «{task.title}»</h2>
+    <FocusCard id={DETAIL_HEADING_ID} title={`Chi tiết task «${task.title}»`}>
       {remote.state.phase === "error" ? (
-        <p className="notice" role="alert">Không làm mới được task; dữ liệu bên dưới có thể đã cũ.</p>
+        <Alert className="ui-notice" type="warning" showIcon role="alert" title="Không làm mới được task; dữ liệu bên dưới có thể đã cũ." />
       ) : null}
       <TaskSummary task={task} agents={agents} />
 
       {stale || conflict ? (
-        <div className="notice" role="alert">
-          <p>{conflict ? "Lưu bị từ chối vì task đã đổi ở nơi khác. Chưa có gì được lưu." : STALE_TEXT}</p>
-          <button type="button" className="btn btn--secondary" onClick={reloadForced}>
-            Tải lại task (bỏ thay đổi chưa lưu)
-          </button>
-        </div>
+        <Alert
+          className="ui-notice task-stale"
+          type="warning"
+          showIcon
+          role="alert"
+          title={conflict ? "Lưu bị từ chối vì task đã đổi ở nơi khác. Chưa có gì được lưu." : STALE_TEXT}
+          action={
+            <Button size="small" onClick={reloadForced}>
+              Tải lại task (bỏ thay đổi chưa lưu)
+            </Button>
+          }
+        />
       ) : null}
 
       <StatusPanel
@@ -221,12 +243,11 @@ export function TaskDetail({
         onReload={reloadForced}
       />
 
-      <section className="card" aria-labelledby="task-edit-heading">
-        <h3 id="task-edit-heading">Sửa task</h3>
+      <SubSection id="task-edit-heading" title="Sửa task">
         {terminal ? (
-          <p className="notice">{TERMINAL_TEXT}</p>
+          <Alert type="info" showIcon role="note" title={TERMINAL_TEXT} />
         ) : values === null ? (
-          <p className="muted" role="status">{DETAIL_LOADING_TEXT}</p>
+          <LoadingBlock label={DETAIL_LOADING_TEXT} rows={2} />
         ) : (
           <TaskForm
             mode="edit"
@@ -244,7 +265,7 @@ export function TaskDetail({
             onSubmit={() => { void save(); }}
           />
         )}
-      </section>
+      </SubSection>
 
       <CriteriaPanel api={api} detail={latest} onDetail={(detail) => { adoptDetail(detail, false); }} />
 
@@ -258,10 +279,9 @@ export function TaskDetail({
         onOpen={onOpen}
       />
 
-      <section className="card" aria-labelledby="task-history-heading">
-        <h3 id="task-history-heading">Lịch sử trạng thái</h3>
+      <SubSection id="task-history-heading" title="Lịch sử trạng thái">
         <HistoryList history={latest.history} />
-      </section>
-    </section>
+      </SubSection>
+    </FocusCard>
   );
 }

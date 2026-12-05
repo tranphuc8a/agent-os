@@ -2,22 +2,32 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
-import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply } from "fastify";
 import type { RuntimeCapabilityReader } from "../application/agents/runtimeCapabilityReader.js";
+import type { CollaborationModule } from "../application/collaboration/module.js";
 import { CommandRegistry } from "../application/commands.js";
 import type { ProjectModuleDeps } from "../application/projects/ports.js";
+import type { ApprovalModule } from "../application/permissions/module.js";
+import { createDbCapabilityReader } from "../application/runtime/capabilityReader.js";
+import type { RuntimeModuleDeps } from "../application/runtime/ports.js";
+import type { SessionModule } from "../application/sessions/module.js";
 import { createDefaultCommandRegistry } from "../application/systemCommands.js";
 import type { UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { BOOTSTRAP_ENV, resolveBootstrapToken } from "../security/bootstrap.js";
 import { buildLoggerOptions } from "../security/redact.js";
 import { SessionStore } from "../security/session.js";
 import { registerAgentRoutes } from "./agents.js";
+import { registerApprovalRoutes } from "./approvals.js";
+import { registerCollaborationRoutes } from "./collaboration.js";
 import { registerCommandRoutes } from "./commands.js";
 import { sendError } from "./errors.js";
 import { registerEventRoutes, type EventStreamOptions } from "./events.js";
 import { registerGuards } from "./guards.js";
 import { registerHealthRoute } from "./health.js";
+import { renderIndex, STATIC_CSP } from "./indexPage.js";
 import { registerProjectRoutes } from "./projects.js";
+import { registerRuntimeRoutes } from "./runtimes.js";
+import { registerSessionRoutes } from "./sessions.js";
 import { registerSessionSecurity } from "./session.js";
 import { registerTaskRoutes } from "./tasks.js";
 
@@ -47,12 +57,18 @@ export type AppOptions = {
    * Persistence (db + journal + bus). When present, POST /api/commands/:operation and the event routes (GET /api/events, /api/events/stream) are served; when
    * absent the app is API-only (health/session) and that route does not exist.
    */
-  container?: UnitOfWorkDeps & { projectDeps?: ProjectModuleDeps };
+  container?: UnitOfWorkDeps & {
+    projectDeps?: ProjectModuleDeps;
+    runtimeDeps?: RuntimeModuleDeps;
+    sessions?: SessionModule;
+    approvals?: ApprovalModule;
+    collaboration?: CollaborationModule;
+  };
   /** Command allow-list. Defaults to the built-in registry; tests inject their own. */
   commands?: CommandRegistry;
   /** Event stream tuning (heartbeat interval, per-client buffer cap, replay batch); tests only. */
   eventStream?: EventStreamOptions;
-  /** MOD-01 capability evidence for agent compatibility checks. Defaults to "unknown for everything". */
+  /** MOD-01 capability evidence for agent compatibility checks. Defaults to the persisted MOD-01 evidence. */
   capabilityReader?: RuntimeCapabilityReader;
 };
 
@@ -62,8 +78,7 @@ const DEFAULT_CLIENT_DIR = fileURLToPath(new URL("../../../client", import.meta.
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
-  "content-security-policy":
-    "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+  "content-security-policy": STATIC_CSP,
   "cross-origin-resource-policy": "same-origin",
 };
 
@@ -131,7 +146,13 @@ export function buildApp({
       deps: { db: container.db, journal: container.journal, bus: container.bus },
       registry:
         commands ??
-        createDefaultCommandRegistry(container.projectDeps === undefined ? {} : { projects: container.projectDeps }),
+        createDefaultCommandRegistry({
+          ...(container.projectDeps === undefined ? {} : { projects: container.projectDeps }),
+          ...(container.runtimeDeps === undefined ? {} : { runtime: container.runtimeDeps }),
+          ...(container.sessions === undefined ? {} : { sessions: container.sessions.commandDeps }),
+          ...(container.approvals === undefined ? {} : { approvals: container.approvals.service }),
+          ...(container.collaboration === undefined ? {} : { collaboration: container.collaboration }),
+        }),
       clock,
     });
     registerProjectRoutes(app, { db: container.db });
@@ -142,25 +163,44 @@ export function buildApp({
       ...(eventStream === undefined ? {} : { stream: eventStream }),
     });
     registerTaskRoutes(app, { db: container.db });
+    registerRuntimeRoutes(app, { db: container.db, clock });
+    registerSessionRoutes(app, { db: container.db });
+    registerCollaborationRoutes(app, { db: container.db });
+    if (container.approvals !== undefined) {
+      registerApprovalRoutes(app, {
+        uow: { db: container.db, journal: container.journal, bus: container.bus },
+        approvals: container.approvals,
+      });
+    }
     registerAgentRoutes(app, {
       db: container.db,
       clock,
-      ...(capabilityReader === undefined ? {} : { capabilityReader }),
+      capabilityReader: capabilityReader ?? createDbCapabilityReader(container.db, clock),
     });
   }
   extraRoutes?.(app);
 
   const hasClient = existsSync(`${clientDir}/index.html`);
+  // The SPA shell is rendered per response so every page load gets its own style nonce.
+  const sendIndex = async (reply: FastifyReply): Promise<FastifyReply> => {
+    const { html, csp } = await renderIndex(clientDir);
+    return reply
+      .code(200)
+      .header("content-security-policy", csp)
+      .header("cache-control", "no-store")
+      .type("text/html; charset=utf-8")
+      .send(html);
+  };
   if (hasClient) {
+    app.get("/", (_request, reply) => sendIndex(reply));
+    app.get("/index.html", (_request, reply) => sendIndex(reply));
     void app.register(fastifyStatic, {
       root: clientDir,
       wildcard: true,
+      index: false,
       dotfiles: "ignore",
-      setHeaders: (reply, filePath) => {
-        const cache = filePath.endsWith("index.html")
-          ? "no-cache"
-          : "public, max-age=31536000, immutable";
-        reply.header("cache-control", cache);
+      setHeaders: (reply) => {
+        reply.header("cache-control", "public, max-age=31536000, immutable");
       },
     });
   } else {
@@ -171,7 +211,7 @@ export function buildApp({
     const wantsHtml = request.headers.accept?.includes("text/html") === true;
     const isRead = request.method === "GET" || request.method === "HEAD";
     if (hasClient && isRead && wantsHtml && !isApiPath(request.url)) {
-      return reply.code(200).header("cache-control", "no-cache").sendFile("index.html");
+      return sendIndex(reply);
     }
     return sendError(request, reply, 404, "NOT_FOUND", "Route not found");
   });

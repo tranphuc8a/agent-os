@@ -251,4 +251,564 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 6,
+    name: "runtimes_checks_capability_evidence",
+    // runtimes: one row per (kind, path_key); executable_path NULL = "searched, not found" placeholder
+    // (at most one per kind) that a later discovery or registration fills in place.
+    // probe_state = 'authenticated' (last probe: executable runs and login valid; ready/unready then follow
+    // the capability evidence) or the terminal lifecycle that probe produced; NULL = never probed.
+    // runtime_checks and capability_evidence are append-only (RM-007, RM-003/004): newer rows supersede, never edit.
+    sql: `
+CREATE TABLE runtimes (
+  runtime_id           TEXT PRIMARY KEY,
+  kind                 TEXT NOT NULL CHECK (kind IN ('claude-code', 'gemini-cli', 'antigravity-cli')),
+  name                 TEXT NOT NULL,
+  executable_path      TEXT NULL,
+  path_key             TEXT NULL,
+  installed_version    TEXT NULL,
+  lifecycle            TEXT NOT NULL CHECK (lifecycle IN
+                         ('unregistered', 'registered', 'discovered', 'ready', 'unready', 'not_installed',
+                          'authentication_required', 'unknown', 'error', 'disabled')),
+  source               TEXT NOT NULL CHECK (source IN ('discovered', 'manual')),
+  authentication_state TEXT NOT NULL DEFAULT 'unknown' CHECK (authentication_state IN
+                         ('valid', 'required', 'expired', 'unknown')),
+  probe_state          TEXT NULL,
+  reason_code          TEXT NULL,
+  reason_message       TEXT NULL,
+  reason_next_action   TEXT NULL,
+  evidence_json        TEXT NOT NULL,
+  checked_at           TEXT NOT NULL,
+  created_at           TEXT NOT NULL,
+  CHECK ((executable_path IS NULL) = (path_key IS NULL))
+);
+CREATE UNIQUE INDEX idx_runtimes_kind_path ON runtimes (kind, path_key) WHERE path_key IS NOT NULL;
+CREATE UNIQUE INDEX idx_runtimes_kind_placeholder ON runtimes (kind) WHERE path_key IS NULL;
+
+CREATE TRIGGER runtimes_no_delete BEFORE DELETE ON runtimes
+BEGIN
+  SELECT RAISE(ABORT, 'runtimes are never physically deleted: DELETE rejected');
+END;
+
+CREATE TABLE runtime_checks (
+  check_id             TEXT PRIMARY KEY,
+  runtime_id           TEXT NOT NULL REFERENCES runtimes (runtime_id) ON DELETE RESTRICT,
+  check_type           TEXT NOT NULL CHECK (check_type IN ('discover', 'register', 'probe', 'capability', 'restart')),
+  from_lifecycle       TEXT NULL,
+  to_lifecycle         TEXT NOT NULL,
+  reason_code          TEXT NULL,
+  reason_message       TEXT NULL,
+  installed_version    TEXT NULL,
+  authentication_state TEXT NULL,
+  event_id             TEXT NOT NULL,
+  correlation_id       TEXT NOT NULL,
+  checked_at           TEXT NOT NULL
+);
+CREATE INDEX idx_runtime_checks_runtime ON runtime_checks (runtime_id, checked_at);
+
+CREATE TRIGGER runtime_checks_no_update BEFORE UPDATE ON runtime_checks
+BEGIN
+  SELECT RAISE(ABORT, 'runtime_checks is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER runtime_checks_no_delete BEFORE DELETE ON runtime_checks
+BEGIN
+  SELECT RAISE(ABORT, 'runtime_checks is append-only: DELETE rejected');
+END;
+
+CREATE TABLE capability_evidence (
+  evidence_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+  runtime_id     TEXT NOT NULL REFERENCES runtimes (runtime_id) ON DELETE RESTRICT,
+  capability     TEXT NOT NULL CHECK (capability IN ('start', 'output', 'stop')),
+  state          TEXT NOT NULL CHECK (state IN ('supported', 'unsupported', 'unknown')),
+  evidence_json  TEXT NOT NULL,
+  note           TEXT NULL,
+  observed_at    TEXT NOT NULL,
+  event_id       TEXT NOT NULL,
+  correlation_id TEXT NOT NULL
+);
+CREATE INDEX idx_capability_evidence_latest ON capability_evidence (runtime_id, capability, observed_at, evidence_id);
+
+CREATE TRIGGER capability_evidence_no_update BEFORE UPDATE ON capability_evidence
+BEGIN
+  SELECT RAISE(ABORT, 'capability_evidence is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER capability_evidence_no_delete BEFORE DELETE ON capability_evidence
+BEGIN
+  SELECT RAISE(ABORT, 'capability_evidence is append-only: DELETE rejected');
+END;
+`,
+  },
+  {
+    version: 7,
+    name: "sessions_output_state_history",
+    // sessions: one mutable row per session (never physically deleted). native_pid/pid_started_at and
+    // native_handle_id are server-internal (restart recovery, MOD-16): no API or event ever carries them.
+    // output_cursor = sequence of the newest stored output line; output_bytes/output_truncated implement
+    // the per-session output budget. seq orders listings (stable cursor).
+    // session_output and session_state_history are append-only (SS-003/SS-004): rows are never edited.
+    // session_output.event_id + UNIQUE(session_id, event_id) is the persisted dedupe key of runtime events.
+    // session_state_history rows with from_lifecycle = to_lifecycle record an outcome that did not change the
+    // lifecycle (an unverified stop, for example); detail_json holds server-internal facts (pid, pid start).
+    sql: `
+CREATE TABLE sessions (
+  seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id          TEXT NOT NULL UNIQUE,
+  runtime_id          TEXT NOT NULL REFERENCES runtimes (runtime_id) ON DELETE RESTRICT,
+  agent_id            TEXT NULL REFERENCES agents (agent_id) ON DELETE RESTRICT,
+  agent_snapshot_id   TEXT NULL REFERENCES agent_snapshots (snapshot_id) ON DELETE RESTRICT,
+  project_id          TEXT NULL REFERENCES projects (project_id) ON DELETE RESTRICT,
+  task_id             TEXT NULL REFERENCES tasks (task_id) ON DELETE RESTRICT,
+  run_id              TEXT NULL,
+  name                TEXT NULL,
+  lifecycle           TEXT NOT NULL CHECK (lifecycle IN
+                        ('creating', 'running', 'waiting', 'stopped', 'failed', 'cancelled', 'archived')),
+  created_at          TEXT NOT NULL,
+  updated_at          TEXT NOT NULL,
+  last_activity_at    TEXT NULL,
+  failure_code        TEXT NULL,
+  native_handle_id    TEXT NULL,
+  native_pid          INTEGER NULL,
+  pid_started_at      TEXT NULL,
+  output_cursor       INTEGER NOT NULL DEFAULT 0,
+  output_bytes        INTEGER NOT NULL DEFAULT 0,
+  output_truncated    INTEGER NOT NULL DEFAULT 0 CHECK (output_truncated IN (0, 1))
+);
+CREATE INDEX idx_sessions_project ON sessions (project_id, seq);
+CREATE INDEX idx_sessions_task ON sessions (task_id, seq);
+CREATE INDEX idx_sessions_lifecycle ON sessions (lifecycle, seq);
+
+CREATE TRIGGER sessions_no_delete BEFORE DELETE ON sessions
+BEGIN
+  SELECT RAISE(ABORT, 'sessions are never physically deleted: DELETE rejected');
+END;
+
+CREATE TABLE session_output (
+  session_id   TEXT NOT NULL REFERENCES sessions (session_id) ON DELETE RESTRICT,
+  sequence     INTEGER NOT NULL CHECK (sequence > 0),
+  event_id     TEXT NOT NULL,
+  output_type  TEXT NOT NULL CHECK (output_type IN ('stdout', 'stderr', 'state', 'error')),
+  text         TEXT NOT NULL,
+  occurred_at  TEXT NOT NULL,
+  truncated    INTEGER NOT NULL DEFAULT 0 CHECK (truncated IN (0, 1)),
+  PRIMARY KEY (session_id, sequence),
+  UNIQUE (session_id, event_id)
+);
+
+CREATE TRIGGER session_output_no_update BEFORE UPDATE ON session_output
+BEGIN
+  SELECT RAISE(ABORT, 'session_output is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER session_output_no_delete BEFORE DELETE ON session_output
+BEGIN
+  SELECT RAISE(ABORT, 'session_output is append-only: DELETE rejected');
+END;
+
+CREATE TABLE session_state_history (
+  history_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+  session_id     TEXT NOT NULL REFERENCES sessions (session_id) ON DELETE RESTRICT,
+  from_lifecycle TEXT NULL,
+  to_lifecycle   TEXT NOT NULL,
+  reason_code    TEXT NULL,
+  evidence_json  TEXT NOT NULL,
+  detail_json    TEXT NULL,
+  correlation_id TEXT NOT NULL,
+  at             TEXT NOT NULL
+);
+CREATE INDEX idx_session_state_history_session ON session_state_history (session_id, history_id);
+
+CREATE TRIGGER session_state_history_no_update BEFORE UPDATE ON session_state_history
+BEGIN
+  SELECT RAISE(ABORT, 'session_state_history is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER session_state_history_no_delete BEFORE DELETE ON session_state_history
+BEGIN
+  SELECT RAISE(ABORT, 'session_state_history is append-only: DELETE rejected');
+END;
+`,
+  },
+  {
+    version: 8,
+    name: "approvals_decisions_consumptions_audit",
+    // approvals is the immutable request and its exact binding (binding_hash); the lifecycle is DERIVED, never
+    // stored: no decision row = pending; the row in approval_decisions (at most one per approval: PRIMARY KEY)
+    // gives approved/denied/expired/cancelled. A second decision, a decision that contradicts the clock
+    // (approving at/after expires_at, expiring before it) and consuming an approval that is not approved and
+    // inside its usable window are refused by triggers, not only by the application. approval_consumptions
+    // records the single use of an approved approval. approval_audit is the append-only audit trail (FR-046).
+    // All four tables reject UPDATE, DELETE and (recursive_triggers) INSERT OR REPLACE.
+    // At most one pending approval per binding_hash. Timestamps are UTC ISO-8601 of one format, so text
+    // comparison is time comparison.
+    sql: `
+CREATE TABLE approvals (
+  seq                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  approval_id            TEXT NOT NULL UNIQUE,
+  project_id             TEXT NOT NULL REFERENCES projects (project_id) ON DELETE RESTRICT,
+  agent_id               TEXT NULL REFERENCES agents (agent_id) ON DELETE RESTRICT,
+  run_id                 TEXT NULL,
+  session_id             TEXT NULL REFERENCES sessions (session_id) ON DELETE RESTRICT,
+  action                 TEXT NOT NULL CHECK (action IN ('read', 'write', 'create', 'destructive', 'outside_workspace')),
+  cause                  TEXT NOT NULL CHECK (cause IN ('outside_scope', 'destructive_action')),
+  target                 TEXT NOT NULL,
+  scope                  TEXT NOT NULL,
+  binding_hash           TEXT NOT NULL CHECK (length(binding_hash) = 64),
+  reason                 TEXT NOT NULL,
+  consequences_json      TEXT NOT NULL,
+  supersedes_approval_id TEXT NULL REFERENCES approvals (approval_id) ON DELETE RESTRICT,
+  requested_by           TEXT NOT NULL,
+  correlation_id         TEXT NOT NULL,
+  created_at             TEXT NOT NULL,
+  expires_at             TEXT NOT NULL CHECK (expires_at > created_at)
+);
+CREATE INDEX idx_approvals_binding ON approvals (binding_hash, seq);
+CREATE INDEX idx_approvals_project ON approvals (project_id, seq);
+CREATE INDEX idx_approvals_run ON approvals (run_id, seq);
+
+CREATE TRIGGER approvals_no_update BEFORE UPDATE ON approvals
+BEGIN
+  SELECT RAISE(ABORT, 'approvals is immutable: UPDATE rejected');
+END;
+CREATE TRIGGER approvals_no_delete BEFORE DELETE ON approvals
+BEGIN
+  SELECT RAISE(ABORT, 'approvals is immutable: DELETE rejected');
+END;
+CREATE TRIGGER approvals_one_pending_per_binding BEFORE INSERT ON approvals
+WHEN EXISTS (
+  SELECT 1 FROM approvals a
+  WHERE a.binding_hash = NEW.binding_hash
+    AND NOT EXISTS (SELECT 1 FROM approval_decisions d WHERE d.approval_id = a.approval_id)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a pending approval already exists for this binding');
+END;
+
+CREATE TABLE approval_decisions (
+  approval_id    TEXT PRIMARY KEY REFERENCES approvals (approval_id) ON DELETE RESTRICT,
+  outcome        TEXT NOT NULL CHECK (outcome IN ('approved', 'denied', 'expired', 'cancelled')),
+  actor          TEXT NOT NULL,
+  reason_code    TEXT NULL,
+  comment        TEXT NULL,
+  usable_until   TEXT NULL,
+  correlation_id TEXT NOT NULL,
+  decided_at     TEXT NOT NULL,
+  CHECK (outcome NOT IN ('approved', 'denied') OR actor = 'user'),
+  CHECK ((outcome = 'approved') = (usable_until IS NOT NULL)),
+  CHECK (usable_until IS NULL OR usable_until > decided_at)
+);
+
+CREATE TRIGGER approval_decisions_no_update BEFORE UPDATE ON approval_decisions
+BEGIN
+  SELECT RAISE(ABORT, 'approval_decisions is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER approval_decisions_no_delete BEFORE DELETE ON approval_decisions
+BEGIN
+  SELECT RAISE(ABORT, 'approval_decisions is append-only: DELETE rejected');
+END;
+CREATE TRIGGER approval_decisions_approve_before_expiry BEFORE INSERT ON approval_decisions
+WHEN NEW.outcome = 'approved'
+  AND NEW.decided_at >= (SELECT expires_at FROM approvals WHERE approval_id = NEW.approval_id)
+BEGIN
+  SELECT RAISE(ABORT, 'an expired approval request cannot be approved');
+END;
+CREATE TRIGGER approval_decisions_expire_only_when_due BEFORE INSERT ON approval_decisions
+WHEN NEW.outcome = 'expired'
+  AND NEW.decided_at < (SELECT expires_at FROM approvals WHERE approval_id = NEW.approval_id)
+BEGIN
+  SELECT RAISE(ABORT, 'an approval request cannot expire before its expiry time');
+END;
+
+CREATE TABLE approval_consumptions (
+  approval_id    TEXT PRIMARY KEY REFERENCES approvals (approval_id) ON DELETE RESTRICT,
+  consumed_at    TEXT NOT NULL,
+  correlation_id TEXT NOT NULL
+);
+
+CREATE TRIGGER approval_consumptions_no_update BEFORE UPDATE ON approval_consumptions
+BEGIN
+  SELECT RAISE(ABORT, 'approval_consumptions is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER approval_consumptions_no_delete BEFORE DELETE ON approval_consumptions
+BEGIN
+  SELECT RAISE(ABORT, 'approval_consumptions is append-only: DELETE rejected');
+END;
+CREATE TRIGGER approval_consumptions_only_usable BEFORE INSERT ON approval_consumptions
+WHEN NOT EXISTS (
+  SELECT 1 FROM approval_decisions d
+  WHERE d.approval_id = NEW.approval_id AND d.outcome = 'approved' AND d.usable_until > NEW.consumed_at
+)
+BEGIN
+  SELECT RAISE(ABORT, 'only an approved approval inside its usable window can be consumed');
+END;
+
+CREATE TABLE approval_audit (
+  seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+  audit_id        TEXT NOT NULL UNIQUE,
+  actor           TEXT NOT NULL,
+  category        TEXT NOT NULL CHECK (category IN ('approval', 'denial', 'permission_change', 'impactful_action')),
+  kind            TEXT NOT NULL CHECK (kind IN
+                    ('approval_requested', 'approval_approved', 'approval_denied', 'approval_expired',
+                     'approval_cancelled', 'approval_consumed', 'permission_granted', 'permission_denied',
+                     'permission_unknown', 'run_policy_blocked')),
+  approval_id     TEXT NULL REFERENCES approvals (approval_id) ON DELETE RESTRICT,
+  project_id      TEXT NULL,
+  action          TEXT NULL,
+  target          TEXT NULL,
+  scope           TEXT NULL,
+  reason_code     TEXT NULL,
+  run_id          TEXT NULL,
+  session_id      TEXT NULL,
+  outcome         TEXT NOT NULL CHECK (outcome = 'recorded'),
+  evidence_json   TEXT NOT NULL,
+  correlation_id  TEXT NOT NULL,
+  occurred_at     TEXT NOT NULL
+);
+CREATE INDEX idx_approval_audit_approval ON approval_audit (approval_id, seq);
+CREATE INDEX idx_approval_audit_project ON approval_audit (project_id, seq);
+
+CREATE TRIGGER approval_audit_no_update BEFORE UPDATE ON approval_audit
+BEGIN
+  SELECT RAISE(ABORT, 'approval_audit is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER approval_audit_no_delete BEFORE DELETE ON approval_audit
+BEGIN
+  SELECT RAISE(ABORT, 'approval_audit is append-only: DELETE rejected');
+END;
+`,
+  },
+  {
+    version: 9,
+    name: "approval_grant_binding_revocation_grant_audit",
+    // Review C2. (1) approvals.grant_id: an approval is bound to the live grant it was requested under, so a
+    // grant revoked and re-issued for the same root (A -> B -> A) never revives an older approval. Rows written
+    // before this migration have NULL and are therefore never usable (fail-closed): the user is asked again.
+    // (2) approval_revocations: the user can withdraw an approved, not yet consumed approval; the lifecycle
+    // is derived (approved + revocation = cancelled), the decision row stays untouched. (3) approval_audit is
+    // rebuilt (a CHECK cannot be altered) to accept the grant_* kinds of FR-046 and to carry grant_id and a
+    // small detail_json and agent_id; rows and seq numbers are copied as they are. The old triggers go with the old table
+    // and are recreated on the new one.
+    sql: `
+ALTER TABLE approvals ADD COLUMN grant_id TEXT NULL;
+
+CREATE TABLE approval_revocations (
+  approval_id    TEXT PRIMARY KEY REFERENCES approvals (approval_id) ON DELETE RESTRICT,
+  actor          TEXT NOT NULL CHECK (actor = 'user'),
+  correlation_id TEXT NOT NULL,
+  revoked_at     TEXT NOT NULL
+);
+
+CREATE TRIGGER approval_revocations_no_update BEFORE UPDATE ON approval_revocations
+BEGIN
+  SELECT RAISE(ABORT, 'approval_revocations is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER approval_revocations_no_delete BEFORE DELETE ON approval_revocations
+BEGIN
+  SELECT RAISE(ABORT, 'approval_revocations is append-only: DELETE rejected');
+END;
+CREATE TRIGGER approval_revocations_only_unconsumed_approved BEFORE INSERT ON approval_revocations
+WHEN NOT EXISTS (
+  SELECT 1 FROM approval_decisions d WHERE d.approval_id = NEW.approval_id AND d.outcome = 'approved'
+)
+OR EXISTS (SELECT 1 FROM approval_consumptions c WHERE c.approval_id = NEW.approval_id)
+BEGIN
+  SELECT RAISE(ABORT, 'only an approved, unconsumed approval can be revoked');
+END;
+CREATE TRIGGER approval_consumptions_not_revoked BEFORE INSERT ON approval_consumptions
+WHEN EXISTS (SELECT 1 FROM approval_revocations r WHERE r.approval_id = NEW.approval_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a revoked approval cannot be consumed');
+END;
+
+CREATE TABLE approval_audit_v9 (
+  seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+  audit_id        TEXT NOT NULL UNIQUE,
+  actor           TEXT NOT NULL,
+  category        TEXT NOT NULL CHECK (category IN ('approval', 'denial', 'permission_change', 'impactful_action')),
+  kind            TEXT NOT NULL CHECK (kind IN
+                    ('approval_requested', 'approval_approved', 'approval_denied', 'approval_expired',
+                     'approval_cancelled', 'approval_consumed', 'permission_granted', 'permission_denied',
+                     'permission_unknown', 'run_policy_blocked', 'grant_created', 'grant_promoted',
+                     'grant_revoked')),
+  approval_id     TEXT NULL REFERENCES approvals (approval_id) ON DELETE RESTRICT,
+  project_id      TEXT NULL,
+  action          TEXT NULL,
+  target          TEXT NULL,
+  scope           TEXT NULL,
+  reason_code     TEXT NULL,
+  run_id          TEXT NULL,
+  session_id      TEXT NULL,
+  outcome         TEXT NOT NULL CHECK (outcome = 'recorded'),
+  evidence_json   TEXT NOT NULL,
+  correlation_id  TEXT NOT NULL,
+  occurred_at     TEXT NOT NULL,
+  grant_id        TEXT NULL,
+  detail_json     TEXT NULL,
+  agent_id        TEXT NULL
+);
+INSERT INTO approval_audit_v9
+  (seq, audit_id, actor, category, kind, approval_id, project_id, action, target, scope, reason_code, run_id,
+   session_id, outcome, evidence_json, correlation_id, occurred_at)
+SELECT seq, audit_id, actor, category, kind, approval_id, project_id, action, target, scope, reason_code, run_id,
+   session_id, outcome, evidence_json, correlation_id, occurred_at
+FROM approval_audit;
+DROP TABLE approval_audit;
+ALTER TABLE approval_audit_v9 RENAME TO approval_audit;
+CREATE INDEX idx_approval_audit_approval ON approval_audit (approval_id, seq);
+CREATE INDEX idx_approval_audit_project ON approval_audit (project_id, seq);
+CREATE INDEX idx_approval_audit_category ON approval_audit (category, seq);
+
+CREATE TRIGGER approval_audit_no_update BEFORE UPDATE ON approval_audit
+BEGIN
+  SELECT RAISE(ABORT, 'approval_audit is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER approval_audit_no_delete BEFORE DELETE ON approval_audit
+BEGIN
+  SELECT RAISE(ABORT, 'approval_audit is append-only: DELETE rejected');
+END;
+`,
+  },
+  {
+    version: 10,
+    name: "runtime_executable_identity_pin",
+    // Review C3 (H2). executable_identity = `dev:ino:size:mtimeNs` of the file the runtime path resolved to when it was
+    // last registered, discovered or probed. It is compared again right before every spawn (probe, verification,
+    // session start); a different value refuses the run until the runtime is probed again. Rows written before this
+    // migration have NULL and therefore never start a session or a verification (fail-closed): the user probes again.
+    // This is an identity check of the file, not a statement about its content.
+    sql: `
+ALTER TABLE runtimes ADD COLUMN executable_identity TEXT NULL;
+`,
+  },
+  {
+    version: 11,
+    name: "collaboration_messages_handoffs_transport_evidence",
+    // MOD-06. messages and handoffs are immutable: neither stores a transport state or a handoff state. The transport
+    // state is DERIVED from message_transport_events (append-only evidence), the handoff state from the message state
+    // plus message_attempts and supersedes_handoff_id, so no flag can be overwritten or drift from the evidence (CE-004,
+    // CE-006). message_attempts: attempt 1 is the original send, attempt n > 1 is a retry LINKED to n - 1 (retry_of_attempt),
+    // never a second message. message_transport_events: UNIQUE (message_id, evidence_id) is the persisted dedupe key of
+    // transport events; `timed_out` is an observation that no answer arrived (state `unknown`). CHECKs and triggers keep
+    // the two rules that matter most inside the database as well: a message that came from the browser has the one
+    // local user as sender (sender spoofing), and nothing here can be updated or deleted. run_id has no foreign key
+    // (MOD-07 does not exist yet) and is only ever written after a RunLookupPort verified it.
+    sql: `
+CREATE TABLE messages (
+  seq                INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id         TEXT NOT NULL UNIQUE,
+  kind               TEXT NOT NULL CHECK (kind IN ('request', 'question', 'response', 'report', 'handoff', 'error')),
+  origin             TEXT NOT NULL CHECK (origin IN ('browser', 'agent')),
+  sender_id          TEXT NOT NULL,
+  sender_kind        TEXT NOT NULL CHECK (sender_kind IN ('user', 'agent')),
+  sender_role        TEXT NULL CHECK (sender_role IN ('owner', 'contributor', 'reviewer')),
+  recipient_id       TEXT NOT NULL,
+  recipient_kind     TEXT NOT NULL CHECK (recipient_kind IN ('user', 'agent')),
+  recipient_role     TEXT NULL CHECK (recipient_role IN ('owner', 'contributor', 'reviewer')),
+  content            TEXT NOT NULL,
+  correlation_id     TEXT NOT NULL,
+  task_id            TEXT NULL REFERENCES tasks (task_id) ON DELETE RESTRICT,
+  run_id             TEXT NULL,
+  session_id         TEXT NULL REFERENCES sessions (session_id) ON DELETE RESTRICT,
+  related_message_id TEXT NULL REFERENCES messages (message_id) ON DELETE RESTRICT,
+  idempotency_key    TEXT NULL,
+  request_hash       TEXT NOT NULL CHECK (length(request_hash) = 64),
+  created_event_id   TEXT NOT NULL,
+  created_at         TEXT NOT NULL,
+  CHECK ((sender_kind = 'user') = (sender_id = '00000000-0000-4000-8000-000000000001')),
+  CHECK ((recipient_kind = 'user') = (recipient_id = '00000000-0000-4000-8000-000000000001')),
+  CHECK (origin <> 'browser' OR sender_kind = 'user'),
+  CHECK (sender_id <> recipient_id)
+);
+CREATE UNIQUE INDEX idx_messages_idempotency ON messages (sender_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+CREATE INDEX idx_messages_task ON messages (task_id, seq);
+CREATE INDEX idx_messages_run ON messages (run_id, seq);
+CREATE INDEX idx_messages_session ON messages (session_id, seq);
+CREATE INDEX idx_messages_correlation ON messages (correlation_id, seq);
+CREATE INDEX idx_messages_related ON messages (related_message_id, seq);
+CREATE INDEX idx_messages_recipient ON messages (recipient_id, seq);
+
+CREATE TRIGGER messages_no_update BEFORE UPDATE ON messages
+BEGIN
+  SELECT RAISE(ABORT, 'messages is immutable: UPDATE rejected');
+END;
+CREATE TRIGGER messages_no_delete BEFORE DELETE ON messages
+BEGIN
+  SELECT RAISE(ABORT, 'messages is immutable: DELETE rejected');
+END;
+
+CREATE TABLE handoffs (
+  seq                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  handoff_id             TEXT NOT NULL UNIQUE,
+  message_id             TEXT NOT NULL UNIQUE REFERENCES messages (message_id) ON DELETE RESTRICT,
+  summary                TEXT NULL,
+  artifact_refs_json     TEXT NOT NULL,
+  decisions_json         TEXT NOT NULL,
+  open_issues_json       TEXT NOT NULL,
+  next_action            TEXT NULL,
+  missing_fields_json    TEXT NOT NULL,
+  supersedes_handoff_id  TEXT NULL REFERENCES handoffs (handoff_id) ON DELETE RESTRICT,
+  created_at             TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_handoffs_supersedes ON handoffs (supersedes_handoff_id) WHERE supersedes_handoff_id IS NOT NULL;
+
+CREATE TRIGGER handoffs_no_update BEFORE UPDATE ON handoffs
+BEGIN
+  SELECT RAISE(ABORT, 'handoffs is immutable: UPDATE rejected');
+END;
+CREATE TRIGGER handoffs_no_delete BEFORE DELETE ON handoffs
+BEGIN
+  SELECT RAISE(ABORT, 'handoffs is immutable: DELETE rejected');
+END;
+CREATE TRIGGER handoffs_only_for_handoff_messages BEFORE INSERT ON handoffs
+WHEN (SELECT kind FROM messages WHERE message_id = NEW.message_id) IS NOT 'handoff'
+BEGIN
+  SELECT RAISE(ABORT, 'a handoff must belong to a message of kind handoff');
+END;
+
+CREATE TABLE message_attempts (
+  message_id       TEXT NOT NULL REFERENCES messages (message_id) ON DELETE RESTRICT,
+  attempt          INTEGER NOT NULL CHECK (attempt >= 1),
+  retry_of_attempt INTEGER NULL,
+  requested_by     TEXT NOT NULL,
+  correlation_id   TEXT NOT NULL,
+  created_at       TEXT NOT NULL,
+  PRIMARY KEY (message_id, attempt),
+  CHECK ((attempt = 1 AND retry_of_attempt IS NULL) OR (attempt > 1 AND retry_of_attempt IS NOT NULL AND retry_of_attempt = attempt - 1)),
+  FOREIGN KEY (message_id, retry_of_attempt) REFERENCES message_attempts (message_id, attempt) ON DELETE RESTRICT
+);
+
+CREATE TRIGGER message_attempts_no_update BEFORE UPDATE ON message_attempts
+BEGIN
+  SELECT RAISE(ABORT, 'message_attempts is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER message_attempts_no_delete BEFORE DELETE ON message_attempts
+BEGIN
+  SELECT RAISE(ABORT, 'message_attempts is append-only: DELETE rejected');
+END;
+
+CREATE TABLE message_transport_events (
+  seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id       TEXT NOT NULL REFERENCES messages (message_id) ON DELETE RESTRICT,
+  attempt          INTEGER NOT NULL,
+  evidence_id      TEXT NOT NULL CHECK (length(evidence_id) BETWEEN 1 AND 200),
+  outcome          TEXT NOT NULL CHECK (outcome IN ('queued', 'sent', 'received', 'failed', 'timed_out')),
+  source           TEXT NOT NULL CHECK (length(source) BETWEEN 1 AND 64),
+  source_sequence  INTEGER NULL,
+  reason_code      TEXT NULL,
+  observed_at      TEXT NOT NULL,
+  recorded_at      TEXT NOT NULL,
+  journal_event_id TEXT NOT NULL,
+  correlation_id   TEXT NOT NULL,
+  UNIQUE (message_id, evidence_id),
+  FOREIGN KEY (message_id, attempt) REFERENCES message_attempts (message_id, attempt) ON DELETE RESTRICT
+);
+CREATE INDEX idx_message_transport_events_message ON message_transport_events (message_id, attempt, seq);
+
+CREATE TRIGGER message_transport_events_no_update BEFORE UPDATE ON message_transport_events
+BEGIN
+  SELECT RAISE(ABORT, 'message_transport_events is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER message_transport_events_no_delete BEFORE DELETE ON message_transport_events
+BEGIN
+  SELECT RAISE(ABORT, 'message_transport_events is append-only: DELETE rejected');
+END;
+`,
+  },
 ];

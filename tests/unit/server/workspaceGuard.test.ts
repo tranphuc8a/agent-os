@@ -307,7 +307,7 @@ describe("checkWorkspaceAccess: destructive actions and MOD-09", () => {
   });
 
   it("the default gate never decides", () => {
-    expect(undecidedApprovalGate.evaluate({ projectId, action: "destructive", canonicalTarget: ws, workspaceRoot: ws, cause: "destructive_action" })).toEqual({ status: "none" });
+    expect(undecidedApprovalGate.evaluate({ projectId, action: "destructive", canonicalTarget: ws, workspaceRoot: ws, grantId: "g", cause: "destructive_action" })).toEqual({ status: "none" });
     const standalone = setupProjectModule();
     try {
       const id = standalone.create(ws).project.projectId;

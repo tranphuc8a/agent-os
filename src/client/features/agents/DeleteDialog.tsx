@@ -1,7 +1,10 @@
-import { useEffect, useRef } from "react";
+import { Alert, Modal } from "antd";
 import type { AgentConfig } from "../../../shared/contracts/index.js";
 import { deleteImpactLines } from "./agentsView.js";
-import "./agents.css";
+
+export const DELETE_CONFIRM_LABEL = "Xóa agent";
+const CANCEL_BUTTON_ID = "agent-delete-cancel";
+export const DELETE_CANCEL_LABEL = "Hủy, giữ lại";
 
 type Props = {
   agent: AgentConfig;
@@ -11,49 +14,42 @@ type Props = {
   onCancel: () => void;
 };
 
-/** Modal confirmation (UI-005). Native <dialog> traps focus and handles Esc; Cancel is focused first. */
-export function DeleteDialog({ agent, busy, error, onConfirm, onCancel }: Props) {
-  const dialogRef = useRef<HTMLDialogElement>(null);
-  const cancelRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (dialog === null) return undefined;
-    if (!dialog.open) dialog.showModal();
-    cancelRef.current?.focus();
-    return () => {
-      if (dialog.open) dialog.close();
-    };
-  }, []);
-
+export function DeleteImpact({ agent, error }: { agent: AgentConfig; error: string | null }) {
   return (
-    <dialog
-      ref={dialogRef}
-      className="agent-dialog"
-      aria-labelledby="agent-delete-title"
-      aria-describedby="agent-delete-body"
-      onCancel={(event) => {
-        event.preventDefault();
-        if (!busy) onCancel();
+    <>
+      <ul className="agents-impact">
+        {deleteImpactLines(agent).map((line) => (
+          <li key={line}>{line}</li>
+        ))}
+      </ul>
+      {error === null ? null : <Alert type="error" showIcon role="alert" title={error} />}
+    </>
+  );
+}
+
+/**
+ * Modal confirmation (UI-005). antd Modal traps focus, closes on Esc (unless busy) and the caller
+ * returns focus to the delete button; the safe option "Hủy, giữ lại" is focused first.
+ */
+export function DeleteDialog({ agent, busy, error, onConfirm, onCancel }: Props) {
+  return (
+    <Modal
+      open
+      title={`Xóa agent «${agent.name}»?`}
+      okText={busy ? "Đang xóa…" : DELETE_CONFIRM_LABEL}
+      cancelText={DELETE_CANCEL_LABEL}
+      okButtonProps={{ danger: true, disabled: busy, loading: busy }}
+      cancelButtonProps={{ id: CANCEL_BUTTON_ID, disabled: busy }}
+      afterOpenChange={(opened) => {
+        if (opened) document.getElementById(CANCEL_BUTTON_ID)?.focus();
       }}
+      closable={!busy}
+      keyboard={!busy}
+      mask={{ closable: false }}
+      onOk={onConfirm}
+      onCancel={onCancel}
     >
-      <h2 id="agent-delete-title">Xóa agent «{agent.name}»?</h2>
-      <div id="agent-delete-body">
-        <ul>
-          {deleteImpactLines(agent).map((line) => (
-            <li key={line}>{line}</li>
-          ))}
-        </ul>
-      </div>
-      {error === null ? null : <p className="result result--error" role="alert">{error}</p>}
-      <div className="btn-row">
-        <button type="button" className="btn btn--danger" disabled={busy} onClick={onConfirm}>
-          {busy ? "Đang xóa…" : "Xóa agent"}
-        </button>
-        <button type="button" className="btn btn--secondary" ref={cancelRef} disabled={busy} onClick={onCancel}>
-          Hủy, giữ lại
-        </button>
-      </div>
-    </dialog>
+      <DeleteImpact agent={agent} error={error} />
+    </Modal>
   );
 }

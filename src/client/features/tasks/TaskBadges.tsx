@@ -4,27 +4,30 @@ import type {
   EvidenceRef,
   TaskLifecycle,
 } from "../../../shared/contracts/index.js";
+import { StatusTag, type StatusTone } from "../../ui/StatusTag.js";
 import {
   describeCriterion,
   describeDependencyLifecycle,
   describeEvidence,
   describeTaskLifecycle,
   type StatusView,
+  type Tone,
 } from "./tasksView.js";
-import "./tasks.css";
 
-/** A status as icon shape plus Vietnamese text; colour is only a reinforcement. */
-export function Badge({ view }: { view: StatusView }) {
-  return (
-    <span className={`task-badge task-badge--${view.tone}`}>
-      <span aria-hidden="true">{view.icon}</span>
-      <span>{view.label}</span>
-    </span>
-  );
+const TONES: Readonly<Record<Tone, StatusTone>> = {
+  ok: "success",
+  bad: "error",
+  wait: "neutral",
+  todo: "warning",
+};
+
+/** A status as Vietnamese text plus icon and colour from StatusTag; colour is only a reinforcement. */
+export function Badge({ view, tone }: { view: StatusView; tone?: StatusTone }) {
+  return <StatusTag label={view.label} tone={tone ?? TONES[view.tone]} />;
 }
 
 export const TaskStatusBadge = ({ lifecycle }: { lifecycle: TaskLifecycle }) => (
-  <Badge view={describeTaskLifecycle(lifecycle)} />
+  <Badge view={describeTaskLifecycle(lifecycle)} {...(lifecycle === "running" ? { tone: "processing" as const } : {})} />
 );
 
 export const DependencyBadge = ({ lifecycle }: { lifecycle: DependencyLifecycle }) => (

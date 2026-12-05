@@ -16,7 +16,7 @@ import {
   isConflict,
   pathChangeCandidate,
   isNotFound,
-  toneClass,
+  toStatusTone,
 } from "../../../src/client/features/projects/projectModel.js";
 import { MISSING_SESSION_TEXT } from "../../../src/client/features/session/sessionState.js";
 import {
@@ -51,11 +51,13 @@ describe("accessibility and lifecycle labels (UI-004)", () => {
     expect(new Set(views.map((view) => view.icon)).size).toBe(3);
   });
 
-  it("maps tones to CSS classes", () => {
-    expect(toneClass("ok")).toBe("status--connected");
-    expect(toneClass("bad")).toBe("status--disconnected");
-    expect(toneClass("wait")).toBe("status--checking");
-    expect(toneClass("warn")).toBe("status--warn");
+  it("maps view-model tones to StatusTag tones, with unknown/archived never shown as success", () => {
+    expect(toStatusTone("ok")).toBe("success");
+    expect(toStatusTone("bad")).toBe("error");
+    expect(toStatusTone("wait")).toBe("neutral");
+    expect(toStatusTone("warn")).toBe("warning");
+    expect(toStatusTone(describeAccessibility("unknown").tone)).not.toBe("success");
+    expect(toStatusTone(describeLifecycle("archived").tone)).not.toBe("success");
   });
 
   it("describes every inspection reason", () => {

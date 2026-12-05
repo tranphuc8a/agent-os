@@ -1,6 +1,12 @@
+import { CopyOutlined, DeleteOutlined, PauseCircleOutlined, PlayCircleOutlined } from "@ant-design/icons";
+import { Alert, Button, Descriptions, Flex, Space, Typography } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AGENT_ERROR_CODES, type AgentConfig, type AgentSnapshot, type Project } from "../../../shared/contracts/index.js";
 import type { ApiClientError } from "../../api/client.js";
+import { LoadingBlock } from "../../ui/LoadingBlock.js";
+import { SectionCard } from "../../ui/SectionCard.js";
+import { useIsMd } from "../../ui/useMediaQuery.js";
+import { LoadErrorAlert } from "../projects/LoadErrorAlert.js";
 import type { AgentCommandOutcome, AgentsApi } from "./agentsApi.js";
 import {
   buildUpdateInput,
@@ -19,11 +25,11 @@ import {
 import { AgentForm, fieldId, FORM_MESSAGE_ID, type FormMessage } from "./AgentForm.js";
 import { NOT_SET_TEXT } from "./AgentList.js";
 import { CompatibilityPanel } from "./CompatibilityPanel.js";
+import { FocusableSection } from "./FocusableSection.js";
 import { DeleteDialog } from "./DeleteDialog.js";
 import { LifecycleBadge } from "./LifecycleBadge.js";
 import { SnapshotList } from "./SnapshotList.js";
 import { useFocusRequest } from "./useFocusRequest.js";
-import "./agents.css";
 
 export const DETAIL_HEADING_ID = "agent-detail-heading";
 export const DELETE_BUTTON_ID = "agent-delete-button";
@@ -46,43 +52,55 @@ type ActionProps = {
 export function AgentActions({ agent, busy, dirty, onEnable, onDisable, onCopy, onDelete }: ActionProps) {
   if (agent.lifecycle === "deleted") return null;
   return (
-    <div className="agent-actions">
-      <div className="btn-row">
-        {agent.lifecycle === "active" ? (
-          <button type="button" className="btn btn--secondary" disabled={busy} onClick={onDisable}>Tắt</button>
-        ) : (
-          <button type="button" className="btn btn--secondary" disabled={busy} onClick={onEnable}>Bật</button>
-        )}
-        <button type="button" className="btn btn--secondary" disabled={busy} onClick={onCopy}>Sao chép</button>
-        <button type="button" id={DELETE_BUTTON_ID} className="btn btn--danger" disabled={busy} onClick={onDelete}>
+    <Flex vertical gap={8}>
+      <Flex wrap justify="space-between" gap={12}>
+        <Space wrap>
+          {agent.lifecycle === "active" ? (
+            <Button icon={<PauseCircleOutlined aria-hidden />} disabled={busy} onClick={onDisable}>Tắt</Button>
+          ) : (
+            <Button type="primary" icon={<PlayCircleOutlined aria-hidden />} disabled={busy} onClick={onEnable}>Bật</Button>
+          )}
+          <Button icon={<CopyOutlined aria-hidden />} disabled={busy} onClick={onCopy}>Sao chép</Button>
+        </Space>
+        <Button id={DELETE_BUTTON_ID} danger icon={<DeleteOutlined aria-hidden />} aria-haspopup="dialog" disabled={busy} onClick={onDelete}>
           Xóa…
-        </button>
-      </div>
+        </Button>
+      </Flex>
       {dirty ? (
-        <p className="muted">Có thay đổi chưa lưu: các nút trên thao tác trên bản đã lưu, không gồm thay đổi trong form.</p>
+        <Typography.Text type="secondary">
+          Có thay đổi chưa lưu: các nút trên thao tác trên bản đã lưu, không gồm thay đổi trong form.
+        </Typography.Text>
       ) : null}
-    </div>
+    </Flex>
   );
 }
 
 export function AgentReadOnly({ agent, projectLabel }: { agent: AgentConfig; projectLabel: string }) {
+  const wide = useIsMd();
   return (
-    <dl className="agent-facts">
-      <dt>Tên</dt>
-      <dd>{agent.name}</dd>
-      <dt>Mô tả vai trò</dt>
-      <dd>{agent.roleDescription === "" ? NOT_SET_TEXT : agent.roleDescription}</dd>
-      <dt>Chỉ dẫn</dt>
-      <dd><pre className="agent-pre">{agent.instructions === "" ? NOT_SET_TEXT : agent.instructions}</pre></dd>
-      <dt>Runtime</dt>
-      <dd><code>{agent.runtimeId}</code></dd>
-      <dt>Model</dt>
-      <dd>{agent.model ?? NOT_SET_TEXT}</dd>
-      <dt>Định dạng đầu ra</dt>
-      <dd>{agent.limits?.outputFormat ?? NOT_SET_TEXT}</dd>
-      <dt>Project mặc định</dt>
-      <dd>{agent.defaultProjectId === undefined ? NOT_SET_TEXT : projectLabel}</dd>
-    </dl>
+    <Descriptions
+      size="small"
+      bordered
+      column={1}
+      layout={wide ? "horizontal" : "vertical"}
+      items={[
+        { key: "name", label: "Tên", children: agent.name },
+        { key: "role", label: "Mô tả vai trò", children: agent.roleDescription === "" ? NOT_SET_TEXT : agent.roleDescription },
+        {
+          key: "instructions",
+          label: "Chỉ dẫn",
+          children: <pre className="agents-pre">{agent.instructions === "" ? NOT_SET_TEXT : agent.instructions}</pre>,
+        },
+        { key: "runtime", label: "Runtime", children: <code>{agent.runtimeId}</code> },
+        { key: "model", label: "Model", children: agent.model ?? NOT_SET_TEXT },
+        { key: "output", label: "Định dạng đầu ra", children: agent.limits?.outputFormat ?? NOT_SET_TEXT },
+        {
+          key: "project",
+          label: "Project mặc định",
+          children: agent.defaultProjectId === undefined ? NOT_SET_TEXT : projectLabel,
+        },
+      ]}
+    />
   );
 }
 
@@ -262,15 +280,10 @@ export function AgentDetail({ api, agentId, refreshKey, projects, projectsNote, 
   }
 
   if (load.status === "loading" && latest === null) {
-    return <p className="muted" role="status">Đang tải agent…</p>;
+    return <LoadingBlock label="Đang tải agent…" />;
   }
   if (load.status === "error" && latest === null) {
-    return (
-      <div>
-        <p className="result result--error" role="alert">{load.error.message}</p>
-        <button type="button" className="btn btn--secondary" onClick={reloadForced}>Thử tải lại</button>
-      </div>
-    );
+    return <LoadErrorAlert message={load.error.message} onRetry={reloadForced} retryLabel="Thử tải lại" />;
   }
   if (latest === null || base === null || values === null) return null;
 
@@ -282,69 +295,76 @@ export function AgentDetail({ api, agentId, refreshKey, projects, projectsNote, 
     (latest.defaultProjectId === undefined ? "" : `Mã ${shortId(latest.defaultProjectId)}`);
 
   return (
-    <section className="card agent-detail" aria-labelledby={DETAIL_HEADING_ID}>
-      <h2 id={DETAIL_HEADING_ID} tabIndex={-1}>Chi tiết agent «{latest.name}»</h2>
-      <p>
-        <LifecycleBadge lifecycle={latest.lifecycle} />
-      </p>
-      <p className="muted">
-        Mã <code>{shortId(latest.agentId)}</code> · tạo <time dateTime={latest.createdAt}>{formatDateTime(latest.createdAt)}</time>
-        {" · "}cập nhật <time dateTime={latest.updatedAt}>{formatDateTime(latest.updatedAt)}</time>
-      </p>
+    <Flex vertical gap={16}>
+      <FocusableSection id={DETAIL_HEADING_ID} title={`Chi tiết agent «${latest.name}»`}>
+        <Flex vertical gap={16}>
+          <Flex wrap align="center" gap="4px 12px">
+            <LifecycleBadge lifecycle={latest.lifecycle} />
+            <Typography.Text type="secondary">
+              Mã <code>{shortId(latest.agentId)}</code> · tạo <time dateTime={latest.createdAt}>{formatDateTime(latest.createdAt)}</time>
+              {" · "}cập nhật <time dateTime={latest.updatedAt}>{formatDateTime(latest.updatedAt)}</time>
+            </Typography.Text>
+          </Flex>
 
-      <AgentActions
-        agent={latest}
-        busy={busy}
-        dirty={dirty}
-        onEnable={() => { void changeLifecycle("enable"); }}
-        onDisable={() => { void changeLifecycle("disable"); }}
-        onCopy={() => { void copy(); }}
-        onDelete={() => { setDeleteError(null); setDeleting(true); }}
-      />
+          <AgentActions
+            agent={latest}
+            busy={busy}
+            dirty={dirty}
+            onEnable={() => { void changeLifecycle("enable"); }}
+            onDisable={() => { void changeLifecycle("disable"); }}
+            onCopy={() => { void copy(); }}
+            onDelete={() => { setDeleteError(null); setDeleting(true); }}
+          />
 
-      {stale || conflict ? (
-        <div className="notice" role="alert">
-          <p>{conflict ? "Lưu bị từ chối vì agent đã đổi ở nơi khác. Chưa có gì được lưu." : STALE_TEXT}</p>
-          <button type="button" className="btn btn--secondary" onClick={reloadForced}>
-            Tải lại agent (bỏ thay đổi chưa lưu)
-          </button>
-        </div>
-      ) : null}
+          {stale || conflict ? (
+            <Alert
+              type="warning"
+              showIcon
+              role="alert"
+              title={conflict ? "Lưu bị từ chối vì agent đã đổi ở nơi khác. Chưa có gì được lưu." : STALE_TEXT}
+              description={<Button onClick={reloadForced}>Tải lại agent (bỏ thay đổi chưa lưu)</Button>}
+            />
+          ) : null}
 
-      {latest.lifecycle === "deleted" ? (
-        <>
-          <p className="notice">{DELETED_TEXT}</p>
-          {message === null ? null : <p className="result result--ok" role="status">{message.text}</p>}
-          <AgentReadOnly agent={latest} projectLabel={projectLabel} />
-        </>
-      ) : (
-        <AgentForm
-          mode="edit"
-          values={values}
-          errors={errors}
-          projects={options}
-          projectsNote={projectsNote}
-          busy={busy}
-          message={message}
-          submitLabel="Lưu thay đổi"
-          onChange={(field, value) => {
-            const next = { ...values, [field]: value };
-            valuesRef.current = next;
-            setValues(next);
-          }}
-          onSubmit={() => { void save(); }}
-        />
-      )}
+          {latest.lifecycle === "deleted" ? (
+            <>
+              <Alert type="info" showIcon title={DELETED_TEXT} />
+              {message === null ? null : <Alert type="success" showIcon role="status" title={message.text} />}
+              <AgentReadOnly agent={latest} projectLabel={projectLabel} />
+            </>
+          ) : (
+            <AgentForm
+              mode="edit"
+              values={values}
+              errors={errors}
+              projects={options}
+              projectsNote={projectsNote}
+              busy={busy}
+              message={message}
+              submitLabel="Lưu thay đổi"
+              onChange={(field, value) => {
+                const next = { ...values, [field]: value };
+                valuesRef.current = next;
+                setValues(next);
+              }}
+              onSubmit={() => { void save(); }}
+            />
+          )}
+        </Flex>
+      </FocusableSection>
 
       {latest.lifecycle === "deleted" ? null : <CompatibilityPanel key={`${latest.agentId}-${latest.updatedAt}`} api={api} agent={latest} />}
 
-      <section className="card" aria-labelledby="agent-snapshots-heading">
-        <h3 id="agent-snapshots-heading">Snapshot bất biến</h3>
-        <p className="muted">Chỉ đọc. Mỗi snapshot là bản cấu hình đã dùng khi một session hoặc run bắt đầu; sửa agent không đổi snapshot.</p>
-        {snapshots.status === "loading" ? <p className="muted" role="status">Đang tải snapshot…</p> : null}
-        {snapshots.status === "error" ? <p className="result result--error" role="alert">{snapshots.message}</p> : null}
-        {snapshots.status === "ready" ? <SnapshotList snapshots={snapshots.items} /> : null}
-      </section>
+      <SectionCard title="Snapshot bất biến">
+        <Flex vertical gap={12}>
+          <Typography.Text type="secondary">
+            Chỉ đọc. Mỗi snapshot là bản cấu hình đã dùng khi một session hoặc run bắt đầu; sửa agent không đổi snapshot.
+          </Typography.Text>
+          {snapshots.status === "loading" ? <LoadingBlock label="Đang tải snapshot…" rows={2} /> : null}
+          {snapshots.status === "error" ? <Alert type="error" showIcon role="alert" title={snapshots.message} /> : null}
+          {snapshots.status === "ready" ? <SnapshotList snapshots={snapshots.items} /> : null}
+        </Flex>
+      </SectionCard>
 
       {deleting ? (
         <DeleteDialog
@@ -355,6 +375,6 @@ export function AgentDetail({ api, agentId, refreshKey, projects, projectsNote, 
           onCancel={closeDelete}
         />
       ) : null}
-    </section>
+    </Flex>
   );
 }

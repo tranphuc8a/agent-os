@@ -1,8 +1,14 @@
-import { useState, type FormEvent } from "react";
+import { PlusOutlined, SearchOutlined } from "@ant-design/icons";
+import { Alert, Button, Col, Flex, Form, Input, Row, Select, Space } from "antd";
+import { useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import type { AgentConfig } from "../../../shared/contracts/index.js";
 import type { ShellContext } from "../../app/AppLayout.js";
 import type { ApiClientError } from "../../api/client.js";
+import { LoadingBlock } from "../../ui/LoadingBlock.js";
+import { PageHeader } from "../../ui/PageHeader.js";
+import { SectionCard } from "../../ui/SectionCard.js";
+import { LoadErrorAlert } from "../projects/LoadErrorAlert.js";
 import { MISSING_SESSION_TEXT } from "../session/sessionState.js";
 import { agentsApi, type AgentsApi } from "./agentsApi.js";
 import {
@@ -24,6 +30,7 @@ import {
 import { AgentDetail } from "./AgentDetail.js";
 import { AgentForm, fieldId, FORM_MESSAGE_ID, type FormMessage } from "./AgentForm.js";
 import { AgentList } from "./AgentList.js";
+import { FocusableSection } from "./FocusableSection.js";
 import { useAgentList, useProjects, type ListState } from "./useAgentsData.js";
 import { useFocusRequest } from "./useFocusRequest.js";
 import "./agents.css";
@@ -52,15 +59,14 @@ export function ListBody({
 }) {
   switch (state.status) {
     case "loading":
-      return <p className="muted" role="status">{LOADING_TEXT}</p>;
+      return <LoadingBlock label={LOADING_TEXT} />;
     case "error":
       return (
-        <div>
-          <p className="result result--error" role="alert">{describeLoadError(state.error)}</p>
-          {state.error.kind === "session_required" ? null : (
-            <button type="button" className="btn btn--secondary" onClick={onRetry}>Thử tải lại</button>
-          )}
-        </div>
+        <LoadErrorAlert
+          message={describeLoadError(state.error)}
+          onRetry={state.error.kind === "session_required" ? undefined : onRetry}
+          retryLabel="Thử tải lại"
+        />
       );
     case "ready":
       return <AgentList agents={state.agents} selectedId={selectedId} onSelect={onSelect} />;
@@ -117,8 +123,7 @@ function CreatePanel({ api, projects, projectsNote, onCreated, onCancel }: Creat
   }
 
   return (
-    <section className="card" aria-labelledby="agent-create-heading">
-      <h2 id="agent-create-heading" tabIndex={-1}>Tạo agent mới</h2>
+    <FocusableSection id="agent-create-heading" title="Tạo agent mới">
       <AgentForm
         mode="create"
         values={values}
@@ -134,7 +139,7 @@ function CreatePanel({ api, projects, projectsNote, onCreated, onCancel }: Creat
         onSubmit={() => { void submit(); }}
         onCancel={onCancel}
       />
-    </section>
+    </FocusableSection>
   );
 }
 
@@ -157,11 +162,6 @@ export function AgentsPage({ api = agentsApi }: { api?: AgentsApi }) {
   const selectedId = selection.kind === "agent" ? selection.agentId : null;
   const reload = (): void => { setReloadCount((count) => count + 1); };
 
-  function search(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    setApplied({ ...applied, q: queryText.trim() });
-  }
-
   function open(selected: Selection, text: string | null): void {
     setSelection(selected);
     setNotice(text);
@@ -169,91 +169,99 @@ export function AgentsPage({ api = agentsApi }: { api?: AgentsApi }) {
     if (selected.kind === "agent") requestFocus("agent-detail-heading");
   }
 
+  const sessionMissing = list.status === "error" && list.error.kind === "session_required";
+
   return (
-    <article className="page agents-page">
-      <header className="page__header">
-        <h1>Agents</h1>
-      </header>
-      <p className="lead">Quản lý cấu hình agent: tạo, sửa, sao chép, bật/tắt và xóa mềm, cùng snapshot bất biến và bằng chứng tương thích runtime.</p>
+    <article className="agents-page">
+      <PageHeader
+        title="Agents"
+        description="Quản lý cấu hình agent: tạo, sửa, sao chép, bật/tắt và xóa mềm, cùng snapshot bất biến và bằng chứng tương thích runtime."
+        actions={
+          sessionMissing ? undefined : (
+            <Button type="primary" icon={<PlusOutlined aria-hidden />} onClick={() => { open({ kind: "create" }, null); }}>
+              Tạo agent mới
+            </Button>
+          )
+        }
+      />
 
-      {list.status === "error" && list.error.kind === "session_required" ? null : (
-        <p>
-          <button type="button" className="btn" onClick={() => { open({ kind: "create" }, null); }}>
-            Tạo agent mới
-          </button>
-        </p>
-      )}
+      <Flex vertical gap={16}>
+        {notice === null ? null : <Alert type="success" showIcon role="status" title={notice} />}
 
-      {notice === null ? null : <p className="result result--ok" role="status">{notice}</p>}
-
-      <section className="card" aria-labelledby="agent-list-heading">
-        <h2 id="agent-list-heading">Danh sách agent</h2>
-        <form className="agent-filters" role="search" onSubmit={search}>
-          <div className="form-field">
-            <label htmlFor="agent-search">Tìm theo tên hoặc vai trò</label>
-            <input
-              id="agent-search"
-              type="search"
-              value={queryText}
-              maxLength={100}
-              onChange={(event) => { setQueryText(event.target.value); }}
+        <SectionCard title="Danh sách agent">
+          <Flex vertical gap={16}>
+            <Form layout="vertical" role="search" aria-label="Tìm và lọc agent" onFinish={() => { setApplied({ ...applied, q: queryText.trim() }); }}>
+              <Row gutter={[16, 0]} align="bottom">
+                <Col xs={24} md={11}>
+                  <Form.Item label="Tìm theo tên hoặc vai trò" htmlFor="agent-search">
+                    <Input
+                      id="agent-search"
+                      type="search"
+                      value={queryText}
+                      maxLength={100}
+                      onChange={(event) => { setQueryText(event.target.value); }}
+                    />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={7}>
+                  <Form.Item label="Vòng đời" htmlFor="agent-lifecycle-filter">
+                    <Select
+                      id="agent-lifecycle-filter"
+                      value={applied.lifecycle}
+                      options={LIFECYCLE_FILTERS.map((option) => ({ value: option.value, label: option.label }))}
+                      onChange={(value: string) => {
+                        if (isLifecycleFilterValue(value)) setApplied({ ...applied, lifecycle: value });
+                      }}
+                    />
+                  </Form.Item>
+                </Col>
+                <Col xs={24} md={6}>
+                  <Form.Item>
+                    <Space wrap>
+                      <Button htmlType="submit" icon={<SearchOutlined aria-hidden />}>Tìm</Button>
+                    </Space>
+                  </Form.Item>
+                </Col>
+              </Row>
+            </Form>
+            <ListBody
+              state={list}
+              selectedId={selectedId}
+              onSelect={(agentId) => { open({ kind: "agent", agentId }, null); }}
+              onRetry={reload}
             />
-          </div>
-          <div className="form-field">
-            <label htmlFor="agent-lifecycle-filter">Vòng đời</label>
-            <select
-              id="agent-lifecycle-filter"
-              value={applied.lifecycle}
-              onChange={(event) => {
-                const value = event.target.value;
-                if (isLifecycleFilterValue(value)) setApplied({ ...applied, lifecycle: value });
-              }}
-            >
-              {LIFECYCLE_FILTERS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </div>
-          <div className="btn-row">
-            <button type="submit" className="btn btn--secondary">Tìm</button>
-          </div>
-        </form>
-        <ListBody
-          state={list}
-          selectedId={selectedId}
-          onSelect={(agentId) => { open({ kind: "agent", agentId }, null); }}
-          onRetry={reload}
-        />
-      </section>
+          </Flex>
+        </SectionCard>
 
-      {selection.kind === "create" ? (
-        <CreatePanel
-          api={api}
-          projects={projectOptions(projects, "")}
-          projectsNote={projectsNote}
-          onCreated={(agent) => {
-            reload();
-            open({ kind: "agent", agentId: agent.agentId }, `Đã tạo agent «${agent.name}».`);
-          }}
-          onCancel={() => { open({ kind: "none" }, null); }}
-        />
-      ) : null}
+        {selection.kind === "create" ? (
+          <CreatePanel
+            api={api}
+            projects={projectOptions(projects, "")}
+            projectsNote={projectsNote}
+            onCreated={(agent) => {
+              reload();
+              open({ kind: "agent", agentId: agent.agentId }, `Đã tạo agent «${agent.name}».`);
+            }}
+            onCancel={() => { open({ kind: "none" }, null); }}
+          />
+        ) : null}
 
-      {selection.kind === "agent" ? (
-        <AgentDetail
-          key={selection.agentId}
-          api={api}
-          agentId={selection.agentId}
-          refreshKey={agentSeq}
-          projects={projects}
-          projectsNote={projectsNote}
-          onChanged={reload}
-          onCopied={(copy) => {
-            reload();
-            open({ kind: "agent", agentId: copy.agentId }, `Đã sao chép thành «${copy.name}» (bản nháp).`);
-          }}
-        />
-      ) : null}
+        {selection.kind === "agent" ? (
+          <AgentDetail
+            key={selection.agentId}
+            api={api}
+            agentId={selection.agentId}
+            refreshKey={agentSeq}
+            projects={projects}
+            projectsNote={projectsNote}
+            onChanged={reload}
+            onCopied={(copy) => {
+              reload();
+              open({ kind: "agent", agentId: copy.agentId }, `Đã sao chép thành «${copy.name}» (bản nháp).`);
+            }}
+          />
+        ) : null}
+      </Flex>
     </article>
   );
 }

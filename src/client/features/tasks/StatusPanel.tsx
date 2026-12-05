@@ -1,9 +1,12 @@
+import { Alert, Button, Form, Input, Space } from "antd";
 import { useState } from "react";
 import { TASK_ERROR_CODES, type TaskDetail, type TaskLifecycle, type TaskView } from "../../../shared/contracts/index.js";
+import { LiveMessage, type LiveTone } from "../../ui/LiveMessage.js";
 import { useFocusRequest } from "../agents/useFocusRequest.js";
 import { ACCEPTANCE_EXPLANATION, type TasksApi } from "./tasksApi.js";
 import { ConfirmDialog } from "./ConfirmDialog.js";
 import { TaskStatusBadge } from "./TaskBadges.js";
+import { SubSection } from "./TaskSections.js";
 import {
   browserTargets,
   buildStatusInput,
@@ -14,7 +17,6 @@ import {
   needsConfirmation,
   transitionLabel,
 } from "./tasksView.js";
-import "./tasks.css";
 
 export const STATUS_MESSAGE_ID = "task-status-message";
 export const TERMINAL_TEXT =
@@ -24,7 +26,7 @@ export const RESERVED_TEXT =
 
 const targetButtonId = (target: TaskLifecycle): string => `task-status-${target}`;
 
-type Message = { tone: "ok" | "error" | "acceptance"; text: string; conflict?: boolean };
+type Message = { tone: LiveTone; text: string; conflict?: boolean };
 
 type ActionsProps = {
   task: TaskView;
@@ -35,28 +37,29 @@ type ActionsProps = {
 /** One button per transition the browser may request; none for a terminal task. Presentational. */
 export function StatusActions({ task, busy, onRequest }: ActionsProps) {
   if (isTerminalTask(task.lifecycle)) {
-    return <p className="notice">{TERMINAL_TEXT}</p>;
+    return <Alert className="ui-notice" type="info" showIcon role="note" title={TERMINAL_TEXT} />;
   }
   const targets = browserTargets(task.lifecycle);
   return (
     <>
-      <div className="btn-row">
+      <Space wrap size={[8, 8]}>
         {targets.map((target) => (
-          <button
+          <Button
             key={target}
-            type="button"
             id={targetButtonId(target)}
-            className={target === "cancelled" ? "btn btn--secondary btn--danger-outline" : "btn btn--secondary"}
+            danger={target === "cancelled"}
             disabled={busy}
-            onClick={() => { onRequest(target); }}
+            onClick={() => {
+              onRequest(target);
+            }}
           >
             {transitionLabel(task.lifecycle, target)}
-          </button>
+          </Button>
         ))}
-      </div>
-      <p className="muted">{RESERVED_TEXT}</p>
+      </Space>
+      <p className="ui-muted task-status-note">{RESERVED_TEXT}</p>
       {targets.includes("completed") ? (
-        <p className="muted">Hoàn tất: {ACCEPTANCE_EXPLANATION}</p>
+        <p className="ui-muted">Hoàn tất: {ACCEPTANCE_EXPLANATION}</p>
       ) : null}
     </>
   );
@@ -88,7 +91,7 @@ export function StatusPanel({ api, task, onDetail, onReload }: Props) {
     const outcome = await api.setStatus(built.value);
     setBusy(false);
     if (outcome.result.ok) {
-      setMessage({ tone: "ok", text: `Đã chuyển task sang “${describeTaskLifecycle(target).label}”.` });
+      setMessage({ tone: "success", text: `Đã chuyển task sang “${describeTaskLifecycle(target).label}”.` });
       setReason("");
       onDetail(outcome.result.data);
       requestFocus(STATUS_MESSAGE_ID);
@@ -99,7 +102,7 @@ export function StatusPanel({ api, task, onDetail, onReload }: Props) {
       error.code === TASK_ERROR_CODES.acceptanceMissing || error.code === TASK_ERROR_CODES.acceptanceUnavailable;
     const unknown = error.kind === "network" ? " Kết quả chưa xác định; hãy tải lại task để kiểm tra trước khi thử lại." : "";
     setMessage({
-      tone: acceptance ? "acceptance" : "error",
+      tone: acceptance ? "warning" : "error",
       text: `${error.message}${unknown}`,
       conflict: error.code === TASK_ERROR_CODES.updateConflict,
     });
@@ -131,45 +134,33 @@ export function StatusPanel({ api, task, onDetail, onReload }: Props) {
   }
 
   const terminal = isTerminalTask(task.lifecycle);
+  const tone: LiveTone | null = message === null ? null : message.tone;
   return (
-    <section className="card" aria-labelledby="task-status-heading">
-      <h3 id="task-status-heading">Trạng thái</h3>
+    <SubSection id="task-status-heading" title="Trạng thái">
       <p>
         Hiện tại: <TaskStatusBadge lifecycle={task.lifecycle} />
       </p>
 
-      <p
-        id={STATUS_MESSAGE_ID}
-        tabIndex={-1}
-        className={
-          message === null
-            ? "visually-hidden"
-            : message.tone === "ok"
-              ? "result result--ok"
-              : message.tone === "acceptance"
-                ? "notice task-notice"
-                : "result result--error"
-        }
-        role={message?.tone === "error" ? "alert" : "status"}
-      >
-        {message?.text ?? ""}
-      </p>
+      <LiveMessage id={STATUS_MESSAGE_ID} focusable tone={tone} text={message?.text} />
       {message?.conflict === true ? (
-        <button type="button" className="btn btn--secondary" onClick={onReload}>Tải lại task</button>
+        <Button className="task-status-reload" onClick={onReload}>
+          Tải lại task
+        </Button>
       ) : null}
 
       {terminal ? null : (
-        <div className="form-field">
-          <label htmlFor="task-status-reason">Lý do (tùy chọn, ghi vào lịch sử)</label>
-          <input
-            id="task-status-reason"
-            type="text"
-            value={reason}
-            maxLength={MAX_REASON_LENGTH}
-            disabled={busy}
-            onChange={(event) => { setReason(event.target.value); }}
-          />
-        </div>
+        <Form layout="vertical" disabled={busy} onFinish={() => undefined}>
+          <Form.Item label="Lý do (tùy chọn, ghi vào lịch sử)" htmlFor="task-status-reason">
+            <Input
+              id="task-status-reason"
+              value={reason}
+              maxLength={MAX_REASON_LENGTH}
+              onChange={(event) => {
+                setReason(event.target.value);
+              }}
+            />
+          </Form.Item>
+        </Form>
       )}
       <StatusActions task={task} busy={busy} onRequest={request} />
 
@@ -181,11 +172,14 @@ export function StatusPanel({ api, task, onDetail, onReload }: Props) {
           busyLabel="Đang gửi…"
           cancelLabel="Quay lại"
           busy={busy}
+          destructive={confirming === "cancelled"}
           error={confirmError}
-          onConfirm={() => { void confirm(); }}
+          onConfirm={() => {
+            void confirm();
+          }}
           onCancel={closeConfirm}
         />
       )}
-    </section>
+    </SubSection>
   );
 }

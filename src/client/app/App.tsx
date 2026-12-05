@@ -1,10 +1,13 @@
 import { BrowserRouter } from "react-router-dom";
-import { AppRoutes } from "./AppRoutes.js";
+import { AppProviders } from "../ui/AppProviders.js";
+import { LazyAppRoutes } from "./LazyAppRoutes.js";
 
 export function App() {
   return (
-    <BrowserRouter>
-      <AppRoutes />
-    </BrowserRouter>
+    <AppProviders>
+      <BrowserRouter>
+        <LazyAppRoutes />
+      </BrowserRouter>
+    </AppProviders>
   );
 }

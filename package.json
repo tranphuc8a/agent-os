@@ -18,8 +18,10 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
+    "@ant-design/icons": "^6.3.4",
     "@fastify/static": "^11.0.0",
     "@xyflow/react": "^13.0.3",
+    "antd": "^6.7.2",
     "better-sqlite3": "^13.2.0",
     "fastify": "^5.12.8",
     "react": "^19.3.1",
