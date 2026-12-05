@@ -1,23 +1,41 @@
 import { buildApp } from "../http/app.js";
 import { loadConfig } from "./config.js";
+import { createContainer, type Container } from "./container.js";
 
 const SHUTDOWN_TIMEOUT_MS = 5000;
 
-const { host, port } = loadConfig(process.env);
+// Startup order: config -> open DB -> migrations -> (recovery, later) -> build app -> listen.
+const config = loadConfig(process.env);
+const { host, port } = config;
+
+let container: Container;
+try {
+  container = createContainer(config);
+} catch (error) {
+  console.error(`agent-os: cannot initialize database at ${config.dbPath}: ${String(error)}`);
+  process.exit(1);
+}
+
 const app = buildApp({ port, logger: true });
+app.log.info({ dataDir: config.dataDir, schemaVersion: container.schemaVersion }, "persistence ready");
 
 let closing = false;
 function shutdown(): void {
   if (closing) return;
   closing = true;
   setTimeout(() => process.exit(1), SHUTDOWN_TIMEOUT_MS).unref();
-  app.close().then(
-    () => process.exit(0),
-    (error: unknown) => {
+  // Stop accepting work first, then close SQLite once in-flight requests have drained.
+  app
+    .close()
+    .then(() => {
+      container.close();
+      process.exit(0);
+    })
+    .catch((error: unknown) => {
       app.log.error(error, "error during shutdown");
+      container.close();
       process.exit(1);
-    },
-  );
+    });
 }
 
 // SIGTERM never fires on Windows; Ctrl+C arrives as SIGINT there.
@@ -29,5 +47,6 @@ try {
   const code = (error as NodeJS.ErrnoException).code;
   const reason = code === "EADDRINUSE" ? `port ${port} is already in use` : String(error);
   console.error(`agent-os: cannot listen on ${host}:${port}: ${reason}`);
+  container.close();
   process.exit(1);
 }

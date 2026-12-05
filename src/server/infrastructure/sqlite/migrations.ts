@@ -1,0 +1,47 @@
+export type Migration = { version: number; name: string; sql: string };
+
+/**
+ * Forward-only migrations, defined in TypeScript so they ship inside the compiled output.
+ * NEVER edit a migration that has shipped: its checksum is recorded and a change is refused
+ * at startup. Add a new migration with the next version number instead.
+ */
+export const MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    name: "events_and_commands",
+    sql: `
+CREATE TABLE events (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id       TEXT NOT NULL UNIQUE,
+  entity_type    TEXT NOT NULL,
+  entity_id      TEXT NOT NULL,
+  event_type     TEXT NOT NULL,
+  occurred_at    TEXT NOT NULL,
+  source         TEXT NOT NULL,
+  correlation_id TEXT NOT NULL,
+  sequence       INTEGER NULL,
+  payload_json   TEXT NOT NULL
+);
+CREATE INDEX idx_events_entity ON events (entity_type, entity_id);
+CREATE INDEX idx_events_correlation ON events (correlation_id);
+
+CREATE TRIGGER events_no_update BEFORE UPDATE ON events
+BEGIN
+  SELECT RAISE(ABORT, 'events is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER events_no_delete BEFORE DELETE ON events
+BEGIN
+  SELECT RAISE(ABORT, 'events is append-only: DELETE rejected');
+END;
+
+CREATE TABLE commands (
+  command_id     TEXT PRIMARY KEY,
+  operation      TEXT NOT NULL,
+  correlation_id TEXT NOT NULL,
+  status         TEXT NOT NULL CHECK (status IN ('completed', 'failed')),
+  result_json    TEXT NOT NULL,
+  created_at     TEXT NOT NULL
+);
+`,
+  },
+];

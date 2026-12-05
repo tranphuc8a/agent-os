@@ -3,7 +3,7 @@ import { DEFAULT_PORT, loadConfig } from "../../../src/server/bootstrap/config.j
 
 describe("loadConfig", () => {
   it("defaults to loopback on port 4317", () => {
-    expect(loadConfig({})).toEqual({ host: "127.0.0.1", port: DEFAULT_PORT });
+    expect(loadConfig({})).toMatchObject({ host: "127.0.0.1", port: DEFAULT_PORT });
     expect(DEFAULT_PORT).toBe(4317);
   });
 
