@@ -1,0 +1,310 @@
+/* MOD-05 UI. Breakpoints mirror ui/useMediaQuery.ts: sm 576, md 768. The terminal keeps its own dark palette in both colour schemes. */
+
+.st-screen {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.st-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+
+.st-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1 1 200px;
+  max-width: 280px;
+}
+
+.st-filter__label {
+  font-size: 12px;
+  color: var(--ant-color-text-secondary, #595959);
+}
+
+.st-filter .ant-select {
+  width: 100%;
+}
+
+.st-live > div {
+  min-height: 0;
+}
+
+.st-live:empty {
+  display: none;
+}
+
+.st-name {
+  display: inline-block;
+  max-width: 28ch;
+  overflow-wrap: anywhere;
+  font-weight: 500;
+}
+
+.st-id {
+  display: block;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary, #595959);
+}
+
+.st-ref {
+  overflow-wrap: anywhere;
+}
+
+.st-card__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.st-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 12px;
+  margin: 6px 0 0;
+  font-size: 13px;
+}
+
+.st-facts dt {
+  color: var(--ant-color-text-secondary, #595959);
+}
+
+.st-facts dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.st-more {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+}
+
+.st-locks {
+  margin: 8px 0 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--ant-color-text-secondary, #595959);
+}
+
+.st-native {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.st-native .ant-btn {
+  max-width: 100%;
+  height: auto;
+  min-height: 32px;
+  white-space: normal;
+  text-align: left;
+}
+
+.st-evidence {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+
+.st-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.st-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin-bottom: 8px;
+}
+
+.st-toolbar__summary {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ant-color-text-secondary, #595959);
+}
+
+.st-toolbar__follow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.st-edge {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 8px 0;
+  font-size: 13px;
+}
+
+/* Terminal frame: scrolls inside itself, long lines wrap, nothing widens the page. */
+.st-terminal {
+  --st-bg: #0d1117;
+  --st-fg: #e6edf3;
+  --st-muted: #9da7b3;
+  --st-stderr: #ffa198;
+  --st-error: #ff9492;
+  --st-state: #79c0ff;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 160px;
+  max-height: min(60vh, 560px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 8px 0;
+  border: 1px solid #30363d;
+  border-radius: var(--ant-border-radius, 6px);
+  background: var(--st-bg);
+  color: var(--st-fg);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.st-terminal:focus-visible {
+  outline: 2px solid #79c0ff;
+  outline-offset: 2px;
+}
+
+.st-terminal__lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.st-terminal__empty {
+  margin: 0;
+  padding: 8px 12px;
+  color: var(--st-muted);
+}
+
+.st-line {
+  display: grid;
+  grid-template-columns: 5ch 11ch minmax(0, 1fr);
+  gap: 0 8px;
+  padding: 0 12px;
+}
+
+.st-line:hover {
+  background: rgba(177, 186, 196, 0.12);
+}
+
+.st-line__seq {
+  text-align: right;
+  color: var(--st-muted);
+  user-select: none;
+}
+
+.st-line__type {
+  color: var(--st-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
+}
+
+.st-line--stderr .st-line__type {
+  color: var(--st-stderr);
+}
+
+.st-line--error .st-line__type,
+.st-line--error .st-line__text {
+  color: var(--st-error);
+}
+
+.st-line--state .st-line__type,
+.st-line--state .st-line__text {
+  color: var(--st-state);
+}
+
+.st-line__text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.st-line__mark {
+  margin-left: 6px;
+  padding: 0 4px;
+  border: 1px solid var(--st-muted);
+  border-radius: 3px;
+  color: var(--st-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+@media (max-width: 575.98px) {
+  .st-line {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas:
+      "seq type"
+      "text text";
+    padding-block: 2px;
+  }
+
+  .st-line__seq {
+    grid-area: seq;
+    text-align: left;
+  }
+
+  .st-line__type {
+    grid-area: type;
+  }
+
+  .st-line__text {
+    grid-area: text;
+  }
+}
+
+.st-composer__hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary, #595959);
+}
+
+.st-composer__reason {
+  margin: 0 0 8px;
+}
+
+.st-composer__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 8px;
+}
+
+.st-form-note {
+  margin: 0 0 12px;
+  font-size: 13px;
+  color: var(--ant-color-text-secondary, #595959);
+}
+
+.st-live__error {
+  margin: 4px 0 0;
+  color: #a8071a;
+  font-weight: 500;
+}
+
+@media (prefers-color-scheme: dark) {
+  .st-live__error {
+    color: #ff7875;
+  }
+}

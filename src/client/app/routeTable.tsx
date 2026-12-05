@@ -10,6 +10,7 @@ export type PageComponents = {
   tasks: ComponentType;
   agents: ComponentType;
   runtimes: ComponentType;
+  sessions: ComponentType;
   placeholder: ComponentType<{ page: PageDefinition }>;
   notFound: ComponentType;
 };
@@ -26,6 +27,8 @@ function pageElement(page: PageDefinition, c: PageComponents) {
       return <c.agents />;
     case "runtimes":
       return <c.runtimes />;
+    case "sessions":
+      return <c.sessions />;
     default:
       return <c.placeholder page={page} />;
   }

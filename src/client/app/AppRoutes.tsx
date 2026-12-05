@@ -1,5 +1,6 @@
 import { AgentsPage } from "../features/agents/AgentsPage.js";
 import { RuntimesRoute } from "../features/runtime/RuntimesPage.js";
+import { SessionsRoute } from "../features/session-terminal/SessionsPage.js";
 import { ProjectsRoute } from "../features/projects/ProjectsPage.js";
 import { TasksRoute } from "../features/tasks/TasksPage.js";
 import { NotFoundPage } from "../routes/NotFoundPage.js";
@@ -13,6 +14,7 @@ const EAGER_PAGES: PageComponents = {
   tasks: TasksRoute,
   agents: AgentsPage,
   runtimes: RuntimesRoute,
+  sessions: SessionsRoute,
   placeholder: PlaceholderPage,
   notFound: NotFoundPage,
 };

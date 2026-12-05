@@ -71,6 +71,7 @@ describe("navigation table", () => {
       "tasks",
       "agents",
       "runtimes",
+      "sessions",
     ]);
   });
 
