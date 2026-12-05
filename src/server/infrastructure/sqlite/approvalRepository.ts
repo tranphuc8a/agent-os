@@ -219,6 +219,42 @@ export function listByBinding(db: Db, bindingHash: string, limit: number): Store
   return rows.map(toApproval);
 }
 
+/**
+ * The newest approval of one binding that carries a decision with meaning: approved (and not withdrawn) or
+ * denied. Cancelled, expired and withdrawn requests say nothing about what the user decided, so they are skipped.
+ */
+export function latestDecidedByBinding(db: Db, bindingHash: string): StoredApproval | undefined {
+  const row = db
+    .prepare(
+      `${SELECT_APPROVAL} WHERE a.binding_hash = ? AND d.outcome IN ('approved', 'denied') AND r.revoked_at IS NULL
+       ORDER BY a.seq DESC LIMIT 1`,
+    )
+    .get(bindingHash) as ApprovalRow | undefined;
+  return row === undefined ? undefined : toApproval(row);
+}
+
+/** What a denial is keyed on: the same thing asked of the same agent under the same live grant, whatever run or session. */
+export type DenialKey = {
+  projectId: string;
+  agentId: string | undefined;
+  action: WorkspaceAction;
+  target: string;
+  scope: string;
+  grantId: string;
+};
+
+/** Like `latestDecidedByBinding` but across every run and session of the key (`agent_id IS ?` matches an absent agent). */
+export function latestDecidedByKey(db: Db, key: DenialKey): StoredApproval | undefined {
+  const row = db
+    .prepare(
+      `${SELECT_APPROVAL} WHERE a.project_id = ? AND a.action = ? AND a.target = ? AND a.scope = ?
+         AND a.grant_id = ? AND a.agent_id IS ? AND d.outcome IN ('approved', 'denied') AND r.revoked_at IS NULL
+       ORDER BY a.seq DESC LIMIT 1`,
+    )
+    .get(key.projectId, key.action, key.target, key.scope, key.grantId, key.agentId ?? null) as ApprovalRow | undefined;
+  return row === undefined ? undefined : toApproval(row);
+}
+
 export type ApprovalFilter = {
   lifecycle?: ApprovalLifecycle;
   projectId?: string;
