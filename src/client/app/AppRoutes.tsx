@@ -3,6 +3,7 @@ import { OverviewPage } from "../routes/OverviewPage.js";
 import { NotFoundPage } from "../routes/NotFoundPage.js";
 import { AgentsPage } from "../features/agents/AgentsPage.js";
 import { PlaceholderPage } from "../routes/PlaceholderPage.js";
+import { RuntimesRoute } from "../features/runtime/RuntimesPage.js";
 import { ProjectsRoute } from "../features/projects/ProjectsPage.js";
 import { TasksRoute } from "../features/tasks/TasksPage.js";
 import { AppLayout } from "./AppLayout.js";
@@ -18,6 +19,8 @@ function pageElement(page: PageDefinition) {
       return <TasksRoute />;
     case "agents":
       return <AgentsPage />;
+    case "runtimes":
+      return <RuntimesRoute />;
     default:
       return <PlaceholderPage page={page} />;
   }
