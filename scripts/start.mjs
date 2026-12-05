@@ -112,7 +112,7 @@ server.on('error', (err) => fail(`Không khởi động được service: ${err.
 
 waitReady().then((ok) => {
   if (ok) {
-    log(`Sẵn sàng: ${url}`);
+    log(`Service đang chạy (cổng ${port}). Mở thẳng ${url} sẽ KHÔNG có phiên: phải vào bằng liên kết khởi động có "?bootstrap=" dùng một lần.`);
     if (noBrowser) {
       printBootstrapUrl('Chế độ không tự mở trình duyệt.');
     } else {
