@@ -10,6 +10,7 @@ import { CommandRegistry, defineCommand } from "./commands.js";
 import { createDefaultProjectDeps } from "./projects/defaults.js";
 import type { ProjectModuleDeps } from "./projects/ports.js";
 import { createProjectCommands } from "./projects/projectCommands.js";
+import { taskCommands } from "./tasks/taskCommands.js";
 
 export const SYSTEM_EVENT_SOURCE = "system.diagnostics";
 
@@ -48,5 +49,6 @@ export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {
     pingCommand,
     ...createProjectCommands(options.projects ?? createDefaultProjectDeps()),
     ...agentCommands,
+    ...taskCommands,
   ]);
 }
