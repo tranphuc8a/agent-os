@@ -7,6 +7,8 @@ import {
   INITIAL_SNAPSHOT,
   type EventStreamSnapshot,
 } from "../../../src/client/features/events/eventStreamController.js";
+import DataTable from "../../../src/client/ui/DataTable.js";
+import { ArchiveConfirmBody, ArchiveConfirmModal, ARCHIVE_CANCEL_LABEL, ARCHIVE_CONFIRM_LABEL } from "../../../src/client/features/projects/ArchiveConfirmModal.js";
 import { InspectionResult } from "../../../src/client/features/projects/InspectionResult.js";
 import { ProjectDetailView, ARCHIVED_NOTICE_TEXT } from "../../../src/client/features/projects/ProjectDetailView.js";
 import { ProjectFilterForm } from "../../../src/client/features/projects/ProjectFilterForm.js";
@@ -16,6 +18,8 @@ import {
   EMPTY_TEXT,
   LIMIT_TEXT,
   LOADING_TEXT,
+  PROJECT_COLUMNS,
+  ProjectCard,
   ProjectListView,
   STALE_TEXT,
 } from "../../../src/client/features/projects/ProjectListView.js";
@@ -32,6 +36,7 @@ import { ARCHIVE_CONSEQUENCE_TEXT } from "../../../src/client/features/projects/
 import { EMPTY_FILTERS } from "../../../src/client/features/projects/projectsApi.js";
 import { MISSING_SESSION_TEXT } from "../../../src/client/features/session/sessionState.js";
 import type { Project, ProjectList } from "../../../src/shared/contracts/index.js";
+import { showAllColumns } from "./tableTestKit.js";
 import { makeDetail, makeInspection, makeProject, OTHER_ID, PROJECT_ID } from "./projectsTestKit.js";
 
 function html(element: React.ReactElement, url = "/projects"): string {
@@ -50,11 +55,18 @@ function list(state: LoadState<ProjectList>, filters = EMPTY_FILTERS): string {
   return html(<ProjectListView state={state} filters={filters} onRetry={() => undefined} />);
 }
 
+const PROJECT_COLUMNS_ALL = showAllColumns<Project>(PROJECT_COLUMNS);
+
+function table(projects: Project[]): string {
+  return html(<DataTable<Project> rows={projects} columns={PROJECT_COLUMNS_ALL} rowKey={(project) => project.projectId} />);
+}
+
 describe("ProjectListView", () => {
   it("shows a loading text before any data", () => {
     const out = list({ phase: "loading", data: null, error: null });
     expect(out).toContain(LOADING_TEXT);
-    expect(out).not.toContain("<table");
+    expect(out).toContain('aria-busy="true"');
+    expect(out).not.toContain("ant-table");
   });
 
   it("shows the empty state with guidance, and a different one when a filter is active", () => {
@@ -64,37 +76,53 @@ describe("ProjectListView", () => {
     expect(filtered).not.toContain(EMPTY_TEXT);
   });
 
-  it("renders an accessible table with caption, column headers and row headers", () => {
-    const out = list(
-      ready([
-        makeProject(),
-        makeProject({ projectId: OTHER_ID, name: "Bản nháp", lifecycle: "draft", accessibility: "invalid" }),
-      ]),
-    );
-    expect(out).toContain("<caption>2 project");
-    expect(out.match(/<th scope="col">/g)).toHaveLength(5);
-    expect(out.match(/<th scope="row">/g)).toHaveLength(2);
-    expect(out).toContain(`href="/projects?project=${PROJECT_ID}"`);
-    expect(out).toContain("/work/portal");
+  it("names the list as a labelled group with the count, and wraps both layouts in the same group", () => {
+    const out = list(ready([makeProject(), makeProject({ projectId: OTHER_ID, name: "Bản nháp" })]));
+    expect(out).toContain("2 project, sắp xếp theo thay đổi gần nhất");
+    expect(out).toContain('role="group" aria-label="Danh sách project"');
+    expect(out).toContain('aria-labelledby=');
   });
 
-  it("labels lifecycle and workspace access in words with a shape icon, never colour alone", () => {
-    const out = list(
-      ready([
-        makeProject(),
-        makeProject({ projectId: OTHER_ID, lifecycle: "draft", accessibility: "outside_granted_scope" }),
-      ]),
-    );
-    for (const text of ["Đang hoạt động", "Khả dụng", "Bản nháp", "Ngoài phạm vi được cấp"]) {
-      expect(out).toContain(`<span>${text}</span>`);
+  it("table layout has column headers, a row header and a link to the detail page", () => {
+    const out = table([
+      makeProject(),
+      makeProject({ projectId: OTHER_ID, name: "Bản nháp", lifecycle: "draft", accessibility: "invalid" }),
+    ]);
+    for (const column of ["Tên", "Đường dẫn workspace", "Vòng đời", "Truy cập workspace", "Kiểm tra lúc"]) {
+      expect(out).toContain(column);
     }
-    expect(out).toContain('aria-hidden="true">✓</span>');
-    expect(out).toContain('aria-hidden="true">▲</span>');
+    expect(out.match(/scope="col"/g)).toHaveLength(5);
+    expect(out.match(/scope="row"/g)).toHaveLength(2);
+    expect(out).toContain(`href="/projects?project=${PROJECT_ID}"`);
+    expect(out).toContain("/work/portal");
+    expect(out).toContain("projects-path");
+  });
+
+  it("labels lifecycle and workspace access in words with a status tag, never colour alone", () => {
+    const out = table([
+      makeProject(),
+      makeProject({ projectId: OTHER_ID, lifecycle: "draft", accessibility: "outside_granted_scope" }),
+    ]);
+    for (const text of ["Đang hoạt động", "Khả dụng", "Bản nháp", "Ngoài phạm vi được cấp"]) {
+      expect(out).toContain(text);
+    }
+    expect(out).toContain("ui-status-tag--success");
+    expect(out).toContain("ui-status-tag--warning");
+    expect(out).toContain('aria-hidden="true"');
+  });
+
+  it("card layout (< md) carries the same facts: name link, both tags, path and check time", () => {
+    const out = html(<ProjectCard project={makeProject()} />);
+    expect(out).toContain("Cổng thông tin");
+    expect(out).toContain(`href="/projects?project=${PROJECT_ID}"`);
+    expect(out).toContain("Đang hoạt động");
+    expect(out).toContain("Khả dụng");
+    expect(out).toContain("/work/portal");
+    expect(out).toContain("Kiểm tra lúc");
   });
 
   it("shows the time of the last workspace check", () => {
-    const out = list(ready([makeProject()]));
-    expect(out).toContain('<time dateTime="2026-12-05T08:00:00.000Z">');
+    expect(table([makeProject()])).toContain('<time dateTime="2026-12-05T08:00:00.000Z">');
   });
 
   it("shows an alert with a retry button for a network error and no table", () => {
@@ -102,14 +130,14 @@ describe("ProjectListView", () => {
     expect(out).toContain('role="alert"');
     expect(out).toContain(MESSAGES.network);
     expect(out).toContain("Thử lại");
-    expect(out).not.toContain("<table");
+    expect(out).not.toContain("ant-table");
   });
 
-  it("keeps stale rows visible and says they may be outdated when a refresh fails", () => {
+  it("keeps the list on screen and says it may be outdated when a refresh fails", () => {
     const base = ready([makeProject()]);
     const out = list({ phase: "error", data: base.data, error: failure() });
     expect(out).toContain(STALE_TEXT);
-    expect(out).toContain("Cổng thông tin");
+    expect(out).toContain("1 project, sắp xếp theo thay đổi gần nhất");
   });
 
   it("shows the session guidance instead of a vague error when there is no session", () => {
@@ -131,10 +159,11 @@ describe("ProjectFilterForm", () => {
   it("has labelled search and lifecycle controls and is a search landmark", () => {
     const out = html(<ProjectFilterForm applied={EMPTY_FILTERS} onApply={() => undefined} />);
     expect(out).toContain('role="search"');
-    expect(out).toContain('<label for="project-search">');
-    expect(out).toContain('<label for="project-lifecycle">');
+    expect(out).toMatch(/<label[^>]*for="project-search"[^>]*>/);
+    expect(out).toMatch(/<label[^>]*for="project-lifecycle"[^>]*>/);
+    expect(out).toContain("Tìm theo tên hoặc metadata");
     expect(out).toContain("Tất cả vòng đời");
-    expect(out).toContain("Đã lưu trữ");
+    expect(out).toContain('aria-label="Tìm và lọc project"');
   });
 });
 
@@ -145,10 +174,10 @@ describe("ProjectFormFields", () => {
     const out = html(
       <ProjectFormFields idPrefix="t" values={values} errors={{}} disabled={false} onChange={() => undefined} nextRowId={() => "x"} />,
     );
-    expect(out).toContain('<label for="t-name">Tên project</label>');
-    expect(out).toContain('<label for="t-path">Đường dẫn workspace</label>');
-    expect(out).toContain('<label for="t-meta-key-a">Khóa 1</label>');
-    expect(out).toContain('<label for="t-meta-value-b">Giá trị 2</label>');
+    expect(out).toMatch(/<label[^>]*for="t-name"[^>]*>Tên project<\/label>/);
+    expect(out).toMatch(/<label[^>]*for="t-path"[^>]*>Đường dẫn workspace<\/label>/);
+    expect(out).toMatch(/<label[^>]*for="t-meta-key-a"[^>]*>Khóa 1<\/label>/);
+    expect(out).toMatch(/<label[^>]*for="t-meta-value-b"[^>]*>Giá trị 2<\/label>/);
     expect(out).toContain("Xóa cặp 1");
     expect(out).toContain("Thêm cặp khóa/giá trị");
     expect(out).toContain("<legend>Metadata (tùy chọn)</legend>");
@@ -167,9 +196,9 @@ describe("ProjectFormFields", () => {
       />,
     );
     expect(out).toContain('aria-describedby="t-name-error"');
-    expect(out).toContain('<p id="t-name-error" class="projects-error">Lỗi: Hãy nhập tên project.</p>');
+    expect(out).toContain("ant-form-item-has-error");
     expect(out).toContain('aria-describedby="t-path-hint t-path-error"');
-    expect(out).toContain('<p id="t-path-error" class="projects-error">Lỗi: Sai đường dẫn</p>');
+    expect(out).toContain('id="t-meta-error"');
     expect(out).toContain('aria-describedby="t-meta-hint t-meta-error"');
     expect(out).toContain('aria-invalid="true"');
   });
@@ -178,7 +207,7 @@ describe("ProjectFormFields", () => {
     const out = html(
       <ProjectFormFields idPrefix="t" values={values} errors={{}} disabled={false} onChange={() => undefined} nextRowId={() => "x"} />,
     );
-    expect(out).not.toContain("projects-error");
+    expect(out).not.toContain("-error");
     expect(out).not.toContain("aria-invalid");
   });
 });
@@ -230,13 +259,13 @@ function detail(overrides: Partial<Project> = {}): string {
 describe("ProjectDetailView", () => {
   it("shows name, badges, facts, evidence, metadata and all three actions for an active project", () => {
     const out = detail();
-    expect(out).toContain("<h2");
+    expect(out).toMatch(/<h2[^>]*id="project-detail-heading"[^>]*tabindex="-1"/);
     expect(out).toContain("Cổng thông tin");
     expect(out).toContain("Đủ điều kiện chạy agent");
     expect(out).toContain("/work/portal");
     expect(out).toContain("filesystem.inspection");
     expect(out).toContain("Đã xác minh");
-    expect(out).toContain("<dt>team</dt>");
+    expect(out).toContain(">team<");
     for (const label of ["Sửa thông tin", "Kiểm tra lại workspace", "Lưu trữ"]) expect(out).toContain(label);
     expect(out).toContain("← Quay lại danh sách project");
   });
@@ -261,7 +290,7 @@ describe("ProjectDetailView", () => {
       />,
     );
     expect(out).toContain("quyền truy cập workspace đã bị thu hồi");
-    expect(out).toContain("<dd>Đã thu hồi</dd>");
+    expect(out).toContain(">Đã thu hồi<");
   });
 
   it("an archived project is read-only: notice, no edit, validate or archive controls", () => {
@@ -272,9 +301,9 @@ describe("ProjectDetailView", () => {
     expect(out).toContain("/work/portal");
   });
 
-  it("does not show the archive confirmation until requested", () => {
+  it("does not show the archive confirmation until requested, and the archive button announces a dialog", () => {
     expect(detail()).not.toContain(ARCHIVE_CONSEQUENCE_TEXT);
-    expect(detail()).toContain('aria-controls="archive-confirm"');
+    expect(detail()).toContain('aria-haspopup="dialog"');
   });
 
   it("renders no metadata text for an empty metadata object", () => {
@@ -284,10 +313,34 @@ describe("ProjectDetailView", () => {
 
 const stream = (overrides: Partial<EventStreamSnapshot> = {}): EventStreamSnapshot => ({ ...INITIAL_SNAPSHOT, ...overrides });
 
+describe("ArchiveConfirmModal", () => {
+  it("states the consequence (grant revoked, nothing deleted) and has explicit confirm and cancel wording", () => {
+    const out = html(<ArchiveConfirmBody />);
+    expect(out).toContain(ARCHIVE_CONSEQUENCE_TEXT);
+    expect(out).toContain("THU HỒI");
+    expect(ARCHIVE_CONFIRM_LABEL).toBe("Xác nhận lưu trữ");
+    expect(ARCHIVE_CANCEL_LABEL).toBe("Hủy");
+  });
+
+  it("renders nothing while closed", () => {
+    const out = html(
+      <ArchiveConfirmModal
+        open={false}
+        projectName="X"
+        pending={null}
+        onConfirm={() => undefined}
+        onCancel={() => undefined}
+        onClosed={() => undefined}
+      />,
+    );
+    expect(out).toBe("");
+  });
+});
+
 describe("ProjectsPage", () => {
   it("renders the heading, filter, loading state and the create form on the list route", () => {
     const out = html(<ProjectsPage stream={stream({ status: "open" })} />);
-    expect(out).toContain("<h1>Dự án (Projects)</h1>");
+    expect(out).toMatch(/<h1[^>]*>Dự án \(Projects\)<\/h1>/);
     expect(out).toContain('role="search"');
     expect(out).toContain(LOADING_TEXT);
     expect(out).toContain("Tạo project mới");
@@ -308,7 +361,7 @@ describe("ProjectsPage", () => {
 describe("AppRoutes /projects", () => {
   it("replaces the placeholder with the real page", () => {
     const out = html(<AppRoutes />, "/projects");
-    expect(out).toContain("<h1>Dự án (Projects)</h1>");
+    expect(out).toMatch(/<h1[^>]*>Dự án \(Projects\)<\/h1>/);
     expect(out).not.toContain("trang giữ chỗ của bản demo D0");
   });
 });

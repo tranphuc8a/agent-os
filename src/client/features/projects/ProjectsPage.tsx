@@ -1,8 +1,13 @@
+import { ReloadOutlined } from "@ant-design/icons";
+import { Alert, Button, Flex } from "antd";
 import { useState } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import type { ShellContext } from "../../app/AppLayout.js";
+import { PageHeader } from "../../ui/PageHeader.js";
+import { LoadingBlock } from "../../ui/LoadingBlock.js";
 import type { EventStreamSnapshot } from "../events/eventStreamController.js";
 import { CreateProjectForm } from "./CreateProjectForm.js";
+import { LoadErrorAlert } from "./LoadErrorAlert.js";
 import { ProjectDetailView } from "./ProjectDetailView.js";
 import { ProjectFilterForm } from "./ProjectFilterForm.js";
 import { ProjectListView } from "./ProjectListView.js";
@@ -30,17 +35,21 @@ function ListScreen({ api, refreshToken, stream }: ScreenProps & { stream: Event
   );
   return (
     <>
-      <p className="lead">
-        Project gắn một thư mục workspace trên máy chạy backend. Chỉ project “Đang hoạt động” có workspace “Khả dụng”
-        mới có thể chạy agent.
-      </p>
-      <ProjectFilterForm applied={filters} onApply={setFilters} />
-      <div className="btn-row">
-        <button type="button" className="btn btn--secondary" onClick={remote.reload}>Làm mới</button>
-      </div>
-      {stream.status === "open" ? null : <p className="notice" role="status">{STREAM_STALE_TEXT}</p>}
-      <ProjectListView state={remote.state} filters={filters} onRetry={remote.reload} />
-      <CreateProjectForm api={api} onCreated={remote.reload} />
+      <PageHeader
+        title="Dự án (Projects)"
+        description="Project gắn một thư mục workspace trên máy chạy backend. Chỉ project “Đang hoạt động” có workspace “Khả dụng” mới có thể chạy agent."
+        actions={
+          <Button icon={<ReloadOutlined aria-hidden />} onClick={remote.reload}>
+            Làm mới
+          </Button>
+        }
+      />
+      <Flex vertical gap={16}>
+        <ProjectFilterForm applied={filters} onApply={setFilters} />
+        {stream.status === "open" ? null : <Alert type="warning" showIcon role="status" title={STREAM_STALE_TEXT} />}
+        <ProjectListView state={remote.state} filters={filters} onRetry={remote.reload} />
+        <CreateProjectForm api={api} onCreated={remote.reload} />
+      </Flex>
     </>
   );
 }
@@ -50,31 +59,34 @@ function DetailScreen({ api, refreshToken, projectId }: ScreenProps & { projectI
   const { state } = remote;
   return (
     <>
-      {state.phase === "loading" && state.data === null ? (
-        <p className="muted" role="status">{DETAIL_LOADING_TEXT}</p>
-      ) : null}
-      {state.phase === "error" ? (
-        <div role="alert" className="result result--error">
-          <p>{describeProjectError(state.error)}</p>
-          {isNotFound(state.error) ? <p>{NOT_FOUND_HINT}</p> : null}
-          {state.data === null ? null : <p>{DETAIL_STALE_TEXT}</p>}
-          {state.error.kind === "session_required" || isNotFound(state.error) ? null : (
-            <button type="button" className="btn btn--secondary" onClick={remote.reload}>Thử lại</button>
-          )}
-        </div>
-      ) : null}
-      {state.data === null && state.phase === "error" && isNotFound(state.error) ? (
-        <p><Link to={PROJECTS_ROUTE}>← Quay lại danh sách project</Link></p>
-      ) : null}
-      {state.data === null ? null : (
-        <ProjectDetailView
-          key={state.data.project.projectId}
-          detail={state.data}
-          api={api}
-          onChanged={remote.apply}
-          onReload={remote.reload}
-        />
-      )}
+      <PageHeader title="Dự án (Projects)" />
+      <Flex vertical gap={16}>
+        {state.phase === "loading" && state.data === null ? <LoadingBlock label={DETAIL_LOADING_TEXT} /> : null}
+        {state.phase === "error" ? (
+          <LoadErrorAlert
+            message={describeProjectError(state.error)}
+            extra={
+              <>
+                {isNotFound(state.error) ? <p>{NOT_FOUND_HINT}</p> : null}
+                {state.data === null ? null : <p>{DETAIL_STALE_TEXT}</p>}
+              </>
+            }
+            onRetry={state.error.kind === "session_required" || isNotFound(state.error) ? undefined : remote.reload}
+          />
+        ) : null}
+        {state.data === null && state.phase === "error" && isNotFound(state.error) ? (
+          <p><Link to={PROJECTS_ROUTE}>← Quay lại danh sách project</Link></p>
+        ) : null}
+        {state.data === null ? null : (
+          <ProjectDetailView
+            key={state.data.project.projectId}
+            detail={state.data}
+            api={api}
+            onChanged={remote.apply}
+            onReload={remote.reload}
+          />
+        )}
+      </Flex>
     </>
   );
 }
@@ -90,8 +102,7 @@ export function ProjectsPage({ stream, api = projectsApi }: ProjectsPageProps) {
   const projectId = params.get(PROJECT_QUERY_PARAM);
   const refreshToken = useProjectEventRefresh(stream.events);
   return (
-    <article className="page projects-page">
-      <h1>Dự án (Projects)</h1>
+    <article className="projects-page">
       {projectId === null || projectId === "" ? (
         <ListScreen api={api} refreshToken={refreshToken} stream={stream} />
       ) : (

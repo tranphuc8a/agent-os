@@ -1,4 +1,5 @@
-import type { FormEvent, ReactNode } from "react";
+import { Alert, Button, Col, Form, Input, Radio, Row, Select, Space } from "antd";
+import type { ReactNode } from "react";
 import {
   AGENT_INSTRUCTIONS_MAX_LENGTH,
   AGENT_MODEL_MAX_LENGTH,
@@ -8,7 +9,6 @@ import {
   AGENT_RUNTIME_ID_MAX_LENGTH,
 } from "../../../shared/contracts/index.js";
 import type { AgentFormField, AgentFormValues, FieldErrors, ProjectOption } from "./agentsView.js";
-import "./agents.css";
 
 export const FORM_MESSAGE_ID = "agent-form-message";
 export const fieldId = (field: AgentFormField): string => `agent-field-${field}`;
@@ -17,11 +17,7 @@ const hintId = (field: AgentFormField): string => `${fieldId(field)}-hint`;
 
 export type FormMessage = { tone: "ok" | "error" | "info"; text: string };
 
-function messageClass(message: FormMessage | null): string {
-  if (message === null) return "visually-hidden";
-  if (message.tone === "error") return "result result--error";
-  return message.tone === "ok" ? "result result--ok" : "notice";
-}
+const ALERT_TYPES = { ok: "success", error: "error", info: "info" } as const;
 
 type Props = {
   mode: "create" | "edit";
@@ -52,34 +48,30 @@ function Field({ field, label, errors, hint, required = false, children }: Field
     .filter((id) => id !== undefined)
     .join(" ");
   return (
-    <div className="form-field">
-      <label htmlFor={fieldId(field)}>
-        {label}
-        {required ? <span className="form-field__required"> (bắt buộc)</span> : null}
-      </label>
-      {hint === undefined ? null : <p className="form-field__hint" id={hintId(field)}>{hint}</p>}
+    <Form.Item
+      htmlFor={fieldId(field)}
+      label={
+        <span>
+          {label}
+          {required ? <span className="ui-muted">{" (bắt buộc)"}</span> : null}
+        </span>
+      }
+      validateStatus={error === undefined ? undefined : "error"}
+      help={error === undefined ? undefined : <span id={errorId(field)}>Lỗi: {error}</span>}
+      extra={hint === undefined ? undefined : <span id={hintId(field)}>{hint}</span>}
+    >
       {children(describedBy === "" ? undefined : describedBy, error !== undefined)}
-      {error === undefined ? null : (
-        <p className="form-field__error" id={errorId(field)}>
-          <span aria-hidden="true">✕ </span>Lỗi: {error}
-        </p>
-      )}
-    </div>
+    </Form.Item>
   );
 }
 
 export function AgentForm(props: Props) {
   const { mode, values, errors, projects, projectsNote, busy, message, submitLabel, onChange, onSubmit, onCancel } = props;
 
-  function submit(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    onSubmit();
-  }
-
   const text = (field: AgentFormField, maxLength: number, label: string, extra: { required?: boolean; hint?: string } = {}) => (
     <Field field={field} label={label} errors={errors} hint={extra.hint} required={extra.required ?? false}>
       {(describedBy, invalid) => (
-        <input
+        <Input
           id={fieldId(field)}
           type="text"
           value={values[field]}
@@ -89,24 +81,34 @@ export function AgentForm(props: Props) {
           aria-invalid={invalid}
           aria-describedby={describedBy}
           disabled={busy}
-          onChange={(event) => { onChange(field, event.target.value); }}
+          onChange={(event) => {
+            onChange(field, event.target.value);
+          }}
         />
       )}
     </Field>
   );
 
   return (
-    <form className="agent-form" onSubmit={submit} noValidate aria-busy={busy}>
-      <p
+    <Form layout="vertical" noValidate aria-busy={busy} onFinish={onSubmit}>
+      <div
         id={FORM_MESSAGE_ID}
         tabIndex={-1}
-        className={messageClass(message)}
+        className="agents-message"
         role={message?.tone === "error" ? "alert" : "status"}
       >
-        {message?.text ?? ""}
-      </p>
+        {message === null ? null : <Alert type={ALERT_TYPES[message.tone]} showIcon role="none" title={message.text} />}
+      </div>
 
-      {text("name", AGENT_NAME_MAX_LENGTH, "Tên agent", { required: true })}
+      <Row gutter={[16, 0]}>
+        <Col xs={24} md={12}>{text("name", AGENT_NAME_MAX_LENGTH, "Tên agent", { required: true })}</Col>
+        <Col xs={24} md={12}>
+          {text("runtimeId", AGENT_RUNTIME_ID_MAX_LENGTH, "Runtime", {
+            required: true,
+            hint: "Mã runtime, ví dụ tên runtime đã phát hiện.",
+          })}
+        </Col>
+      </Row>
 
       <Field
         field="roleDescription"
@@ -115,7 +117,7 @@ export function AgentForm(props: Props) {
         hint={mode === "create" ? "Agent kích hoạt ngay bắt buộc có vai trò; bản nháp có thể để trống." : undefined}
       >
         {(describedBy, invalid) => (
-          <textarea
+          <Input.TextArea
             id={fieldId("roleDescription")}
             rows={3}
             value={values.roleDescription}
@@ -123,7 +125,9 @@ export function AgentForm(props: Props) {
             aria-invalid={invalid}
             aria-describedby={describedBy}
             disabled={busy}
-            onChange={(event) => { onChange("roleDescription", event.target.value); }}
+            onChange={(event) => {
+              onChange("roleDescription", event.target.value);
+            }}
           />
         )}
       </Field>
@@ -135,7 +139,7 @@ export function AgentForm(props: Props) {
         hint="Nhiều dòng. Agent đang bật bắt buộc có chỉ dẫn."
       >
         {(describedBy, invalid) => (
-          <textarea
+          <Input.TextArea
             id={fieldId("instructions")}
             rows={10}
             value={values.instructions}
@@ -143,77 +147,76 @@ export function AgentForm(props: Props) {
             aria-invalid={invalid}
             aria-describedby={describedBy}
             disabled={busy}
-            onChange={(event) => { onChange("instructions", event.target.value); }}
+            onChange={(event) => {
+              onChange("instructions", event.target.value);
+            }}
           />
         )}
       </Field>
 
-      {text("runtimeId", AGENT_RUNTIME_ID_MAX_LENGTH, "Runtime", { required: true, hint: "Mã runtime, ví dụ tên runtime đã phát hiện." })}
-      {text("model", AGENT_MODEL_MAX_LENGTH, "Model (tùy chọn)")}
-      {text("outputFormat", AGENT_OUTPUT_FORMAT_MAX_LENGTH, "Định dạng đầu ra (tùy chọn)")}
+      <Row gutter={[16, 0]}>
+        <Col xs={24} md={12}>{text("model", AGENT_MODEL_MAX_LENGTH, "Model (tùy chọn)")}</Col>
+        <Col xs={24} md={12}>{text("outputFormat", AGENT_OUTPUT_FORMAT_MAX_LENGTH, "Định dạng đầu ra (tùy chọn)")}</Col>
+      </Row>
 
-      <Field field="defaultProjectId" label="Project mặc định (tùy chọn)" errors={errors} hint={projectsNote}>
-        {(describedBy, invalid) => (
-          <select
-            id={fieldId("defaultProjectId")}
-            value={values.defaultProjectId}
-            aria-invalid={invalid}
-            aria-describedby={describedBy}
-            disabled={busy}
-            onChange={(event) => { onChange("defaultProjectId", event.target.value); }}
-          >
-            <option value="">(Không chọn)</option>
-            {projects.map((project) => (
-              <option key={project.projectId} value={project.projectId} disabled={project.disabled}>
-                {project.label}
-              </option>
-            ))}
-          </select>
-        )}
-      </Field>
+      <Row gutter={[16, 0]}>
+        <Col xs={24} md={12}>
+          <Field field="defaultProjectId" label="Project mặc định (tùy chọn)" errors={errors} hint={projectsNote}>
+            {(describedBy, invalid) => (
+              <Select
+                id={fieldId("defaultProjectId")}
+                value={values.defaultProjectId}
+                aria-invalid={invalid}
+                aria-describedby={describedBy}
+                disabled={busy}
+                onChange={(value: string) => {
+                  onChange("defaultProjectId", value);
+                }}
+                options={[
+                  { value: "", label: "(Không chọn)" },
+                  ...projects.map((project) => ({
+                    value: project.projectId,
+                    label: project.label,
+                    disabled: project.disabled,
+                  })),
+                ]}
+              />
+            )}
+          </Field>
+        </Col>
+      </Row>
 
       {mode === "create" ? (
-        <fieldset className="form-field" aria-describedby={errors.lifecycle === undefined ? undefined : errorId("lifecycle")}>
+        <fieldset className="agents-fieldset" aria-describedby={errors.lifecycle === undefined ? undefined : errorId("lifecycle")}>
           <legend>Trạng thái khi tạo</legend>
-          <label className="form-choice">
-            <input
-              type="radio"
-              name="agent-create-lifecycle"
-              id={fieldId("lifecycle")}
-              checked={values.lifecycle === "draft"}
-              disabled={busy}
-              onChange={() => { onChange("lifecycle", "draft"); }}
-            />
-            Bản nháp
-          </label>
-          <label className="form-choice">
-            <input
-              type="radio"
-              name="agent-create-lifecycle"
-              checked={values.lifecycle === "active"}
-              disabled={busy}
-              onChange={() => { onChange("lifecycle", "active"); }}
-            />
-            Kích hoạt ngay
-          </label>
+          <Radio.Group
+            value={values.lifecycle}
+            disabled={busy}
+            onChange={(event) => {
+              onChange("lifecycle", String(event.target.value));
+            }}
+          >
+            <Space wrap>
+              <Radio id={fieldId("lifecycle")} name="agent-create-lifecycle" value="draft">Bản nháp</Radio>
+              <Radio name="agent-create-lifecycle" value="active">Kích hoạt ngay</Radio>
+            </Space>
+          </Radio.Group>
           {errors.lifecycle === undefined ? null : (
-            <p className="form-field__error" id={errorId("lifecycle")}>
-              <span aria-hidden="true">✕ </span>Lỗi: {errors.lifecycle}
-            </p>
+            <p className="agents-error" id={errorId("lifecycle")}>Lỗi: {errors.lifecycle}</p>
           )}
         </fieldset>
       ) : null}
 
-      <div className="btn-row">
-        <button type="submit" className="btn" disabled={busy}>
+      <Space wrap>
+        <Button type="primary" htmlType="submit" loading={busy} disabled={busy}>
           {busy ? "Đang lưu…" : submitLabel}
-        </button>
+        </Button>
         {onCancel === undefined ? null : (
-          <button type="button" className="btn btn--secondary" disabled={busy} onClick={onCancel}>
+          <Button disabled={busy} onClick={onCancel}>
             Hủy
-          </button>
+          </Button>
         )}
-      </div>
-    </form>
+      </Space>
+    </Form>
   );
 }

@@ -1,36 +1,47 @@
+import { SafetyCertificateOutlined } from "@ant-design/icons";
+import { Alert, Button, Checkbox, Flex, Space, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import type { AgentCompatibilityResult, AgentConfig } from "../../../shared/contracts/index.js";
 import type { ApiClientError } from "../../api/client.js";
+import { SectionCard } from "../../ui/SectionCard.js";
 import type { AgentsApi, RequiredCapabilities } from "./agentsApi.js";
-import { describeCompatibility, EVIDENCE_STATUS_LABELS, formatDateTime } from "./agentsView.js";
-import "./agents.css";
+import { COMPATIBILITY_ALERT_TYPES, describeCompatibility, EVIDENCE_STATUS_LABELS, formatDateTime } from "./agentsView.js";
 
 export function CompatibilityVerdict({ result }: { result: AgentCompatibilityResult }) {
   const view = describeCompatibility(result);
   return (
-    <div className={`agent-verdict agent-verdict--${view.tone}`}>
-      <p className="agent-verdict__label">
-        <span aria-hidden="true">{view.icon} </span>
-        Kết luận cho runtime <code>{result.runtimeId}</code>: <strong>{view.label}</strong>
-      </p>
-      <p>{view.summary}</p>
-      <p>
-        <span className="muted">Lý do từ backend: </span>
-        {result.reason === "" ? "Backend không nêu lý do." : result.reason}
-      </p>
-      {result.evidence.length === 0 ? (
-        <p className="muted">Không có bằng chứng đính kèm.</p>
-      ) : (
-        <ul>
-          {result.evidence.map((evidence, index) => (
-            <li key={`${evidence.source}-${String(index)}`}>
-              {EVIDENCE_STATUS_LABELS[evidence.status]}: {evidence.source},{" "}
-              <time dateTime={evidence.occurredAt}>{formatDateTime(evidence.occurredAt)}</time>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
+    <Alert
+      className={`agent-verdict agent-verdict--${view.tone}`}
+      type={COMPATIBILITY_ALERT_TYPES[view.tone]}
+      showIcon
+      role="group"
+      title={
+        <>
+          Kết luận cho runtime <code>{result.runtimeId}</code>: <strong>{view.label}</strong>
+        </>
+      }
+      description={
+        <Flex vertical gap={8}>
+          <span>{view.summary}</span>
+          <span>
+            <span className="ui-muted">Lý do từ backend: </span>
+            {result.reason === "" ? "Backend không nêu lý do." : result.reason}
+          </span>
+          {result.evidence.length === 0 ? (
+            <span className="ui-muted">Không có bằng chứng đính kèm.</span>
+          ) : (
+            <ul className="ui-plain-list">
+              {result.evidence.map((evidence, index) => (
+                <li key={`${evidence.source}-${String(index)}`}>
+                  {EVIDENCE_STATUS_LABELS[evidence.status]}: {evidence.source},{" "}
+                  <time dateTime={evidence.occurredAt}>{formatDateTime(evidence.occurredAt)}</time>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Flex>
+      }
+    />
   );
 }
 
@@ -65,36 +76,45 @@ export function CompatibilityPanel({ api, agent }: { api: AgentsApi; agent: Agen
   }
 
   return (
-    <section className="card" aria-labelledby="agent-compat-heading">
-      <h3 id="agent-compat-heading">Tương thích runtime</h3>
-      <p className="muted">
-        Backend kiểm tra runtime <code>{agent.runtimeId}</code> của bản agent đã lưu. Khi chưa có bằng chứng, kết quả là
-        &quot;Chưa xác định&quot;, không phải đạt.
-      </p>
-      <fieldset className="form-field">
-        <legend>Khả năng cần có</legend>
-        {CAPABILITY_LABELS.map(({ key, label }) => (
-          <label key={key} className="form-choice">
-            <input
-              type="checkbox"
-              checked={required[key]}
-              disabled={state.status === "loading"}
-              onChange={(event) => { setRequired({ ...required, [key]: event.target.checked }); }}
-            />
-            {label}
-          </label>
-        ))}
-        {noneSelected ? <p className="form-field__hint">Hãy chọn ít nhất một khả năng.</p> : null}
-      </fieldset>
-      <div className="btn-row">
-        <button type="button" className="btn btn--secondary" disabled={noneSelected || state.status === "loading"} onClick={run}>
-          {state.status === "loading" ? "Đang kiểm tra…" : "Kiểm tra bằng chứng runtime"}
-        </button>
-      </div>
-      <div ref={resultRef} tabIndex={-1} aria-live="polite">
-        {state.status === "done" ? <CompatibilityVerdict result={state.result} /> : null}
-        {state.status === "error" ? <p className="result result--error" role="alert">{state.error.message}</p> : null}
-      </div>
-    </section>
+    <SectionCard title="Tương thích runtime">
+      <Flex vertical gap={12}>
+        <Typography.Text type="secondary">
+          Backend kiểm tra runtime <code>{agent.runtimeId}</code> của bản agent đã lưu. Khi chưa có bằng chứng, kết quả là
+          &quot;Chưa xác định&quot;, không phải đạt.
+        </Typography.Text>
+        <fieldset className="agents-fieldset">
+          <legend>Khả năng cần có</legend>
+          <Space wrap size={[16, 4]}>
+            {CAPABILITY_LABELS.map(({ key, label }) => (
+              <Checkbox
+                key={key}
+                checked={required[key]}
+                disabled={state.status === "loading"}
+                onChange={(event) => {
+                  setRequired({ ...required, [key]: event.target.checked });
+                }}
+              >
+                {label}
+              </Checkbox>
+            ))}
+          </Space>
+          {noneSelected ? <p className="agents-hint">Hãy chọn ít nhất một khả năng.</p> : null}
+        </fieldset>
+        <div>
+          <Button
+            icon={<SafetyCertificateOutlined aria-hidden />}
+            disabled={noneSelected || state.status === "loading"}
+            loading={state.status === "loading"}
+            onClick={run}
+          >
+            {state.status === "loading" ? "Đang kiểm tra…" : "Kiểm tra bằng chứng runtime"}
+          </Button>
+        </div>
+        <div ref={resultRef} tabIndex={-1} aria-live="polite">
+          {state.status === "done" ? <CompatibilityVerdict result={state.result} /> : null}
+          {state.status === "error" ? <Alert type="error" showIcon role="alert" title={state.error.message} /> : null}
+        </div>
+      </Flex>
+    </SectionCard>
   );
 }

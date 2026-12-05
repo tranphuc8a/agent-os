@@ -1,77 +1,8 @@
-.agent-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.125rem 0.625rem;
-  border: 1px solid currentColor;
-  border-radius: 999px;
-  font-size: 0.875rem;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.agent-badge--draft {
-  color: var(--todo);
-  background: var(--todo-bg);
-  border-style: dashed;
-}
-
-.agent-badge--active {
-  color: var(--ok);
-  background: var(--ok-bg);
-}
-
-.agent-badge--disabled {
-  color: var(--wait);
-  background: var(--wait-bg);
-}
-
-.agent-badge--deleted {
-  color: var(--bad);
-  background: var(--bad-bg);
-  text-decoration: line-through;
-}
-
-.agents-page {
-  max-width: 64rem;
-}
-
-.agent-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.9375rem;
-}
-
-.agent-table th,
-.agent-table td {
-  padding: 0.375rem 0.625rem;
-  border-bottom: 1px solid var(--border);
-  text-align: left;
-  vertical-align: top;
-}
-
-.agent-table thead th {
-  color: var(--muted);
-  font-size: 0.875rem;
-}
-
-.agent-table__name {
-  font-weight: 700;
-}
-
-.agent-table__role {
-  max-width: 20rem;
-  overflow-wrap: anywhere;
-}
-
-.agent-table__row--selected {
-  background: var(--nav-active-bg);
-}
-
 .btn--small {
   padding: 0.25rem 0.625rem;
   font-size: 0.875rem;
 }
+
 
 .btn--danger {
   border-color: var(--bad);
@@ -79,13 +10,6 @@
   color: var(--bad-bg);
 }
 
-.agent-filters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 0.5rem 1rem;
-  margin-bottom: 0.75rem;
-}
 
 .form-field {
   display: block;
@@ -94,12 +18,14 @@
   border: 0;
 }
 
+
 .form-field label,
 .form-field legend {
   display: block;
   margin-bottom: 0.25rem;
   font-weight: 600;
 }
+
 
 .form-field input[type="text"],
 .form-field input[type="search"],
@@ -115,14 +41,17 @@
   font: inherit;
 }
 
+
 .form-field textarea {
   resize: vertical;
 }
+
 
 .form-field [aria-invalid="true"] {
   border-color: var(--bad);
   border-width: 2px;
 }
+
 
 .form-field__required,
 .form-field__hint {
@@ -131,9 +60,11 @@
   font-weight: 400;
 }
 
+
 .form-field__hint {
   margin: 0 0 0.25rem;
 }
+
 
 .form-field__error {
   margin: 0.25rem 0 0;
@@ -141,12 +72,14 @@
   font-weight: 600;
 }
 
+
 .form-choice {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   font-weight: 400;
 }
+
 
 .result--ok {
   padding: 0.5rem 0.75rem;
@@ -157,22 +90,72 @@
   font-weight: 600;
 }
 
-.agent-actions {
-  margin-bottom: 0.75rem;
+/* Agents page on antd (ADR 0011): only what antd does not give. The rules above are legacy classes still used by Tasks and Runtime. */
+.agents-page {
+  --agents-error: #a8071a;
 }
 
-.agent-facts dt {
-  margin-top: 0.5rem;
-  color: var(--muted);
-  font-size: 0.875rem;
+@media (prefers-color-scheme: dark) {
+  .agents-page {
+    --agents-error: #ff7875;
+  }
 }
 
-.agent-facts dd {
+.agents-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.agents-role {
+  display: block;
+  max-width: 24rem;
+  overflow-wrap: anywhere;
+}
+
+.agents-message:not(:empty) {
+  margin-bottom: 12px;
+}
+
+.agents-fieldset {
+  min-width: 0;
+  margin: 0 0 16px;
+  padding: 8px 16px 12px;
+  border: 1px solid var(--ant-color-border-secondary, #f0f0f0);
+  border-radius: var(--ant-border-radius, 6px);
+}
+
+.agents-fieldset legend {
+  width: auto;
   margin: 0;
+  padding: 0 4px;
+  border: 0;
+  color: var(--ant-color-text, #1f1f1f);
+  font-size: inherit;
+  font-weight: 600;
 }
 
-.agent-pre {
+.agents-page textarea.ant-input {
+  resize: vertical;
+}
+
+.agents-hint {
+  margin: 8px 0 0;
+  color: var(--ant-color-text-secondary, #595959);
+}
+
+.agents-error,
+.agents-page .ant-form-item-explain-error {
+  color: var(--agents-error);
+  font-weight: 600;
+}
+
+.agents-error {
+  margin: 8px 0 0;
+}
+
+.agents-pre {
   margin: 0;
+  max-width: 100%;
   max-height: 20rem;
   overflow: auto;
   white-space: pre-wrap;
@@ -180,41 +163,17 @@
   font: inherit;
 }
 
-.agent-verdict {
-  margin-top: 0.5rem;
-  padding: 0.5rem 0.75rem;
-  border: 2px solid var(--border);
-  border-radius: 6px;
+.agents-details > summary {
+  cursor: pointer;
+  margin-bottom: 8px;
 }
 
-.agent-verdict--compatible {
-  border-color: var(--ok);
-  background: var(--ok-bg);
+.agents-impact {
+  margin: 0 0 12px;
+  padding-inline-start: 20px;
 }
 
-.agent-verdict--incompatible {
-  border-color: var(--bad);
-  background: var(--bad-bg);
-}
-
-.agent-verdict--unknown {
-  border-style: dashed;
-  background: var(--wait-bg);
-}
-
-.agent-verdict__label {
-  margin: 0 0 0.25rem;
-}
-
-.agent-dialog {
-  max-width: 34rem;
-  padding: 1rem 1.25rem;
-  border: 2px solid var(--bad);
-  border-radius: 8px;
-  background: var(--surface);
-  color: var(--text);
-}
-
-.agent-dialog::backdrop {
-  background: rgb(0 0 0 / 55%);
+.agents-page [tabindex="-1"]:focus {
+  outline: 3px solid var(--ant-color-primary, #1f55c0);
+  outline-offset: 2px;
 }

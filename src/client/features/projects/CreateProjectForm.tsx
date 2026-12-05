@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { PlusOutlined } from "@ant-design/icons";
+import { Alert, Button, Form, Space } from "antd";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { CreateProjectData } from "../../../shared/contracts/index.js";
 import type { CommandIds } from "../../api/systemApi.js";
+import { SectionCard } from "../../ui/SectionCard.js";
 import { InspectionResult } from "./InspectionResult.js";
 import { ProjectFormFields, type FocusRequest } from "./ProjectFormFields.js";
 import {
@@ -35,9 +38,9 @@ export function CreateProjectForm({ api = projectsApi, onCreated }: CreateProjec
   const [focus, setFocus] = useState<{ target: FocusTarget; field: FocusRequest["field"]; nonce: number } | null>(null);
   const rowCounter = useRef(0);
   const lastAttempt = useRef<{ payload: string; ids: CommandIds } | null>(null);
-  const summaryRef = useRef<HTMLParagraphElement>(null);
+  const summaryRef = useRef<HTMLDivElement>(null);
   const outcomeRef = useRef<HTMLDivElement>(null);
-  const openRef = useRef<HTMLButtonElement>(null);
+  const openRef = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
 
   const nextRowId = (): string => {
     rowCounter.current += 1;
@@ -53,8 +56,7 @@ export function CreateProjectForm({ api = projectsApi, onCreated }: CreateProjec
     setFocus((previous) => ({ target, field, nonce: (previous?.nonce ?? 0) + 1 }));
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
+  async function submit(): Promise<void> {
     if (pending) return;
     setCreated(null);
     setFailure(null);
@@ -100,14 +102,20 @@ export function CreateProjectForm({ api = projectsApi, onCreated }: CreateProjec
       : describeInspectionOutcome(created.data.project, created.data.inspection, "created");
 
   return (
-    <section className="card" aria-labelledby="create-project-heading">
-      <h2 id="create-project-heading">Tạo project mới</h2>
+    <SectionCard title="Tạo project mới">
       {created === null || outcomeView === null ? null : (
         <div ref={outcomeRef} tabIndex={-1} role="status" className="projects-outcome">
-          <p className={outcomeView.tone === "ok" ? "result" : "result projects-warning"}>
-            {outcomeView.text}
-            {created.replayed ? " (Kết quả được phát lại từ lần gửi trước, không tạo thêm project.)" : ""}
-          </p>
+          <Alert
+            type={outcomeView.tone === "ok" ? "success" : "warning"}
+            showIcon
+            role="group"
+            title={
+              <>
+                {outcomeView.text}
+                {created.replayed ? " (Kết quả được phát lại từ lần gửi trước, không tạo thêm project.)" : ""}
+              </>
+            }
+          />
           <InspectionResult inspection={created.data.inspection} />
           <p>
             <Link to={projectDetailPath(created.data.project.projectId)}>Xem chi tiết project vừa tạo</Link>
@@ -115,10 +123,10 @@ export function CreateProjectForm({ api = projectsApi, onCreated }: CreateProjec
         </div>
       )}
       {open ? null : (
-        <button
+        <Button
           ref={openRef}
-          type="button"
-          className="btn"
+          type="primary"
+          icon={<PlusOutlined aria-hidden />}
           aria-expanded={false}
           aria-controls="create-project-form"
           onClick={() => {
@@ -127,18 +135,21 @@ export function CreateProjectForm({ api = projectsApi, onCreated }: CreateProjec
           }}
         >
           Mở biểu mẫu tạo project
-        </button>
+        </Button>
       )}
       {open ? (
-        <form
+        <Form
           id="create-project-form"
+          layout="vertical"
           noValidate
-          onSubmit={(event) => {
-            void submit(event);
+          onFinish={() => {
+            void submit();
           }}
         >
           {failure === null ? null : (
-            <p ref={summaryRef} tabIndex={-1} role="alert" className="result result--error">{failure}</p>
+            <div ref={summaryRef} tabIndex={-1} className="projects-summary">
+              <Alert type="error" showIcon role="alert" title={failure} />
+            </div>
           )}
           <ProjectFormFields
             idPrefix="create"
@@ -149,13 +160,11 @@ export function CreateProjectForm({ api = projectsApi, onCreated }: CreateProjec
             nextRowId={nextRowId}
             focusRequest={focus?.target === "field" ? { field: focus.field, nonce: focus.nonce } : null}
           />
-          <div className="btn-row">
-            <button type="submit" className="btn" disabled={pending}>
+          <Space wrap>
+            <Button type="primary" htmlType="submit" loading={pending} disabled={pending}>
               {pending ? "Đang tạo…" : "Tạo project"}
-            </button>
-            <button
-              type="button"
-              className="btn btn--secondary"
+            </Button>
+            <Button
               disabled={pending}
               onClick={() => {
                 setOpen(false);
@@ -166,10 +175,10 @@ export function CreateProjectForm({ api = projectsApi, onCreated }: CreateProjec
               }}
             >
               Đóng biểu mẫu
-            </button>
-          </div>
-        </form>
+            </Button>
+          </Space>
+        </Form>
       ) : null}
-    </section>
+    </SectionCard>
   );
 }

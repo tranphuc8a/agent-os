@@ -10,21 +10,22 @@ import {
   type WorkspaceReason,
 } from "../../../shared/contracts/index.js";
 import type { ApiClientError } from "../../api/client.js";
+import type { StatusTone } from "../../ui/StatusTag.js";
 import { MISSING_SESSION_TEXT } from "../session/sessionState.js";
 
 export type Tone = "ok" | "bad" | "wait" | "warn";
 
-/** `status--ok` etc. map to the existing connected/disconnected/checking tones plus `warn` from projects.css. */
-export function toneClass(tone: Tone): string {
+/** Maps a view-model tone to the shared StatusTag tone; the text label stays the primary signal. */
+export function toStatusTone(tone: Tone): StatusTone {
   switch (tone) {
     case "ok":
-      return "status--connected";
+      return "success";
     case "bad":
-      return "status--disconnected";
+      return "error";
     case "wait":
-      return "status--checking";
+      return "neutral";
     case "warn":
-      return "status--warn";
+      return "warning";
   }
 }
 
