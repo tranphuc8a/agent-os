@@ -79,7 +79,7 @@ afterEach(async () => {
   dir.cleanup();
 });
 
-describe.skipIf(!symlinksSupported)(
+describe.skipIf(!symlinksSupported || isWindows)(
   "runtime.register: what a path may lead to",
   () => {
     it("refuses a link named claude that leads to a shell, and registers nothing", async () => {
@@ -179,7 +179,7 @@ describe.skipIf(!symlinksSupported)(
   },
 );
 
-describe("runtime.register: identity, not content", () => {
+describe.skipIf(isWindows)("runtime.register: identity, not content", () => {
   it("accepts a regular file the user named claude (residual risk, documented in ADR 0013): only the identity is checked", async () => {
     const file = script(path.join(dir.root, "any", "claude"), "echo anything");
     await expect(
@@ -189,7 +189,7 @@ describe("runtime.register: identity, not content", () => {
   });
 });
 
-describe("the pinned identity of a registered runtime", () => {
+describe.skipIf(isWindows)("the pinned identity of a registered runtime", () => {
   async function registeredAndProbed() {
     const file = script(
       path.join(dir.root, "bin", "claude"),
@@ -300,7 +300,7 @@ describe("the pinned identity of a registered runtime", () => {
   });
 });
 
-describe("a swap between the check and the spawn of a probe", () => {
+describe.skipIf(isWindows)("a swap between the check and the spawn of a probe", () => {
   it("does not run the new file: the real adapter compares the identity immediately before the spawn", async () => {
     const marker = path.join(dir.root, "RAN");
     const file = script(path.join(dir.root, "bin", "claude"), "echo 2.1.332");

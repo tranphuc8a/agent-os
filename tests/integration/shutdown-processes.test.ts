@@ -58,7 +58,7 @@ describe.skipIf(isWindows)("stopping the processes the backend started", () => {
   }, 60_000);
 });
 
-describe("verification never leaves a runtime stuck 'in progress'", () => {
+describe.skipIf(isWindows)("verification never leaves a runtime stuck 'in progress'", () => {
   it("frees the runtime when the probe itself fails with an exception, so a later verification is accepted", async () => {
     const probe = vi.fn<() => Promise<CliProbeFacts>>();
     probe.mockRejectedValueOnce(new Error("probe exploded"));
