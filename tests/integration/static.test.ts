@@ -9,7 +9,9 @@ import { buildApp } from "../../src/server/http/app.js";
 
 const PORT = 4317;
 const HOST = `127.0.0.1:${PORT}`;
-const INDEX_HTML = '<!doctype html><html><body><div id="root"></div><!--INDEX_MARKER--></body></html>';
+const INDEX_HTML =
+  '<!doctype html><html><head><meta name="csp-nonce" content="__CSP_NONCE__" /></head>' +
+  '<body><div id="root"></div><!--INDEX_MARKER--></body></html>';
 const SECRET = "TOP-SECRET-OUTSIDE-CLIENT-DIR";
 
 let sandbox: string;
@@ -100,6 +102,63 @@ describe("static client", () => {
   });
 });
 
+describe("index.html style nonce (ADR 0011)", () => {
+  function nonceOf(res: { headers: Record<string, unknown>; body: string }): { header: string; body: string } {
+    const header = /style-src 'self' 'nonce-([A-Za-z0-9_-]+)'/.exec(String(res.headers["content-security-policy"]))?.[1];
+    const body = /<meta name="csp-nonce" content="([^"]*)"/.exec(res.body)?.[1];
+    if (header === undefined || body === undefined) throw new Error("nonce missing");
+    return { header, body };
+  }
+
+  it.each(["/", "/index.html", "/runs/123"])("binds %s to a header nonce equal to the HTML nonce", async (url) => {
+    const res = await (await start()).inject({ method: "GET", url, headers: html });
+    expect(res.statusCode).toBe(200);
+    const { header, body } = nonceOf(res);
+    expect(body).toBe(header);
+    expect(header).toHaveLength(22);
+    expect(res.body).not.toContain("__CSP_NONCE__");
+    expect(res.headers["cache-control"]).toBe("no-store");
+    const csp = String(res.headers["content-security-policy"]);
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).not.toContain("script-src");
+    expect(csp).not.toContain("unsafe-inline");
+  });
+
+  it("issues a different nonce for every response", async () => {
+    const instance = await start();
+    const seen = new Set<string>();
+    for (const url of ["/", "/", "/projects", "/projects", "/index.html"]) {
+      const res = await instance.inject({ method: "GET", url, headers: html });
+      seen.add(nonceOf(res).header);
+    }
+    expect(seen.size).toBe(5);
+  });
+
+  it("serves HEAD for the shell with the same CSP shape", async () => {
+    const res = await (await start()).inject({ method: "HEAD", url: "/", headers: html });
+    expect(res.statusCode).toBe(200);
+    expect(String(res.headers["content-security-policy"])).toMatch(/style-src 'self' 'nonce-[A-Za-z0-9_-]{22}'/);
+  });
+
+  it("does not touch static assets", async () => {
+    const res = await (await start()).inject({ method: "GET", url: "/assets/app-abc123.js", headers: { host: HOST } });
+    expect(res.body).toBe("console.log('asset');");
+    expect(res.headers["cache-control"]).toBe("public, max-age=31536000, immutable");
+    expect(String(res.headers["content-security-policy"])).not.toContain("nonce");
+  });
+
+  it("keeps the bootstrap redirect on / (302, no shell, no nonce)", async () => {
+    app = buildApp({ port: PORT, clientDir, bootstrapToken: "A".repeat(43) });
+    await app.ready();
+    const res = await app.inject({ method: "GET", url: `/?bootstrap=${"A".repeat(43)}`, headers: html });
+    expect(res.statusCode).toBe(302);
+    expect(res.headers["location"]).toBe("/");
+    expect(res.headers["set-cookie"]).toBeDefined();
+    expect(String(res.headers["content-security-policy"])).not.toContain("nonce");
+    expect(res.body).not.toContain("INDEX_MARKER");
+  });
+});
+
 describe("path traversal", () => {
   it.each([
     "/..%2fpackage.json",
@@ -126,6 +185,20 @@ describe("security headers and guards", () => {
       expect(res.headers["x-content-type-options"]).toBe("nosniff");
       expect(res.headers["referrer-policy"]).toBe("no-referrer");
       expect(res.headers["cross-origin-resource-policy"]).toBe("same-origin");
+      const csp = String(res.headers["content-security-policy"]);
+      expect(csp).toContain("default-src 'self'");
+      expect(csp).toContain("frame-ancestors 'none'");
+      expect(csp).toContain("base-uri 'none'");
+      expect(csp).toContain("object-src 'none'");
+      expect(csp).not.toContain("unsafe-inline");
+      expect(csp).not.toContain("unsafe-eval");
+    },
+  );
+
+  it.each(["/assets/app-abc123.js", "/api/health", "/api/unknown"])(
+    "keeps the nonce-free CSP on %s",
+    async (url) => {
+      const res = await (await start()).inject({ method: "GET", url, headers: html });
       expect(res.headers["content-security-policy"]).toBe(
         "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
       );
