@@ -1,0 +1,593 @@
+import { z } from "zod";
+import { evidenceRefSchema } from "./envelope.js";
+import { workspaceActionSchema } from "./projects.js";
+import { dependencyLifecycleSchema, taskLifecycleSchema } from "./tasks.js";
+
+/**
+ * MOD-07 (Workflow & Orchestration), step 7a: definitions with versions, the plan preview, the user's confirmation, the
+ * immutable snapshot and a queued run. Writes are named commands on POST /api/commands/:operation; reads are GET
+ * routes; the plan is a computation (POST body, nothing is stored). The browser never sends a run id, snapshot id,
+ * state, timestamp or evidence: the server assigns them (ADR 0015).
+ */
+export const WORKFLOW_CREATE = "workflow.create";
+export const WORKFLOW_UPDATE = "workflow.update";
+export const WORKFLOW_ARCHIVE = "workflow.archive";
+export const WORKFLOW_RUN_START = "workflow.run.start";
+/** Name of the read-only plan computation (`POST WORKFLOW_PLAN_PATH`); it is not a command and stores nothing. */
+export const WORKFLOW_RUN_PLAN = "workflow.run.plan";
+
+export const WORKFLOWS_PATH = "/api/workflows";
+export const WORKFLOW_PLAN_PATH = "/api/workflow-plans";
+export const RUNS_PATH = "/api/runs";
+
+/** Owner `source` of MOD-07 domain events and of the evidence the orchestration owner recorded. */
+export const ORCHESTRATION_EVENT_SOURCE = "orchestration";
+
+export const WORKFLOW_NAME_MAX_LENGTH = 200;
+export const WORKFLOW_DESCRIPTION_MAX_LENGTH = 2000;
+export const WORKFLOW_GOAL_MAX_LENGTH = 2000;
+export const WORKFLOW_NODE_TITLE_MAX_LENGTH = 200;
+export const WORKFLOW_MAX_NODES = 100;
+export const WORKFLOW_MAX_EDGES = 500;
+export const WORKFLOW_MAX_AGENTS = 50;
+export const WORKFLOW_NODE_KEY_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
+
+/**
+ * Hard safety ceiling for `concurrencyLimit`: the most live sessions one run may ever be allowed on a single-user local
+ * machine. It is a CAP, not a default: no value is ever chosen for the user, and a value above it is rejected.
+ */
+export const RUN_CONCURRENCY_HARD_CEILING = 16;
+/** Cap for `retryPolicy.maxRetriesPerNode` (0 = the user chose "no retry"; it is never filled in). */
+export const RUN_MAX_RETRIES_CEILING = 10;
+/** Bounds of the optional run time limit. Absent = the user configured none (stored as null). */
+export const RUN_TIME_LIMIT_MIN_MS = 60_000;
+export const RUN_TIME_LIMIT_MAX_MS = 7 * 24 * 60 * 60 * 1000;
+export const RUN_GOAL_MAX_LENGTH = 2000;
+export const ORCHESTRATION_LIST_DEFAULT_LIMIT = 50;
+export const ORCHESTRATION_LIST_MAX_LIMIT = 200;
+export const RUN_REASON_MAX_LENGTH = 500;
+
+/** Run states (docs/spec.md §8.1, contracts.md); codes use snake_case like the other enums. */
+export const RUN_STATES = [
+  "queued",
+  "planning",
+  "running",
+  "waiting",
+  "awaiting_approval",
+  "blocked",
+  "paused",
+  "completed",
+  "failed",
+  "cancelled",
+] as const;
+export const runStateSchema = z.enum(RUN_STATES);
+export type RunState = z.infer<typeof runStateSchema>;
+export const RUN_TERMINAL_STATES: readonly RunState[] = ["completed", "failed", "cancelled"];
+
+/** Node states (contracts.md); a node's state is separate from its task's, its agent's and its session's. */
+export const NODE_STATES = [
+  "pending",
+  "queued",
+  "running",
+  "awaiting_approval",
+  "waiting",
+  "blocked",
+  "paused",
+  "completed",
+  "failed",
+  "cancelled",
+] as const;
+export const nodeStateSchema = z.enum(NODE_STATES);
+export type NodeState = z.infer<typeof nodeStateSchema>;
+export const NODE_TERMINAL_STATES: readonly NodeState[] = ["completed", "failed", "cancelled"];
+
+export const ATTEMPT_STATES = ["pending", "running", "completed", "failed", "cancelled"] as const;
+export const attemptStateSchema = z.enum(ATTEMPT_STATES);
+export type AttemptState = z.infer<typeof attemptStateSchema>;
+
+/** Who caused a state transition. Only the server writes it; `user` is the confirmed start. */
+export const RUN_STATE_SOURCES = ["user", "scheduler", "approval", "runtime", "recovery"] as const;
+export const runStateSourceSchema = z.enum(RUN_STATE_SOURCES);
+export type RunStateSource = z.infer<typeof runStateSourceSchema>;
+
+export const WORKFLOW_LIFECYCLES = ["active", "archived"] as const;
+export const workflowLifecycleSchema = z.enum(WORKFLOW_LIFECYCLES);
+export type WorkflowLifecycle = z.infer<typeof workflowLifecycleSchema>;
+
+export const AGENT_ROLES = ["owner", "contributor", "reviewer"] as const;
+export const agentRoleSchema = z.enum(AGENT_ROLES);
+export type AgentRole = z.infer<typeof agentRoleSchema>;
+
+export const ORCHESTRATION_EVENT_TYPES = {
+  workflowCreated: "WorkflowCreated",
+  workflowVersionCreated: "WorkflowVersionCreated",
+  workflowArchived: "WorkflowArchived",
+  runStarted: "RunStarted",
+} as const;
+
+export const ORCHESTRATION_ERROR_CODES = {
+  workflowNotFound: "WORKFLOW_NOT_FOUND",
+  versionNotFound: "WORKFLOW_VERSION_NOT_FOUND",
+  versionConflict: "WORKFLOW_VERSION_CONFLICT",
+  archived: "WORKFLOW_ARCHIVED",
+  definitionInvalid: "WORKFLOW_DEFINITION_INVALID",
+  graphCycle: "WORKFLOW_GRAPH_CYCLE",
+  projectInvalid: "WORKFLOW_PROJECT_INVALID",
+  projectMismatch: "WORKFLOW_PROJECT_MISMATCH",
+  taskInvalid: "WORKFLOW_TASK_INVALID",
+  agentInvalid: "WORKFLOW_AGENT_INVALID",
+  runNotFound: "RUN_NOT_FOUND",
+  confirmationRequired: "RUN_CONFIRMATION_REQUIRED",
+  scopeMismatch: "RUN_SCOPE_MISMATCH",
+  planChanged: "PLAN_CHANGED",
+  planNotStartable: "PLAN_NOT_STARTABLE",
+} as const;
+export type OrchestrationErrorCode = (typeof ORCHESTRATION_ERROR_CODES)[keyof typeof ORCHESTRATION_ERROR_CODES];
+
+function hasControlCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) return true;
+  }
+  return false;
+}
+
+const noControls = (value: string) => !hasControlCharacters(value);
+
+export const workflowIdSchema = z.uuid();
+export const runIdSchema = z.uuid();
+export const sha256Schema = z.string().regex(/^[0-9a-f]{64}$/);
+
+export const workflowNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(WORKFLOW_NAME_MAX_LENGTH)
+  .refine((value) => !/[\p{Cc}]/u.test(value), { message: "name contains control characters" });
+export const workflowDescriptionSchema = z
+  .string()
+  .max(WORKFLOW_DESCRIPTION_MAX_LENGTH)
+  .refine(noControls, { message: "description contains control characters" });
+export const goalSchema = (max: number) =>
+  z
+    .string()
+    .trim()
+    .min(1)
+    .max(max)
+    .refine(noControls, { message: "goal contains control characters" });
+
+export const nodeKeySchema = z.string().regex(WORKFLOW_NODE_KEY_PATTERN);
+
+/**
+ * One step of a workflow: it runs the task `taskId` with the agent `agentId`, who must hold `agentRole` on that task.
+ * Sequential or parallel is not a flag: it follows from the edges (a chain is sequential; nodes without a path between
+ * them may run in parallel). `required` is explicit: every required node must be verified for the run to complete.
+ */
+export const workflowNodeSchema = z.strictObject({
+  key: nodeKeySchema,
+  title: z
+    .string()
+    .trim()
+    .min(1)
+    .max(WORKFLOW_NODE_TITLE_MAX_LENGTH)
+    .refine((value) => !/[\p{Cc}]/u.test(value), { message: "title contains control characters" }),
+  taskId: z.uuid(),
+  agentId: z.uuid(),
+  agentRole: agentRoleSchema,
+  required: z.boolean(),
+});
+export type WorkflowNode = z.infer<typeof workflowNodeSchema>;
+
+/** `from` must finish before `to` may start. */
+export const workflowEdgeSchema = z.strictObject({ from: nodeKeySchema, to: nodeKeySchema });
+export type WorkflowEdge = z.infer<typeof workflowEdgeSchema>;
+
+const contentShape = {
+  name: workflowNameSchema,
+  description: workflowDescriptionSchema.optional(),
+  goal: goalSchema(WORKFLOW_GOAL_MAX_LENGTH),
+  nodes: z.array(workflowNodeSchema).min(1).max(WORKFLOW_MAX_NODES),
+  edges: z.array(workflowEdgeSchema).max(WORKFLOW_MAX_EDGES),
+};
+
+export const workflowContentSchema = z.strictObject(contentShape);
+export type WorkflowContent = z.infer<typeof workflowContentSchema>;
+
+export const createWorkflowInputSchema = z.strictObject({ projectId: z.uuid(), ...contentShape });
+export type CreateWorkflowInput = z.infer<typeof createWorkflowInputSchema>;
+
+/** A new version replaces the whole content; `expectedVersion` must be the latest, otherwise nothing is written. */
+export const updateWorkflowInputSchema = z.strictObject({
+  workflowId: workflowIdSchema,
+  expectedVersion: z.number().int().min(1),
+  ...contentShape,
+});
+export type UpdateWorkflowInput = z.infer<typeof updateWorkflowInputSchema>;
+
+export const archiveWorkflowInputSchema = z.strictObject({ workflowId: workflowIdSchema });
+export type ArchiveWorkflowInput = z.infer<typeof archiveWorkflowInputSchema>;
+
+export const workflowVersionSchema = z.object({
+  workflowId: workflowIdSchema,
+  version: z.number().int().min(1),
+  name: z.string(),
+  description: z.string().optional(),
+  goal: z.string(),
+  nodes: z.array(workflowNodeSchema),
+  edges: z.array(workflowEdgeSchema),
+  contentHash: sha256Schema,
+  createdAt: z.iso.datetime(),
+});
+export type WorkflowVersion = z.infer<typeof workflowVersionSchema>;
+
+export const workflowSchema = z.object({
+  workflowId: workflowIdSchema,
+  projectId: z.uuid(),
+  name: z.string(),
+  lifecycle: workflowLifecycleSchema,
+  latestVersion: z.number().int().min(1),
+  createdAt: z.iso.datetime(),
+  /** When the latest version was written. */
+  updatedAt: z.iso.datetime(),
+  archivedAt: z.iso.datetime().optional(),
+});
+export type Workflow = z.infer<typeof workflowSchema>;
+
+export const workflowVersionSummarySchema = z.object({
+  version: z.number().int().min(1),
+  contentHash: sha256Schema,
+  createdAt: z.iso.datetime(),
+});
+
+export const workflowDetailSchema = z.object({
+  workflow: workflowSchema,
+  latest: workflowVersionSchema,
+  versions: z.array(workflowVersionSummarySchema),
+});
+export type WorkflowDetail = z.infer<typeof workflowDetailSchema>;
+
+export const workflowListSchema = z.object({ workflows: z.array(workflowSchema), nextCursor: z.string().optional() });
+export type WorkflowList = z.infer<typeof workflowListSchema>;
+
+/** The run configuration the user types and confirms for ONE run. Nothing here has a default at any layer. */
+export const retryPolicySchema = z.strictObject({
+  maxRetriesPerNode: z.number().int().min(0).max(RUN_MAX_RETRIES_CEILING),
+});
+export type RetryPolicy = z.infer<typeof retryPolicySchema>;
+
+const planRequestShape = {
+  workflowId: workflowIdSchema,
+  version: z.number().int().min(1),
+  projectId: z.uuid(),
+  goal: goalSchema(RUN_GOAL_MAX_LENGTH),
+  /** The agents the user confirms as participants; they must be exactly the agents of the definition's nodes. */
+  agentIds: z
+    .array(z.uuid())
+    .min(1)
+    .max(WORKFLOW_MAX_AGENTS)
+    .refine((ids) => new Set(ids).size === ids.length, { message: "duplicate agent" }),
+  concurrencyLimit: z.number().int().min(1).max(RUN_CONCURRENCY_HARD_CEILING),
+  retryPolicy: retryPolicySchema,
+  timeLimitMs: z.number().int().min(RUN_TIME_LIMIT_MIN_MS).max(RUN_TIME_LIMIT_MAX_MS).optional(),
+};
+
+export const planRequestSchema = z.strictObject(planRequestShape);
+export type PlanRequest = z.infer<typeof planRequestSchema>;
+
+/**
+ * `workflow.run.start`. `confirmed` must be sent explicitly and be `true`; `planHash` must equal the hash of the plan
+ * the server recomputes now (including these exact policy values). The server assigns runId, snapshotId, confirmedAt,
+ * the state and the evidence: there is no field for any of them.
+ */
+export const startRunInputSchema = z.strictObject({
+  ...planRequestShape,
+  planHash: sha256Schema,
+  confirmed: z.boolean(),
+});
+export type StartRunInput = z.infer<typeof startRunInputSchema>;
+
+export const PLAN_BLOCKER_CODES = [
+  "definition_archived",
+  "project_archived",
+  "graph_cycle",
+  "task_missing",
+  "task_other_project",
+  "task_terminal",
+  "agent_missing",
+  "agent_not_active",
+  "agent_role_missing",
+  "runtime_capability_unsupported",
+] as const;
+export const planBlockerCodeSchema = z.enum(PLAN_BLOCKER_CODES);
+
+export const PLAN_RISK_CODES = [
+  "node_blocked_by_prerequisite",
+  "node_waits_for_prerequisite",
+  "runtime_not_found",
+  "runtime_not_ready",
+  "runtime_capability_unknown",
+  "workspace_not_granted",
+] as const;
+export const planRiskCodeSchema = z.enum(PLAN_RISK_CODES);
+
+export const planIssueSchema = z.object({
+  code: z.union([planBlockerCodeSchema, planRiskCodeSchema]),
+  nodeKey: nodeKeySchema.optional(),
+  entityId: z.string().optional(),
+  message: z.string(),
+});
+export type PlanIssue = z.infer<typeof planIssueSchema>;
+
+export const capabilityVerdictSchema = z.enum(["verified", "unsupported", "unknown"]);
+
+export const planPrerequisiteSchema = z.object({
+  taskId: z.uuid(),
+  title: z.string(),
+  lifecycle: dependencyLifecycleSchema,
+  reason: z.string().optional(),
+});
+
+export const planNodeSchema = z.object({
+  key: nodeKeySchema,
+  title: z.string(),
+  taskId: z.uuid(),
+  taskTitle: z.string().optional(),
+  taskLifecycle: taskLifecycleSchema.optional(),
+  agentId: z.uuid(),
+  agentRole: agentRoleSchema,
+  required: z.boolean(),
+  /** 0-based layer of the longest path from a start node; nodes in one layer may run in parallel. */
+  stage: z.number().int().min(0),
+  dependsOn: z.array(nodeKeySchema),
+  /** MOD-04 prerequisites of the node's task that are not part of this workflow and stay as they are. */
+  externalPrerequisites: z.array(planPrerequisiteSchema),
+  readiness: z.enum(["ready", "waiting", "blocked"]),
+  readinessReasons: z.array(z.string()),
+});
+export type PlanNode = z.infer<typeof planNodeSchema>;
+
+export const planEdgeSchema = z.object({
+  from: nodeKeySchema,
+  to: nodeKeySchema,
+  source: z.enum(["workflow", "task_dependency", "both"]),
+});
+export type PlanEdge = z.infer<typeof planEdgeSchema>;
+
+export const planRuntimeSchema = z.object({
+  runtimeId: z.string(),
+  found: z.boolean(),
+  lifecycle: z.string().optional(),
+  capabilities: z.strictObject({
+    start: capabilityVerdictSchema,
+    output: capabilityVerdictSchema,
+    stop: capabilityVerdictSchema,
+  }),
+  evidence: z.array(evidenceRefSchema),
+});
+export type PlanRuntime = z.infer<typeof planRuntimeSchema>;
+
+export const planAgentSchema = z.object({
+  agentId: z.uuid(),
+  name: z.string().optional(),
+  lifecycle: z.string().optional(),
+  runtimeId: z.string().optional(),
+});
+export type PlanAgent = z.infer<typeof planAgentSchema>;
+
+export const planPermissionsSchema = z.object({
+  workspace: z.strictObject({
+    state: z.enum(["granted", "pending", "missing"]),
+    grantId: z.string().optional(),
+  }),
+  /** What each agent's session will ask MOD-09 for. A requirement is a question at dispatch time, never a grant. */
+  requirements: z.array(
+    z.strictObject({
+      agentId: z.uuid(),
+      action: workspaceActionSchema,
+      target: z.literal("."),
+      actionClass: z.enum(["normal", "destructive", "external"]),
+    }),
+  ),
+  approvalRequiredActions: z.array(workspaceActionSchema),
+});
+export type PlanPermissions = z.infer<typeof planPermissionsSchema>;
+
+export const planPolicySchema = z.object({
+  concurrencyLimit: z.number().int().min(1).max(RUN_CONCURRENCY_HARD_CEILING),
+  retryPolicy: retryPolicySchema,
+  timeLimitMs: z.number().int().nullable(),
+});
+
+export const planPreviewSchema = z.object({
+  planHash: sha256Schema,
+  workflow: z.object({
+    workflowId: workflowIdSchema,
+    version: z.number().int().min(1),
+    name: z.string(),
+    contentHash: sha256Schema,
+  }),
+  projectId: z.uuid(),
+  goal: z.string(),
+  policy: planPolicySchema,
+  /** False when at least one blocker exists; start is refused then. Risks never block. */
+  startable: z.boolean(),
+  nodes: z.array(planNodeSchema),
+  edges: z.array(planEdgeSchema),
+  agents: z.array(planAgentSchema),
+  runtimes: z.array(planRuntimeSchema),
+  permissions: planPermissionsSchema,
+  blockers: z.array(planIssueSchema),
+  risks: z.array(planIssueSchema),
+});
+export type PlanPreview = z.infer<typeof planPreviewSchema>;
+
+/** What a run captured at start. Stored once, never updated (database triggers). */
+export const runSnapshotContentSchema = z.object({
+  definition: z.object({
+    workflowId: workflowIdSchema,
+    version: z.number().int().min(1),
+    name: z.string(),
+    description: z.string().optional(),
+    goal: z.string(),
+    nodes: z.array(workflowNodeSchema),
+    edges: z.array(workflowEdgeSchema),
+    contentHash: sha256Schema,
+  }),
+  runGoal: z.string(),
+  dependencyGraph: z.object({
+    nodes: z.array(z.object({ key: nodeKeySchema, taskId: z.uuid(), stage: z.number().int().min(0) })),
+    edges: z.array(planEdgeSchema),
+    externalPrerequisites: z.array(
+      z.object({ nodeKey: nodeKeySchema, taskId: z.uuid(), title: z.string(), lifecycle: dependencyLifecycleSchema }),
+    ),
+  }),
+  agents: z.array(
+    z.object({
+      agentId: z.uuid(),
+      agentSnapshotId: z.uuid(),
+      name: z.string(),
+      runtimeId: z.string(),
+      model: z.string().optional(),
+    }),
+  ),
+  capabilityEvidence: z.array(planRuntimeSchema),
+  permissions: planPermissionsSchema,
+  policy: planPolicySchema,
+  confirmation: z.object({
+    confirmed: z.literal(true),
+    confirmedAt: z.iso.datetime(),
+    planHash: sha256Schema,
+  }),
+});
+export type RunSnapshotContent = z.infer<typeof runSnapshotContentSchema>;
+
+export const runSnapshotSchema = z.object({
+  snapshotId: z.uuid(),
+  workflowId: workflowIdSchema,
+  workflowVersion: z.number().int().min(1),
+  projectId: z.uuid(),
+  createdAt: z.iso.datetime(),
+  contentHash: sha256Schema,
+  planHash: sha256Schema,
+  content: runSnapshotContentSchema,
+});
+export type RunSnapshot = z.infer<typeof runSnapshotSchema>;
+
+export const runSnapshotSummarySchema = z.object({
+  snapshotId: z.uuid(),
+  workflowId: workflowIdSchema,
+  workflowVersion: z.number().int().min(1),
+  createdAt: z.iso.datetime(),
+  contentHash: sha256Schema,
+  planHash: sha256Schema,
+  agentSnapshotIds: z.array(z.uuid()),
+  policy: planPolicySchema,
+  capabilityEvidence: z.array(
+    z.object({
+      runtimeId: z.string(),
+      found: z.boolean(),
+      lifecycle: z.string().optional(),
+      capabilities: planRuntimeSchema.shape.capabilities,
+    }),
+  ),
+});
+export type RunSnapshotSummary = z.infer<typeof runSnapshotSummarySchema>;
+
+export const runSchema = z.object({
+  runId: runIdSchema,
+  workflowId: workflowIdSchema,
+  workflowVersion: z.number().int().min(1),
+  projectId: z.uuid(),
+  snapshotId: z.uuid(),
+  goal: z.string(),
+  /** Derived from the last row of the run's state history; there is no status column to overwrite. */
+  status: runStateSchema,
+  concurrencyLimit: z.number().int().min(1).max(RUN_CONCURRENCY_HARD_CEILING),
+  retryPolicy: retryPolicySchema,
+  timeLimitMs: z.number().int().nullable(),
+  confirmedAt: z.iso.datetime(),
+  planHash: sha256Schema,
+  createdAt: z.iso.datetime(),
+  /** When the current state was entered. */
+  updatedAt: z.iso.datetime(),
+  /** Evidence of the transition into the current state. */
+  evidence: z.array(evidenceRefSchema),
+});
+export type Run = z.infer<typeof runSchema>;
+
+/** The declared shape of an attempt; 7a never creates one (7b does, with its own state storage). */
+export const nodeAttemptSchema = z.object({
+  attemptId: z.uuid(),
+  nodeId: z.uuid(),
+  attemptNumber: z.number().int().min(1),
+  retryOfAttemptId: z.uuid().nullable(),
+  sessionId: z.string().nullable(),
+  state: attemptStateSchema,
+  createdAt: z.iso.datetime(),
+});
+export type NodeAttempt = z.infer<typeof nodeAttemptSchema>;
+
+export const runNodeSchema = z.object({
+  nodeId: z.uuid(),
+  runId: runIdSchema,
+  key: nodeKeySchema,
+  position: z.number().int().min(0),
+  title: z.string(),
+  taskId: z.uuid(),
+  agentId: z.uuid(),
+  agentSnapshotId: z.uuid(),
+  agentRole: agentRoleSchema,
+  required: z.boolean(),
+  dependsOn: z.array(nodeKeySchema),
+  state: nodeStateSchema,
+  updatedAt: z.iso.datetime(),
+  attempts: z.array(nodeAttemptSchema),
+});
+export type RunNode = z.infer<typeof runNodeSchema>;
+
+export const runStateRecordSchema = z.object({
+  step: z.number().int().min(1),
+  from: runStateSchema.nullable(),
+  to: runStateSchema,
+  source: runStateSourceSchema,
+  evidence: z.array(evidenceRefSchema).min(1),
+  reason: z.string().optional(),
+  eventId: z.string().min(1),
+  occurredAt: z.iso.datetime(),
+});
+export type RunStateRecord = z.infer<typeof runStateRecordSchema>;
+
+export const runDetailSchema = z.object({
+  run: runSchema,
+  snapshot: runSnapshotSummarySchema,
+  nodes: z.array(runNodeSchema),
+  history: z.array(runStateRecordSchema),
+});
+export type RunDetail = z.infer<typeof runDetailSchema>;
+
+export const runListSchema = z.object({ runs: z.array(runSchema), nextCursor: z.string().optional() });
+export type RunList = z.infer<typeof runListSchema>;
+
+const cursorSchema = z.string().regex(/^\d{1,15}$/);
+const limitSchema = z
+  .string()
+  .regex(/^\d{1,3}$/)
+  .transform(Number)
+  .pipe(z.number().int().min(1).max(ORCHESTRATION_LIST_MAX_LIMIT));
+
+export const listWorkflowsQuerySchema = z.strictObject({
+  projectId: z.uuid().optional(),
+  lifecycle: workflowLifecycleSchema.optional(),
+  limit: limitSchema.optional(),
+  cursor: cursorSchema.optional(),
+});
+export type ListWorkflowsQuery = z.infer<typeof listWorkflowsQuerySchema>;
+
+export const listRunsQuerySchema = z.strictObject({
+  projectId: z.uuid().optional(),
+  workflowId: workflowIdSchema.optional(),
+  status: runStateSchema.optional(),
+  limit: limitSchema.optional(),
+  cursor: cursorSchema.optional(),
+});
+export type ListRunsQuery = z.infer<typeof listRunsQuerySchema>;
