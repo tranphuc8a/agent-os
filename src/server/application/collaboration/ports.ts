@@ -2,12 +2,12 @@ import type { ParticipantKind, TransportReportOutcome } from "../../../shared/co
 
 /**
  * MOD-07 owns the Run; MOD-06 stores a `runId` only after this port verified it. `verified` may carry what the run
- * is about (its project and the tasks of its steps) so the message can be checked against it; `closed` is a run that
+ * is about (its project, the tasks of its steps and the agents it captured) so the message can be checked against it; `closed` is a run that
  * already ended (a message is not tied to it any more); `unavailable` is for a source that cannot answer at all
  * (the runId is then refused, RUN_CONTEXT_UNAVAILABLE). An unverified `runId` is never stored.
  */
 export type RunLookupResult =
-  | { status: "verified"; taskId?: string; taskIds?: readonly string[]; projectId?: string }
+  | { status: "verified"; taskId?: string; taskIds?: readonly string[]; projectId?: string; agentIds?: readonly string[] }
   | { status: "closed" }
   | { status: "not_found" }
   | { status: "unavailable" };
