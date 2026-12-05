@@ -139,6 +139,13 @@ describe("run state machine", () => {
     }
   });
 
+  it("names the terminal state as the reason, not just a missing table entry", () => {
+    for (const from of RUN_TERMINAL_STATES) {
+      const verdict = checkRunTransition({ from, to: "running", source: "scheduler", evidence: [evidence()] });
+      expect(verdict.ok ? "" : verdict.reason).toBe(`a ${from} run never changes state`);
+    }
+  });
+
   it("needs a source and at least one evidence item for every transition", () => {
     expect(checkRunTransition({ from: "queued", to: "running", source: "scheduler", evidence: [] }).ok).toBe(false);
     expect(checkRunTransition({ from: "queued", to: "running", source: "nobody" as never, evidence: [evidence()] }).ok).toBe(false);
@@ -355,6 +362,21 @@ describe("buildPlanBody and the plan hash", () => {
     expect(byKey.get("build")?.readinessReasons).toContain("prerequisite \"Lib\" failed");
     expect(byKey.get("docs")?.readiness).toBe("waiting");
     expect(body.risks.map((issue) => issue.code).sort()).toEqual(["node_blocked_by_prerequisite", "node_waits_for_prerequisite"]);
+  });
+
+  it("ignores a satisfied prerequisite outside the workflow: no risk, no waiting, nothing listed", () => {
+    const f = facts();
+    const buildTask = workflowNodes[0]?.taskId ?? "";
+    const body = buildPlanBody({
+      ...f,
+      dependencies: [{ predecessorTaskId: id(902), successorTaskId: buildTask }],
+      externalPrerequisites: new Map([[id(902), { taskId: id(902), title: "Done", lifecycle: "satisfied" }]]),
+    });
+    const build = body.nodes.find((n) => n.key === "build");
+    expect(build?.readiness).toBe("ready");
+    expect(build?.readinessReasons).toEqual([]);
+    expect(build?.externalPrerequisites).toEqual([]);
+    expect(body.risks).toEqual([]);
   });
 
   it("blocks an archived definition or project", () => {

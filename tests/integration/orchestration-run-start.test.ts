@@ -10,6 +10,8 @@ import {
   type RunSnapshot,
   type WorkflowDetail,
 } from "../../src/shared/contracts/index.js";
+import { getProject, saveProject } from "../../src/server/infrastructure/sqlite/projectRepository.js";
+import { payloadHashOf } from "../../src/server/application/canonicalJson.js";
 import { command, get } from "./helpers/agentsKit.js";
 import {
   createWorkflow,
@@ -123,6 +125,22 @@ describe("workflow.run.start (criterion 1 of 7a: a confirmed, hashed plan become
     expect(snapshot.planHash).toBe(payload.planHash);
     const nodeRows = env.h.container.db.prepare("SELECT agent_snapshot_id FROM run_nodes WHERE run_id = ?").all(run.run.runId) as { agent_snapshot_id: string }[];
     expect(nodeRows.map((r) => r.agent_snapshot_id).sort()).toEqual(snapshot.content.agents.map((a) => a.agentSnapshotId).sort());
+  });
+
+  it("keeps an optional step optional, and hashes the snapshot content separately from the plan", async () => {
+    const base = definition(env);
+    const nodes = base.nodes.map((n) => (n.key === "review" ? { ...n, required: false } : n));
+    const detail = await createWorkflow(env, { nodes });
+    const request = planRequestOf(env, detail);
+    const plan = await previewOf(env, request);
+    const run = dataOf<RunDetail>((await start(startPayload(request, plan.planHash))).body);
+    expect(run.nodes.map((n) => [n.key, n.required])).toEqual([["build", true], ["review", false]]);
+    const snapshot = runSnapshotSchema.parse(
+      dataOf<RunSnapshot>((await get(env.h, env.auth, `/api/runs/${run.run.runId}/snapshot`)).body),
+    );
+    expect(snapshot.contentHash).toBe(payloadHashOf(snapshot.content));
+    expect(snapshot.contentHash).not.toBe(snapshot.planHash);
+    expect(snapshot.content.definition.nodes.map((n) => n.required)).toEqual([true, false]);
   });
 
   it("is readable through GET /api/runs, /api/runs/:id and filters by state, project and workflow", async () => {
@@ -251,6 +269,25 @@ describe("the plan hash binds the confirmation", () => {
     expect(codeOf((await start({ ...payload, planHash: archivedPlan.planHash })).body)).toBe("PLAN_NOT_STARTABLE");
     expect(omit(counts(), "events")).toEqual(before);
     expect(env.h.container.journal.readAfter(0, 5000).some((e) => e.eventType === "RunStarted")).toBe(false);
+  });
+});
+
+describe("an archived project", () => {
+  it("makes the plan unstartable and the start refused, writing nothing", async () => {
+    const { payload, request } = await prepared();
+    const before = omit(counts(), "events");
+    const current = getProject(env.h.container.db, env.projectId);
+    if (current === undefined) throw new Error("project missing");
+    saveProject(env.h.container.db, {
+      project: { ...current, lifecycle: "archived", updatedAt: "2099-01-01T00:00:00.000Z" },
+      searchText: "",
+      archivedAt: "2099-01-01T00:00:00.000Z",
+    });
+    const plan = await previewOf(env, request);
+    expect(plan.startable).toBe(false);
+    expect(plan.blockers.map((b) => b.code)).toContain("project_archived");
+    expect(codeOf((await start({ ...payload, planHash: plan.planHash })).body)).toBe("PLAN_NOT_STARTABLE");
+    expect(omit(counts(), "events")).toEqual(before);
   });
 });
 
