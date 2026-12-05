@@ -73,6 +73,7 @@ export const RUNTIME_EVENT_TYPES = {
   probed: "RuntimeProbed",
   lifecycleChanged: "RuntimeLifecycleChanged",
   capabilityRecorded: "RuntimeCapabilityRecorded",
+  executableChanged: "RuntimeExecutableChanged",
 } as const;
 
 export const RUNTIME_PATH_MAX_LENGTH = 4096;

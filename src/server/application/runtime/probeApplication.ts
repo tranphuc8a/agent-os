@@ -8,6 +8,7 @@ import {
 } from "../../domain/runtime/lifecycle.js";
 import { latestCapabilities, type StoredRuntime } from "../../infrastructure/sqlite/runtimeRepository.js";
 import type { Tx } from "../unitOfWork.js";
+import { dropEvidenceOfChangedExecutable } from "./executableChange.js";
 import { commitRuntimeChange, type RuntimeEventContext } from "./runtimeSupport.js";
 
 export type AppliedProbe = { stored: StoredRuntime; base: ProbeBase; resolved: LifecycleResolution };
@@ -26,6 +27,7 @@ export function applyProbeObservation(
   /** `identity`: the file that was actually probed; it becomes the pin. Omit when the probe did not run a file. */
   pin: { identity?: string } = {},
 ): AppliedProbe {
+  if (pin.identity !== undefined) dropEvidenceOfChangedExecutable(tx, ctx, runtime, pin.identity);
   const base = deriveProbeBase(runtime.source, observation);
   const resolved = resolveLifecycle(base, latestCapabilities(tx.db, runtime.runtimeId).states);
   const ran = observation.cli?.execution === "ok";
