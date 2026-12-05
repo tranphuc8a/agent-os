@@ -15,6 +15,8 @@ Yêu cầu: Node.js ≥ 22.13.
 ```bash
 npm ci
 npm run dev        # backend + client dev server
+./start.sh         # một cú click (Linux); start.bat trên Windows
+./start.sh --no-browser   # không tự mở trình duyệt, in link khởi động dùng một lần
 ```
 
 Kiểm tra chất lượng: `npm run lint` · `npm run typecheck` · `npm test` · `npm run build`.
