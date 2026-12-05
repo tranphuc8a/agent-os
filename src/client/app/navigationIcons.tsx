@@ -1,4 +1,5 @@
 import {
+  ApiOutlined,
   BarChartOutlined,
   CheckSquareOutlined,
   CodeOutlined,
@@ -17,6 +18,7 @@ export const NAV_ICONS: Record<PageId, ReactNode> = {
   projects: <FolderOpenOutlined aria-hidden />,
   tasks: <CheckSquareOutlined aria-hidden />,
   agents: <RobotOutlined aria-hidden />,
+  runtimes: <ApiOutlined aria-hidden />,
   sessions: <CodeOutlined aria-hidden />,
   runs: <PlayCircleOutlined aria-hidden />,
   "skills-tools": <ToolOutlined aria-hidden />,
