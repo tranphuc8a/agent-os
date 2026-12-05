@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import type { Session } from "../../../shared/contracts/index.js";
 import type { References } from "./referenceData.js";
-import { AGENTS_LINK, projectLink, taskLink } from "./sessionLinks.js";
+import { AGENTS_LINK, projectLink, taskLink } from "./linkTargets.js";
 
 /** An antd button that is a real link (keyboard and middle-click work) but navigates inside the router. */
 export function LinkButton({ to, children, type = "default" }: { to: string; children: ReactNode; type?: "default" | "primary" }) {

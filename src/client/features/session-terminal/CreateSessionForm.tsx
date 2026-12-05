@@ -8,7 +8,7 @@ import { LoadingBlock } from "../../ui/LoadingBlock.js";
 import { withProject, withRuntime, type CreateErrors, type CreateValues } from "./createForm.js";
 import { agentsForRuntime, openTasks } from "./referenceData.js";
 import { LinkButton } from "./SessionLinks.js";
-import { PROJECTS_LINK, RUNTIMES_LINK } from "./sessionLinks.js";
+import { PROJECTS_LINK, RUNTIMES_LINK } from "./linkTargets.js";
 import { NO_READY_RUNTIME_TEXT, selectableRuntimes } from "./sessionsView.js";
 import "./session-terminal.css";
 

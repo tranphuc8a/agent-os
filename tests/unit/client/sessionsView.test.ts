@@ -46,7 +46,7 @@ import {
   startKey,
   UNSUPPORTED_NATIVE_CONTROLS,
 } from "../../../src/client/features/session-terminal/sessionsView.js";
-import { projectLink, taskLink } from "../../../src/client/features/session-terminal/sessionLinks.js";
+import { projectLink, taskLink } from "../../../src/client/features/session-terminal/linkTargets.js";
 import { makeRuntime } from "./runtimeTestKit.js";
 import { AGENT_ID, makeSession, PROJECT_ID, RUNTIME_ID, SESSION_ID, TASK_ID } from "./sessionsTestKit.js";
 
