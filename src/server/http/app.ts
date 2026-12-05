@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
-import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply } from "fastify";
 import type { RuntimeCapabilityReader } from "../application/agents/runtimeCapabilityReader.js";
 import { CommandRegistry } from "../application/commands.js";
 import type { ProjectModuleDeps } from "../application/projects/ports.js";
@@ -20,6 +20,7 @@ import { sendError } from "./errors.js";
 import { registerEventRoutes, type EventStreamOptions } from "./events.js";
 import { registerGuards } from "./guards.js";
 import { registerHealthRoute } from "./health.js";
+import { renderIndex, STATIC_CSP } from "./indexPage.js";
 import { registerProjectRoutes } from "./projects.js";
 import { registerRuntimeRoutes } from "./runtimes.js";
 import { registerSessionRoutes } from "./sessions.js";
@@ -71,8 +72,7 @@ const DEFAULT_CLIENT_DIR = fileURLToPath(new URL("../../../client", import.meta.
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
-  "content-security-policy":
-    "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+  "content-security-policy": STATIC_CSP,
   "cross-origin-resource-policy": "same-origin",
 };
 
@@ -166,16 +166,26 @@ export function buildApp({
   extraRoutes?.(app);
 
   const hasClient = existsSync(`${clientDir}/index.html`);
+  // The SPA shell is rendered per response so every page load gets its own style nonce.
+  const sendIndex = async (reply: FastifyReply): Promise<FastifyReply> => {
+    const { html, csp } = await renderIndex(clientDir);
+    return reply
+      .code(200)
+      .header("content-security-policy", csp)
+      .header("cache-control", "no-store")
+      .type("text/html; charset=utf-8")
+      .send(html);
+  };
   if (hasClient) {
+    app.get("/", (_request, reply) => sendIndex(reply));
+    app.get("/index.html", (_request, reply) => sendIndex(reply));
     void app.register(fastifyStatic, {
       root: clientDir,
       wildcard: true,
+      index: false,
       dotfiles: "ignore",
-      setHeaders: (reply, filePath) => {
-        const cache = filePath.endsWith("index.html")
-          ? "no-cache"
-          : "public, max-age=31536000, immutable";
-        reply.header("cache-control", cache);
+      setHeaders: (reply) => {
+        reply.header("cache-control", "public, max-age=31536000, immutable");
       },
     });
   } else {
@@ -186,7 +196,7 @@ export function buildApp({
     const wantsHtml = request.headers.accept?.includes("text/html") === true;
     const isRead = request.method === "GET" || request.method === "HEAD";
     if (hasClient && isRead && wantsHtml && !isApiPath(request.url)) {
-      return reply.code(200).header("cache-control", "no-cache").sendFile("index.html");
+      return sendIndex(reply);
     }
     return sendError(request, reply, 404, "NOT_FOUND", "Route not found");
   });
