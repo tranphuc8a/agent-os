@@ -81,7 +81,7 @@ export type NormalizedRuntimeEvent =
   | (EventBase & { readonly kind: "unknown"; readonly type: string; readonly subtype?: string })
   | { readonly kind: "invalid"; readonly reason: InvalidReason; readonly preview: string };
 
-export type InvalidReason = "not_json" | "not_an_object" | "line_truncated";
+export type InvalidReason = "not_json" | "not_an_object" | "line_truncated" | "too_deeply_nested";
 
 export type ParseLineOptions = {
   /** The line reader cut the line at its size limit; it cannot be valid JSON. */
@@ -282,6 +282,32 @@ function parseRateLimit(record: JsonRecord): NormalizedRuntimeEvent[] {
   ];
 }
 
+/** Real stream-json nests about a dozen levels; far more is an attempt to make `JSON.parse` burn CPU. */
+export const MAX_JSON_NESTING = 32;
+const NESTING_SCAN_MIN_CHARS = 2048;
+
+/** Cheap O(n) pass (no allocation) that finds a nesting deeper than `max` before the line is parsed. */
+function nestsDeeperThan(line: string, max: number): boolean {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < line.length; index += 1) {
+    const char = line.charCodeAt(index);
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === 0x5c) escaped = true;
+      else if (char === 0x22) inString = false;
+      continue;
+    }
+    if (char === 0x22) inString = true;
+    else if (char === 0x7b || char === 0x5b) {
+      depth += 1;
+      if (depth > max) return true;
+    } else if (char === 0x7d || char === 0x5d) depth -= 1;
+  }
+  return false;
+}
+
 function invalid(reason: InvalidReason, line: string): NormalizedRuntimeEvent {
   return { kind: "invalid", reason, preview: line.trim().slice(0, MAX_INVALID_PREVIEW_CHARS) };
 }
@@ -296,6 +322,9 @@ export function parseClaudeStreamLine(
 ): NormalizedRuntimeEvent[] {
   if (options.truncated === true) return [invalid("line_truncated", line)];
   if (line.trim().length === 0) return [];
+  if (line.length > NESTING_SCAN_MIN_CHARS && nestsDeeperThan(line, MAX_JSON_NESTING)) {
+    return [invalid("too_deeply_nested", line)];
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
@@ -327,8 +356,9 @@ export interface ClaudeStreamParser {
 }
 
 /**
- * Stateful wrapper: once an `authentication_failed` assistant error was seen, the following
- * `result` error is reported as `authentication_failed` too (spike: both always appear together).
+ * Stateful wrapper: once an `authentication_failed` assistant error was seen, the `result` error that ends
+ * the same turn is reported as `authentication_failed` too (spike: both always appear together). The flag
+ * belongs to one turn: every `result` ends it, so a later unrelated `api_error` result is never relabelled.
  */
 export function createClaudeStreamParser(): ClaudeStreamParser {
   let sawAuthenticationFailure = false;
@@ -338,8 +368,10 @@ export function createClaudeStreamParser(): ClaudeStreamParser {
         if (event.kind === "assistant_message" && event.errorCode === "authentication_failed") {
           sawAuthenticationFailure = true;
         }
-        if (event.kind === "result" && event.isError && sawAuthenticationFailure) {
-          return { ...event, errorCode: "authentication_failed" as const };
+        if (event.kind === "result") {
+          const relabel = event.isError && sawAuthenticationFailure;
+          sawAuthenticationFailure = false;
+          if (relabel) return { ...event, errorCode: "authentication_failed" as const };
         }
         return event;
       });

@@ -11,6 +11,8 @@ export type FakeClaudeOptions = {
   reply?: string;
   initDelayMs?: number;
   cost?: number;
+  /** With scenario `escaped-child`: the fake writes the pid of its setsid grandchild here (`FakeClaude.childPid()`). */
+  recordChild?: boolean;
 };
 
 export type FakeClaudeRecord = {
@@ -28,6 +30,9 @@ export type FakeClaude = {
   record(): FakeClaudeRecord;
   /** pid of the fake process once it started and wrote its record. */
   pid(): number;
+  /** pid of the escaped (setsid) grandchild; only with `recordChild`. */
+  childPid(): number;
+  childRecordPath: string;
 };
 
 let counter = 0;
@@ -39,6 +44,7 @@ export function makeFakeClaude(root: string, options: FakeClaudeOptions = {}): F
   fs.mkdirSync(dir, { recursive: true });
   const recordPath = path.join(dir, "record.json");
   const file = path.join(dir, "claude");
+  const childRecordPath = path.join(dir, "child.pid");
   const flags = [
     "--mode=claude-session",
     `--scenario=${options.scenario ?? "ok"}`,
@@ -46,12 +52,20 @@ export function makeFakeClaude(root: string, options: FakeClaudeOptions = {}): F
     ...(options.reply === undefined ? [] : [`--reply=${options.reply}`]),
     ...(options.initDelayMs === undefined ? [] : [`--init-delay=${String(options.initDelayMs)}`]),
     ...(options.cost === undefined ? [] : [`--cost=${String(options.cost)}`]),
+    ...(options.recordChild === true ? [`--child-record=${childRecordPath}`] : []),
   ];
   const quoted = [process.execPath, FAKE_CLI, ...flags].map((part) => `'${part}'`).join(" ");
   fs.writeFileSync(file, `#!/bin/sh\nexec ${quoted} "$@"\n`);
   fs.chmodSync(file, 0o755);
   const record = (): FakeClaudeRecord => JSON.parse(fs.readFileSync(recordPath, "utf8")) as FakeClaudeRecord;
-  return { file, recordPath, record, pid: () => record().pid };
+  return {
+    file,
+    recordPath,
+    record,
+    pid: () => record().pid,
+    childPid: () => Number(fs.readFileSync(childRecordPath, "utf8")),
+    childRecordPath,
+  };
 }
 
 export function startRequest(

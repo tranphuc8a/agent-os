@@ -6,6 +6,7 @@ import {
   type OutputLine,
   type ProcessHandle,
   type SpawnProcessOptions,
+  readProcInfo,
 } from "../../src/server/infrastructure/process/index.js";
 
 export const FAKE_CLI = path.resolve(import.meta.dirname, "../fixtures/fake-runtime-cli.mjs");
@@ -18,6 +19,12 @@ export function isAlive(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code !== "ESRCH";
   }
+}
+
+/** Dead for practical purposes: gone, or a zombie waiting for a (sub)reaper that is not ours to reap it. */
+export function isDeadOrZombie(pid: number): boolean {
+  const info = readProcInfo(pid);
+  return info === undefined || info.state === "Z" || info.state === "X";
 }
 
 export async function waitFor(

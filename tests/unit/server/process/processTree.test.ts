@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  type DescendantRef,
   createWindowsTreeControl,
   resolveTaskkillPath,
   stopProcessTree,
@@ -191,3 +192,99 @@ describe("resolveTaskkillPath", () => {
     expect(() => createWindowsTreeControl({ systemRoot: "relative\\dir" })).toThrow();
   });
 });
+
+type FakeDescendant = { ref: DescendantRef; diesOn: TreeSignal | "never"; dead: boolean };
+
+/** A POSIX control whose group dies on SIGTERM and that can see descendants outside the group. */
+function fakeWithDescendants(descendants: FakeDescendant[], options: { signalDescendantOutcome?: SignalOutcome; scanFails?: boolean } = {}) {
+  const base = fakePosix({ diesOn: "SIGTERM" });
+  const signalled: { pid: number; signal: TreeSignal }[] = [];
+  const control: TreeControl = {
+    ...base,
+    ...(options.scanFails === true ? {} : { snapshotDescendants: () => descendants.map((entry) => entry.ref) }),
+    isDescendantAlive: (ref) => descendants.some((entry) => entry.ref.pid === ref.pid && !entry.dead),
+    signalDescendant: (ref, signal) => {
+      signalled.push({ pid: ref.pid, signal });
+      const entry = descendants.find((candidate) => candidate.ref.pid === ref.pid);
+      if (entry !== undefined && entry.diesOn === signal && options.signalDescendantOutcome !== "failed") entry.dead = true;
+      return options.signalDescendantOutcome ?? "sent";
+    },
+  };
+  return { control, signalled };
+}
+
+const escaped = (pid: number, diesOn: TreeSignal | "never" = "SIGTERM"): FakeDescendant => ({
+  ref: { pid, startTime: "1000", inGroup: false },
+  diesOn,
+  dead: false,
+});
+
+describe("stopProcessTree and descendants outside the process group", () => {
+  it("signals a descendant that left the group, and is dead only once that one is dead too", async () => {
+    const child = escaped(9001);
+    const { control, signalled } = fakeWithDescendants([child]);
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 1000 });
+    expect(signalled).toEqual([{ pid: 9001, signal: "SIGTERM" }]);
+    expect(evidence.confirmedDead).toBe(true);
+    expect(evidence.verification).toMatchObject({
+      coverage: "process_group_and_descendants",
+      treeAlive: false,
+      descendants: { tracked: 1, survivors: 0 },
+    });
+    expect(evidence.signals.map((signal) => [signal.signal, signal.scope ?? "process_group"])).toEqual([
+      ["SIGTERM", "process_group"],
+      ["SIGTERM", "descendants"],
+    ]);
+  });
+
+  it("escalates to SIGKILL for a descendant that ignores SIGTERM", async () => {
+    const child = escaped(9001, "SIGKILL");
+    const { control, signalled } = fakeWithDescendants([child]);
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 500 });
+    expect(signalled.map((entry) => entry.signal)).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(evidence.confirmedDead).toBe(true);
+  });
+
+  it("never reports the tree dead while a descendant survives; the survivors are only counted, never described", async () => {
+    const stubborn = escaped(9001, "never");
+    const { control } = fakeWithDescendants([stubborn, escaped(9002)], { signalDescendantOutcome: "sent" });
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 200, verifyTimeoutMs: 300 });
+    expect(evidence.confirmedDead).toBe(false);
+    expect(evidence.verification).toMatchObject({
+      treeAlive: true,
+      descendants: { tracked: 2, survivors: 1 },
+    });
+    expect(JSON.stringify(evidence)).not.toMatch(/9001|argv|cmdline|\/(usr|home|tmp)/);
+  });
+
+  it("is not dead either when a descendant cannot be signalled at all", async () => {
+    const { control } = fakeWithDescendants([escaped(9001)], { signalDescendantOutcome: "failed" });
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 100, verifyTimeoutMs: 200 });
+    expect(evidence.confirmedDead).toBe(false);
+    expect(evidence.signals.some((signal) => signal.scope === "descendants" && signal.outcome === "failed")).toBe(true);
+  });
+
+  it("says the coverage is the process group when the process table cannot be read", async () => {
+    const { control } = fakeWithDescendants([escaped(9001)], { scanFails: true });
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 100 });
+    expect(evidence.confirmedDead).toBe(true);
+    expect(evidence.verification.coverage).toBe("process_group");
+    expect(evidence.verification.descendants).toBeUndefined();
+  });
+
+  it("a control with no descendant support (macOS) reports process_group coverage", async () => {
+    const evidence = await stopProcessTree(4242, "user", fakePosix({ diesOn: "SIGTERM" }), { graceMs: 100 });
+    expect(evidence.verification.coverage).toBe("process_group");
+  });
+
+  it("Windows evidence also says process_group coverage (taskkill /T misses orphans)", async () => {
+    const control = createWindowsTreeControl({
+      systemRoot: "C:\\Windows",
+      runTaskkill: () => Promise.resolve(0),
+      isPidAlive: () => false,
+    });
+    const evidence = await stopProcessTree(4242, "user", control);
+    expect(evidence.verification.coverage).toBe("process_group");
+  });
+});
+

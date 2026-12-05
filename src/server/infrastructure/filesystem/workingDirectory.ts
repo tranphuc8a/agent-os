@@ -14,7 +14,14 @@ export type WorkingDirectoryVerdict =
   | { ok: true; canonicalPath: string }
   | { ok: false; problem: WorkingDirectoryProblem };
 
+/** The filesystem calls the check makes; only tests replace them (to place a swap between two of the calls). */
+export type WorkingDirectoryFs = Pick<
+  typeof fs,
+  "openSync" | "fstatSync" | "closeSync" | "realpathSync" | "statSync" | "lstatSync"
+>;
+
 export type VerifyWorkingDirectoryOptions = {
+  fs?: WorkingDirectoryFs;
   /** Canonical granted root the directory must still be inside. Omitted: the directory only has to be canonical. */
   workspaceRoot?: string;
   platform?: NodeJS.Platform;
@@ -26,9 +33,9 @@ function errnoCode(error: unknown): string | undefined {
     : undefined;
 }
 
-function isSymlink(target: string): boolean {
+function isSymlink(target: string, io: WorkingDirectoryFs): boolean {
   try {
-    return fs.lstatSync(target).isSymbolicLink();
+    return io.lstatSync(target).isSymbolicLink();
   } catch {
     return false;
   }
@@ -65,6 +72,7 @@ export function verifyWorkingDirectory(
 ): WorkingDirectoryVerdict {
   const platform = options.platform ?? process.platform;
   const api = pathApi(platform);
+  const io = options.fs ?? fs;
   if (typeof cwd !== "string" || cwd.includes("\0") || !api.isAbsolute(cwd)) {
     return { ok: false, problem: "not_absolute" };
   }
@@ -73,7 +81,7 @@ export function verifyWorkingDirectory(
   let openedIno: number | bigint | undefined;
   if (platform === "win32") {
     try {
-      const stat = fs.lstatSync(cwd);
+      const stat = io.lstatSync(cwd);
       if (stat.isSymbolicLink()) return { ok: false, problem: "symlink" };
       if (!stat.isDirectory()) return { ok: false, problem: "not_directory" };
     } catch (error) {
@@ -82,26 +90,26 @@ export function verifyWorkingDirectory(
   } else {
     let fd: number;
     try {
-      fd = fs.openSync(cwd, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+      fd = io.openSync(cwd, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
     } catch (error) {
       const code = errnoCode(error);
       if (code === "ELOOP") return { ok: false, problem: "symlink" };
-      if (code === "ENOTDIR") return { ok: false, problem: isSymlink(cwd) ? "symlink" : "not_directory" };
+      if (code === "ENOTDIR") return { ok: false, problem: isSymlink(cwd, io) ? "symlink" : "not_directory" };
       if (code === "ENOENT") return { ok: false, problem: "missing" };
       return { ok: false, problem: "path_changed" };
     }
     try {
-      const stat = fs.fstatSync(fd);
+      const stat = io.fstatSync(fd);
       openedDev = stat.dev;
       openedIno = stat.ino;
     } finally {
-      fs.closeSync(fd);
+      io.closeSync(fd);
     }
   }
 
   let real: string;
   try {
-    real = fs.realpathSync(cwd);
+    real = io.realpathSync(cwd);
   } catch {
     return { ok: false, problem: "path_changed" };
   }
@@ -111,7 +119,7 @@ export function verifyWorkingDirectory(
   }
   if (openedDev !== undefined && openedIno !== undefined) {
     try {
-      const named = fs.statSync(real);
+      const named = io.statSync(real);
       if (named.dev !== openedDev || named.ino !== openedIno) return { ok: false, problem: "replaced" };
     } catch {
       return { ok: false, problem: "replaced" };

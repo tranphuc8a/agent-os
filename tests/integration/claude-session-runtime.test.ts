@@ -217,7 +217,7 @@ describe.skipIf(isWindows)("ClaudeSessionRuntime", () => {
       expect(runtime.liveCount).toBe(0);
       expect(fs.existsSync(fake.recordPath)).toBe(true);
       await eventually(() => isGone(fake.pid()), "process stopped after init timeout");
-    });
+    }, 30_000);
 
     it("rejects the start when the process exits before init", async () => {
       const fake = makeFakeClaude(dir.root, { scenario: "exit-before-init" });
@@ -302,7 +302,7 @@ describe.skipIf(isWindows)("ClaudeSessionRuntime", () => {
       await readAll(b);
       await gone.stop({ handle: b.handle, reason: "user_stop", correlationId: crypto.randomUUID() });
       await eventually(() => stops.length >= 2, "both stops observed");
-      expect(stops[0]).toEqual({ alreadyGone: false, confirmedDead: true });
+      expect(stops[0]).toMatchObject({ alreadyGone: false, confirmedDead: true, survivors: 0 });
       expect(stops.at(-1)).toMatchObject({ confirmedDead: true });
     });
 

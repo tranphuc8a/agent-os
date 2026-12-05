@@ -9,7 +9,7 @@ import type {
 } from "../../application/runtime/capabilityVerifier.js";
 import { NOT_OBSERVED } from "../../application/runtime/capabilityVerifier.js";
 import { nodeExecutableFs, type ExecutableFs } from "../filesystem/executableInspector.js";
-import type { StopOptions } from "../process/index.js";
+import type { StopCoverage, StopOptions, TreeControl } from "../process/index.js";
 import type { InitObservation } from "./claudeTurnMachine.js";
 import {
   CLAUDE_INIT_EVIDENCE_SOURCE,
@@ -33,26 +33,38 @@ export type ClaudeCapabilityVerifierOptions = {
   totalTimeoutMs?: number;
   initTimeoutMs?: number;
   stop?: StopOptions;
+  /** Tests only: process-tree control used when the verification session is stopped. */
+  treeControl?: TreeControl;
 };
+
+/**
+ * `stop` may be recorded as observed only when a live process group was really stopped: a tree that was
+ * already gone when the stop ran shows nothing, and one with survivors was not stopped.
+ */
+export function stopShowsLiveStop(info: { alreadyGone: boolean; confirmedDead: boolean }): boolean {
+  return !info.alreadyGone && info.confirmedDead;
+}
 
 /**
  * Verifies start/output/stop of Claude Code through the production path (ClaudeSessionRuntime): one
  * `haiku` session, budget-capped, with a fixed prompt, in a fresh directory under the OS temp dir
  * (never a project workspace; removed afterwards). Each capability is reported only when observed:
  * start = process spawned and `system/init` received; output = an assistant text arrived; stop = the
- * live process tree was stopped and a probe confirmed it dead.
+ * live process group (and, on Linux, the descendants found before the signals) was stopped and a probe
+ * found nothing alive in that coverage.
  */
 export function createClaudeCapabilityVerifier(options: ClaudeCapabilityVerifierOptions = {}): CapabilityVerifier {
   const active = new Set<ClaudeSessionRuntime>();
   const totalTimeoutMs = options.totalTimeoutMs ?? VERIFY_TOTAL_TIMEOUT_MS;
 
-  const verifyOnce = async (executablePath: string): Promise<VerificationObservation> => {
+  const verifyOnce = async (executablePath: string, expectedIdentity: string): Promise<VerificationObservation> => {
     const directory = fs.realpathSync(fs.mkdtempSync(path.join(options.tempRoot ?? os.tmpdir(), TEMP_DIR_PREFIX)));
     let costUsd: number | undefined;
     let init: InitObservation | undefined;
     let stoppedWhileAlive = false;
+    const stopInfo: { coverage: StopCoverage } = { coverage: "process_group" };
     const runtime = new ClaudeSessionRuntime({
-      resolveRuntime: () => ({ executablePath }),
+      resolveRuntime: () => ({ executablePath, identity: expectedIdentity }),
       ...(options.platform === undefined ? {} : { platform: options.platform }),
       files: options.files ?? nodeExecutableFs,
       ...(options.env === undefined ? {} : { env: options.env }),
@@ -63,6 +75,7 @@ export function createClaudeCapabilityVerifier(options: ClaudeCapabilityVerifier
       maxConcurrent: 1,
       initTimeoutMs: options.initTimeoutMs ?? VERIFY_INIT_TIMEOUT_MS,
       ...(options.stop === undefined ? {} : { stop: options.stop }),
+      ...(options.treeControl === undefined ? {} : { treeControl: options.treeControl }),
       observer: {
         onInit: (_sessionId, info) => {
           init = info;
@@ -71,7 +84,8 @@ export function createClaudeCapabilityVerifier(options: ClaudeCapabilityVerifier
           if (info.totalCostUsd !== undefined) costUsd = info.totalCostUsd;
         },
         onStop: (_sessionId, info) => {
-          if (!info.alreadyGone && info.confirmedDead) stoppedWhileAlive = true;
+          stopInfo.coverage = info.coverage;
+          if (stopShowsLiveStop(info)) stoppedWhileAlive = true;
         },
       },
     });
@@ -143,7 +157,10 @@ export function createClaudeCapabilityVerifier(options: ClaudeCapabilityVerifier
             observations.stop = {
               observed: true,
               observedAt: stopped.stoppedAt ?? new Date().toISOString(),
-              note: "Dừng cây tiến trình đang chạy; thăm dò sau đó xác nhận không còn tiến trình nào.",
+              note:
+                stopInfo.coverage === "process_group_and_descendants"
+                  ? "Dừng nhóm tiến trình đang chạy cùng các tiến trình con cháu tìm thấy; thăm dò sau đó không thấy tiến trình nào còn sống trong phạm vi đó."
+                  : "Dừng nhóm tiến trình đang chạy; thăm dò sau đó không thấy tiến trình nào còn sống trong nhóm (không dò tiến trình con cháu đã rời nhóm).",
             };
           }
         }
@@ -161,9 +178,12 @@ export function createClaudeCapabilityVerifier(options: ClaudeCapabilityVerifier
   };
 
   return {
-    verify: ({ executablePath }) => verifyOnce(executablePath),
+    verify: ({ executablePath, expectedIdentity }) => verifyOnce(executablePath, expectedIdentity),
     shutdown: async () => {
       await Promise.allSettled([...active].map((runtime) => runtime.shutdown()));
+    },
+    killAllSync: () => {
+      for (const runtime of active) runtime.killAllSync();
     },
   };
 }
