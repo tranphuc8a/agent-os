@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import {
   apiResultSchema,
   planPreviewSchema,
+  runDetailSchema,
   workflowDetailSchema,
   type ApiResult,
   type EvidenceRef,
   type NodeState,
   type PlanPreview,
   type PlanRequest,
+  type RunDetail,
   type RunState,
   type WorkflowDetail,
 } from "../../../src/shared/contracts/index.js";
@@ -339,4 +341,15 @@ export function omit<T extends Record<string, unknown>, K extends keyof T>(value
   const copy: Record<string, unknown> = { ...value };
   for (const key of keys) delete copy[key as string];
   return copy as Omit<T, K>;
+}
+
+/** A real run, started the way the browser does it: definition, plan, confirmed start. */
+export async function startRun(env: OrchEnv, overrides: Partial<PlanRequest> = {}): Promise<RunDetail> {
+  const detail = await createWorkflow(env);
+  const request = planRequestOf(env, detail, overrides);
+  const plan = await previewOf(env, request);
+  const res = await command(env.h, env.auth, "workflow.run.start", startPayload(request, plan.planHash));
+  const body = res.body;
+  if (!body.ok) throw new Error(`workflow.run.start failed: ${body.error.code} ${body.error.message}`);
+  return runDetailSchema.parse(body.data);
 }

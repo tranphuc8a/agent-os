@@ -544,7 +544,7 @@ export function createAuthorizationService(deps: AuthorizationDeps): Authorizati
     request: (tx, ctx, input) =>
       authorize(deps, tx, ctx, input, { consume: false, reAsk: input.reAsk === true, approvals: true }),
     enforce: (tx, ctx, input, options): EnforceOutcome => {
-      if (input.runId !== undefined && deps.runPolicy.statusOf(input.runId) !== "confirmed") {
+      if (input.runId !== undefined && deps.runPolicy.statusOf(input.runId, { projectId: input.projectId }) !== "confirmed") {
         const persisted = persistWithAudit(tx, ctx, {
           write: () => undefined,
           audit: {

@@ -198,8 +198,15 @@ function resolveContext(
       return fail(CODES.runUnavailable, "Runs cannot be verified yet, so a message cannot be tied to a run", draft.runId);
     }
     if (run.status === "not_found") return fail(CODES.runNotFound, "The run does not exist", draft.runId);
+    if (run.status === "closed") return fail(CODES.runClosed, "The run has ended", draft.runId);
     if (task !== undefined && run.taskId !== undefined && run.taskId !== task.taskId) {
       return fail(CODES.contextMismatch, "The run belongs to another task", draft.runId);
+    }
+    if (task !== undefined && run.taskIds !== undefined && !run.taskIds.includes(task.taskId)) {
+      return fail(CODES.contextMismatch, "The task is not a step of the run", draft.runId);
+    }
+    if (task !== undefined && run.projectId !== undefined && run.projectId !== task.projectId) {
+      return fail(CODES.contextMismatch, "The run belongs to another project than the task", draft.runId);
     }
     runId = draft.runId;
   }

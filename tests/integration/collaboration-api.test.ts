@@ -303,15 +303,34 @@ describe("recipient and context validation", () => {
   });
 });
 
-describe("runId (MOD-07 does not exist yet)", () => {
-  it("refuses a runId with RUN_CONTEXT_UNAVAILABLE and never stores an unverified run", async () => {
+describe("runId (verified through the run lookup port)", () => {
+  it("the default port is MOD-07's stored runs: an unknown runId is refused and never stored", async () => {
+    const res = await env.send(report({ runId: randomUUID() }));
+    expect(res.status).toBe(422);
+    expect(errorOf(res.body)).toMatchObject({ code: "COLLABORATION_RUN_NOT_FOUND", retryable: false });
+    expect(messagesCount()).toBe(0);
+    expect(count("SELECT COUNT(*) AS n FROM messages WHERE run_id IS NOT NULL")).toBe(0);
+    const handoff = await env.handoff({ recipientId: env.owner, runId: randomUUID(), summary: "s" });
+    expect(errorOf(handoff.body).code).toBe("COLLABORATION_RUN_NOT_FOUND");
+  });
+
+  it("a source that cannot answer at all refuses with RUN_CONTEXT_UNAVAILABLE and stores nothing", async () => {
+    await env.close();
+    env = await setupCollaboration({ collaboration: { runLookup: { lookup: () => ({ status: "unavailable" }) } } });
     const res = await env.send(report({ runId: randomUUID() }));
     expect(res.status).toBe(422);
     expect(errorOf(res.body)).toMatchObject({ code: "RUN_CONTEXT_UNAVAILABLE", retryable: false });
     expect(messagesCount()).toBe(0);
-    expect(count("SELECT COUNT(*) AS n FROM messages WHERE run_id IS NOT NULL")).toBe(0);
     const handoff = await env.handoff({ recipientId: env.owner, runId: randomUUID(), summary: "s" });
     expect(errorOf(handoff.body).code).toBe("RUN_CONTEXT_UNAVAILABLE");
+  });
+
+  it("a run that already ended is refused with COLLABORATION_RUN_CLOSED", async () => {
+    await env.close();
+    env = await setupCollaboration({ collaboration: { runLookup: { lookup: () => ({ status: "closed" }) } } });
+    const res = await env.send(report({ runId: randomUUID() }));
+    expect(errorOf(res.body).code).toBe("COLLABORATION_RUN_CLOSED");
+    expect(messagesCount()).toBe(0);
   });
 
   it("with a lookup that verifies the run, the run is stored and can be filtered; an unknown run is refused", async () => {
@@ -326,6 +345,28 @@ describe("runId (MOD-07 does not exist yet)", () => {
     expect(errorOf((await env.send(report({ runId: randomUUID() }))).body).code).toBe("COLLABORATION_RUN_NOT_FOUND");
     const listed = unwrap((await env.list(`runId=${known}`)).body);
     expect(listed.messages.map((m) => m.messageId)).toEqual([ok.messageId]);
+  });
+
+  it("a run whose steps do not include the task, or that belongs to another project, is a context mismatch", async () => {
+    await env.close();
+    env = await setupCollaboration({
+      collaboration: { runLookup: { lookup: () => ({ status: "verified", taskIds: [randomUUID()] }) } },
+    });
+    const notAStep = await env.send(report({ runId: randomUUID(), taskId: env.taskId }));
+    expect(errorOf(notAStep.body).code).toBe("COLLABORATION_CONTEXT_MISMATCH");
+    await env.close();
+    env = await setupCollaboration({
+      collaboration: { runLookup: { lookup: () => ({ status: "verified", projectId: randomUUID() }) } },
+    });
+    const otherProject = await env.send(report({ runId: randomUUID(), taskId: env.taskId }));
+    expect(errorOf(otherProject.body).code).toBe("COLLABORATION_CONTEXT_MISMATCH");
+    expect(messagesCount()).toBe(0);
+    await env.close();
+    env = await setupCollaboration({
+      collaboration: { runLookup: { lookup: () => ({ status: "verified", taskIds: [] }) } },
+    });
+    const noTask = await env.send(report({ runId: randomUUID() }));
+    expect(noTask.status).toBe(200);
   });
 
   it("a run that belongs to another task than the message is a context mismatch", async () => {
