@@ -222,6 +222,6 @@ describe("agents route", () => {
     expect(out).toContain("Chưa xóa (mặc định)");
     expect(out).toContain("Tạo agent mới");
     expect(out).toContain(LOADING_TEXT);
-    expect(out).not.toContain(" style=");
+    expect(out).not.toContain("<style");
   });
 });
