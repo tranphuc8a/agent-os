@@ -1,3 +1,4 @@
+import os from "node:os";
 import { EventBus } from "../application/eventBus.js";
 import { createDefaultProjectDeps } from "../application/projects/defaults.js";
 import type { ProjectModuleDeps } from "../application/projects/ports.js";
@@ -13,6 +14,8 @@ export type Container = UnitOfWorkDeps & {
   db: Db;
   bus: DomainEventBus;
   schemaVersion: number;
+  /** MOD-03 collaborators (real filesystem, host platform rules, data dir and home as protected locations). */
+  projectDeps: ProjectModuleDeps;
   /** Outcome of the startup workspace revalidation of every non-archived project (MOD-03). */
   projectRevalidation: RevalidationSummary;
   /** Closes the database. Call only after in-flight work has finished (after app.close()). */
@@ -37,17 +40,18 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
     const { currentVersion } = runMigrations(db);
     const journal = new EventJournal(db);
     const bus: DomainEventBus = new EventBus<StoredEvent>(options.onListenerError);
+    const projectDeps =
+      options.projects ??
+      createDefaultProjectDeps(process.platform, { dataDir: config.dataDir, homedir: os.homedir() });
     // Before the server accepts work: a failing project is counted, never fatal.
-    const projectRevalidation = revalidateProjects(
-      { db, journal, bus },
-      options.projects ?? createDefaultProjectDeps(),
-    );
+    const projectRevalidation = revalidateProjects({ db, journal, bus }, projectDeps);
     return {
       config,
       db,
       journal,
       bus,
       schemaVersion: currentVersion,
+      projectDeps,
       projectRevalidation,
       close: () => {
         if (db.open) db.close();

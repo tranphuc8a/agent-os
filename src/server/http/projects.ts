@@ -44,6 +44,9 @@ export function registerProjectRoutes(app: FastifyInstance, { db }: ProjectRoute
       terms: q === undefined ? [] : searchTerms(q),
       ...(lifecycle === undefined ? {} : { lifecycle }),
       limit: limit ?? PROJECT_SEARCH_DEFAULT_LIMIT,
+      onUnreadableRow: (projectId) => {
+        request.log.warn({ projectId }, "skipping an unreadable project row");
+      },
     });
     return ok({ projects }, []);
   });

@@ -5,6 +5,7 @@ import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import type { RuntimeCapabilityReader } from "../application/agents/runtimeCapabilityReader.js";
 import { CommandRegistry } from "../application/commands.js";
+import type { ProjectModuleDeps } from "../application/projects/ports.js";
 import { createDefaultCommandRegistry } from "../application/systemCommands.js";
 import type { UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { BOOTSTRAP_ENV, resolveBootstrapToken } from "../security/bootstrap.js";
@@ -45,7 +46,7 @@ export type AppOptions = {
    * Persistence (db + journal + bus). When present, POST /api/commands/:operation and the event routes (GET /api/events, /api/events/stream) are served; when
    * absent the app is API-only (health/session) and that route does not exist.
    */
-  container?: UnitOfWorkDeps;
+  container?: UnitOfWorkDeps & { projectDeps?: ProjectModuleDeps };
   /** Command allow-list. Defaults to the built-in registry; tests inject their own. */
   commands?: CommandRegistry;
   /** Event stream tuning (heartbeat interval, per-client buffer cap, replay batch); tests only. */
@@ -127,7 +128,9 @@ export function buildApp({
   if (container !== undefined) {
     registerCommandRoutes(app, {
       deps: { db: container.db, journal: container.journal, bus: container.bus },
-      registry: commands ?? createDefaultCommandRegistry(),
+      registry:
+        commands ??
+        createDefaultCommandRegistry(container.projectDeps === undefined ? {} : { projects: container.projectDeps }),
       clock,
     });
     registerProjectRoutes(app, { db: container.db });
