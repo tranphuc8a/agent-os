@@ -5,6 +5,7 @@ import type { ProjectModuleDeps } from "../application/projects/ports.js";
 import { createDefaultRuntimeDeps, type RuntimeModuleDeps } from "../application/runtime/ports.js";
 import { demoteReadyRuntimesAfterRestart } from "../application/runtime/restartRecovery.js";
 import { createSessionModule, type SessionModule, type SessionModuleOptions } from "../application/sessions/index.js";
+import { createDefaultSessionPort } from "../infrastructure/runtime-adapters/defaultSessionPort.js";
 import { revalidateProjects, type RevalidationSummary } from "../application/projects/revalidate.js";
 import type { DomainEventBus, UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { openDatabase, type Db } from "../infrastructure/sqlite/database.js";
@@ -39,7 +40,7 @@ export type ContainerOptions = {
   projects?: ProjectModuleDeps;
   /** MOD-01 collaborators; defaults to the real CLI adapters. Tests only. */
   runtime?: RuntimeModuleDeps;
-  /** MOD-05 runtime port and supervisor tuning; defaults to the unavailable port (adapters arrive in B3b). Tests inject a fake. */
+  /** MOD-05 runtime port and supervisor tuning; defaults to the real per-kind port (Claude Code driver). Tests inject a fake. */
   sessions?: SessionModuleOptions;
 };
 
@@ -62,7 +63,11 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
     const projectRevalidation = revalidateProjects({ db, journal, bus }, projectDeps);
     const runtimesNeedingReprobe = demoteReadyRuntimesAfterRestart({ db, journal, bus });
     // State rewrite only: sessions that had a live process before the restart cannot be verified any more.
-    const sessions = createSessionModule({ db, journal, bus }, projectDeps, options.sessions);
+    const runtimeDeps = options.runtime ?? createDefaultRuntimeDeps();
+    const sessions = createSessionModule({ db, journal, bus }, projectDeps, {
+      ...options.sessions,
+      port: options.sessions?.port ?? createDefaultSessionPort({ db, runtime: runtimeDeps }),
+    });
     const closeDatabase = (): void => {
       sessions.detach();
       if (db.open) db.close();
@@ -75,11 +80,12 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       schemaVersion: currentVersion,
       projectDeps,
       projectRevalidation,
-      runtimeDeps: options.runtime ?? createDefaultRuntimeDeps(),
+      runtimeDeps,
       runtimesNeedingReprobe,
       sessions,
       shutdown: async () => {
         await sessions.supervisor.shutdown();
+        await Promise.allSettled([sessions.port.shutdown?.(), runtimeDeps.verifier?.shutdown?.()]);
         closeDatabase();
       },
       close: closeDatabase,

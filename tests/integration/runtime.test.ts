@@ -495,6 +495,11 @@ describe("access control and surface", () => {
     }
     const { createDefaultCommandRegistry } = await import("../../src/server/application/systemCommands.js");
     const runtimeCommands = createDefaultCommandRegistry({ runtime: fake.deps }).names().filter((n) => n.startsWith("runtime."));
-    expect(runtimeCommands.sort()).toEqual(["runtime.discover", "runtime.probe", "runtime.register"]);
+    expect(runtimeCommands.sort()).toEqual([
+      "runtime.discover",
+      "runtime.probe",
+      "runtime.register",
+      "runtime.verifyCapabilities",
+    ]);
   });
 });

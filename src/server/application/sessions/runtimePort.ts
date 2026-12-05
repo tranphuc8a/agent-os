@@ -28,6 +28,8 @@ export type SessionStartRequest = {
    * It is a server-internal value: it never appears in an API response or event.
    */
   cwd: string;
+  /** Canonical granted workspace root (from the same guard result); `cwd` must still resolve inside it when the adapter spawns. */
+  workspaceRoot?: string;
   initialPrompt?: string;
   agent?: SessionAgentSpec;
 };
@@ -65,6 +67,8 @@ export interface SessionRuntimePort {
   start(request: SessionStartRequest): Promise<SessionStartResult>;
   send(handle: RuntimeSessionHandle, text: string): Promise<void>;
   stop(input: StopSessionInput): Promise<RuntimeStopResult>;
+  /** Stops whatever this port still runs (backend shutdown, after the supervisor's own stops). Must not throw. */
+  shutdown?(): Promise<void>;
 }
 
 /** A port failure with a stable, user-presentable code (SESSION_*); the message is shown, so keep it generic. */

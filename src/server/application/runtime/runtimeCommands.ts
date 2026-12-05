@@ -20,23 +20,20 @@ import {
   RUNTIME_DISPLAY_NAMES,
   SHIM_NEXT_ACTION,
 } from "../../domain/runtime/executablePolicy.js";
-import {
-  deriveProbeBase,
-  resolveLifecycle,
-  type ProbeObservation,
-} from "../../domain/runtime/lifecycle.js";
+import type { ProbeObservation } from "../../domain/runtime/lifecycle.js";
 import {
   findPlaceholder,
   findRuntime,
   findRuntimeByPath,
   hasRuntimeWithPath,
-  latestCapabilities,
   type StoredRuntime,
 } from "../../infrastructure/sqlite/runtimeRepository.js";
 import { defineCommand, type Command, type CommandOutcome } from "../commands.js";
 import type { DiscoveryHit, VersionReading } from "./adapter.js";
+import { createVerifyCapabilitiesCommand } from "./capabilityVerification.js";
 import { validateExecutable } from "./pathCheck.js";
 import type { RuntimeModuleDeps } from "./ports.js";
+import { applyProbeObservation } from "./probeApplication.js";
 import { commitRuntimeChange, reasonToMessage, runtimeFailure, toDescriptor } from "./runtimeSupport.js";
 
 type DiscoveryObservation = {
@@ -250,30 +247,7 @@ function createProbeCommand(deps: RuntimeModuleDeps): Command {
           true,
         );
       }
-      const { observation } = prepared;
-      const base = deriveProbeBase(runtime.source, observation);
-      const resolved = resolveLifecycle(base, latestCapabilities(tx.db, runtime.runtimeId).states);
-      const ran = observation.cli?.execution === "ok";
-      const stored = commitRuntimeChange(tx, ctx, {
-        before: runtime,
-        after: {
-          ...runtime,
-          installedVersion: ran ? (observation.cli?.version ?? null) : runtime.installedVersion,
-          lifecycle: resolved.lifecycle,
-          authenticationState: base.authenticationState,
-          probeState: base.state,
-          reason: resolved.reason ?? null,
-          checkedAt: prepared.observedAt,
-        },
-        checkType: "probe",
-        eventType: RUNTIME_EVENT_TYPES.probed,
-        eventPayload: {
-          lifecycle: resolved.lifecycle,
-          authenticationState: base.authenticationState,
-          ...(ran && observation.cli?.version !== undefined ? { installedVersion: observation.cli.version } : {}),
-          ...(resolved.reason === undefined ? {} : { reasonCode: resolved.reason.code }),
-        },
-      });
+      const { stored } = applyProbeObservation(tx, ctx, runtime, prepared.observation, prepared.observedAt);
       const descriptor = toDescriptor(stored);
       const data: RuntimeProbe = {
         runtimeId: descriptor.runtimeId,
@@ -292,6 +266,11 @@ function createProbeCommand(deps: RuntimeModuleDeps): Command {
 
 /** The only browser-reachable MOD-01 commands. recordCapabilityEvidence is NOT among them. */
 export function createRuntimeCommands(deps: RuntimeModuleDeps): Command[] {
-  return [createDiscoverCommand(deps), createRegisterCommand(deps), createProbeCommand(deps)];
+  return [
+    createDiscoverCommand(deps),
+    createRegisterCommand(deps),
+    createProbeCommand(deps),
+    createVerifyCapabilitiesCommand(deps),
+  ];
 }
 

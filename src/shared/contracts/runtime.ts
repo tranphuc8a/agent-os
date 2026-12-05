@@ -4,12 +4,16 @@ import { evidenceRefSchema } from "./envelope.js";
 export const RUNTIME_DISCOVER = "runtime.discover";
 export const RUNTIME_REGISTER = "runtime.register";
 export const RUNTIME_PROBE = "runtime.probe";
+/** User-triggered, costs real model usage: runs one minimal session and records what the backend observed. */
+export const RUNTIME_VERIFY_CAPABILITIES = "runtime.verifyCapabilities";
 /** Read operation: served by GET /api/runtimes/:runtimeId/capabilities (no side effect, no commandId). */
 export const RUNTIME_CAPABILITIES = "runtime.capabilities";
 
 export const RUNTIMES_PATH = "/api/runtimes";
 
 export const RUNTIME_EVENT_SOURCE = "runtime.manager";
+/** `source` of the verified evidence that `runtime.verifyCapabilities` records for what its session observed. */
+export const RUNTIME_VERIFY_EVIDENCE_SOURCE = "runtime.verify";
 
 export const RUNTIME_KINDS = ["claude-code", "gemini-cli", "antigravity-cli"] as const;
 export const runtimeKindSchema = z.enum(RUNTIME_KINDS);
@@ -59,6 +63,8 @@ export const RUNTIME_ERROR_CODES = {
   eventConflict: "RUNTIME_EVENT_CONFLICT",
   evidenceRequired: "RUNTIME_EVIDENCE_REQUIRED",
   reprobeRequired: "RUNTIME_REPROBE_REQUIRED",
+  verificationInProgress: "RUNTIME_VERIFICATION_IN_PROGRESS",
+  verificationFailed: "RUNTIME_VERIFICATION_FAILED",
 } as const;
 
 export const RUNTIME_EVENT_TYPES = {
@@ -153,6 +159,36 @@ export type RegisterRuntimeInput = z.infer<typeof registerRuntimeInputSchema>;
 export const probeRuntimeInputSchema = z.strictObject({ runtimeId: runtimeIdSchema });
 
 export type ProbeRuntimeInput = z.infer<typeof probeRuntimeInputSchema>;
+
+/**
+ * `runtime.verifyCapabilities`: the browser must explicitly accept that a real (paid) model session
+ * will run; `acknowledgeCost` is the literal `true`, so a missing or false value is VALIDATION_FAILED.
+ */
+export const verifyRuntimeCapabilitiesInputSchema = z.strictObject({
+  runtimeId: runtimeIdSchema,
+  acknowledgeCost: z.literal(true),
+});
+
+export type VerifyRuntimeCapabilitiesInput = z.infer<typeof verifyRuntimeCapabilitiesInputSchema>;
+
+export const runtimeVerificationSchema = z.strictObject({
+  runtimeId: runtimeIdSchema,
+  lifecycle: runtimeLifecycleSchema,
+  checkedAt: z.iso.datetime(),
+  /** State of every capability after this run (a capability that was not observed keeps its earlier state). */
+  capabilities: z.strictObject({
+    start: capabilityStateSchema,
+    output: capabilityStateSchema,
+    stop: capabilityStateSchema,
+  }),
+  /** The capabilities this run observed and recorded as `supported`. */
+  observed: z.array(capabilityNameSchema),
+  /** Estimated cost of the verification session (`total_cost_usd` reported by the runtime), when it reported one. */
+  costUsd: z.number().nonnegative().optional(),
+  reason: runtimeReasonSchema.optional(),
+});
+
+export type RuntimeVerification = z.infer<typeof runtimeVerificationSchema>;
 
 export const runtimeListSchema = z.object({ runtimes: z.array(runtimeDescriptorSchema) });
 

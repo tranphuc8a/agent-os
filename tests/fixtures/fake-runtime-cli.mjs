@@ -1,6 +1,6 @@
 // Test double for a runtime CLI. Behaviour is chosen with --mode=<name> (never by product code).
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -34,7 +34,130 @@ function spawnStubbornChild() {
   });
 }
 
+const FAKE_SESSION_ID = "3f2b8c1e-5a47-4d0e-9b61-2c7e4a9d1f10";
+const fakeInit = () => ({
+  type: "system",
+  subtype: "init",
+  cwd: process.cwd(),
+  session_id: FAKE_SESSION_ID,
+  tools: [],
+  mcp_servers: [],
+  model: "claude-haiku-4-5",
+  permissionMode: "dontAsk",
+  claude_code_version: "2.1.332",
+  uuid: "cccccccc-0000-4000-8000-000000000001",
+});
+const fakeAssistant = (text) => ({
+  type: "assistant",
+  message: { id: "msg_f", model: "claude-haiku-4-5", role: "assistant", content: [{ type: "text", text }] },
+  session_id: FAKE_SESSION_ID,
+});
+const fakeResult = (extra = {}) => ({
+  type: "result",
+  subtype: "success",
+  is_error: false,
+  terminal_reason: "completed",
+  num_turns: 1,
+  duration_ms: 5,
+  total_cost_usd: Number(options.get("cost") ?? 0.0012),
+  usage: { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+  modelUsage: {},
+  session_id: FAKE_SESSION_ID,
+  ...extra,
+});
+const emitJson = (value) => emit(JSON.stringify(value));
+
+// Mimics `claude -p --input-format stream-json --output-format stream-json`: it says nothing until the
+// first user message arrives (real behaviour, spike), then init + assistant text + result per turn.
+async function runClaudeSession() {
+  const scenario = options.get("scenario") ?? "ok";
+  const record = options.get("record");
+  if (record) {
+    writeFileSync(
+      record,
+      JSON.stringify({
+        args: process.argv.slice(2),
+        envNames: Object.keys(process.env).sort(),
+        cwd: process.cwd(),
+        pid: process.pid,
+        ppid: process.ppid,
+      }),
+    );
+  }
+  if (scenario === "ignore-term") ignoreSigterm();
+  if (scenario === "stderr-noise") process.stderr.write("fake stderr line\n");
+  keepAlive();
+  let turns = 0;
+  let pending = "";
+  let queue = Promise.resolve();
+  const onMessage = async (content) => {
+    turns += 1;
+    if (scenario === "no-init") return;
+    if (scenario === "exit-before-init") process.exit(3);
+    if (turns === 1) {
+      if (scenario === "hooks-first") {
+        emitJson({ type: "system", subtype: "hook_started", hook_name: "SessionStart:startup", hook_event: "SessionStart" });
+        emitJson({ type: "system", subtype: "hook_response", output: "SECRET-HOOK-OUTPUT", outcome: "success" });
+      }
+      await sleep(numberOption("init-delay", 0));
+      emitJson(fakeInit());
+    }
+    switch (scenario) {
+      case "crash-on-message":
+        process.kill(process.pid, "SIGKILL");
+        return;
+      case "crash-on-second":
+        if (turns === 2) {
+          process.kill(process.pid, "SIGKILL");
+          return;
+        }
+        break;
+      case "auth-failed":
+        emitJson({
+          ...fakeAssistant("Not logged in"),
+          error: "authentication_failed",
+          is_api_error_message: true,
+        });
+        emitJson(fakeResult({ is_error: true, terminal_reason: "api_error", total_cost_usd: 0 }));
+        process.exit(1);
+        return;
+      case "result-error":
+        emitJson(fakeResult({ is_error: true, terminal_reason: "api_error" }));
+        return;
+      case "budget-exceeded":
+        emitJson(fakeResult({ subtype: "error_max_budget_usd", is_error: true, terminal_reason: "budget" }));
+        return;
+      case "silent-turn":
+        emitJson(fakeResult());
+        return;
+      case "no-result":
+        emitJson(fakeAssistant(`${options.get("reply") ?? "OK"} #${turns}`));
+        return;
+      default:
+        break;
+    }
+    emitJson(fakeAssistant(`${options.get("reply") ?? "OK"} #${turns}: ${content}`));
+    emitJson(fakeResult());
+    if (scenario === "exit-after-result") setTimeout(() => process.exit(0), 30);
+  };
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk) => {
+    pending += chunk;
+    let index;
+    while ((index = pending.indexOf("\n")) !== -1) {
+      const line = pending.slice(0, index);
+      pending = pending.slice(index + 1);
+      const content = JSON.parse(line)?.message?.content ?? "";
+      queue = queue.then(() => onMessage(content));
+    }
+  });
+  process.stdin.on("end", () => process.exit(0));
+}
+
 switch (mode) {
+  case "claude-session":
+    await runClaudeSession();
+    break;
   case "stream":
     for (const line of fixture("claude-stream-success.ndjson")) emit(line);
     break;
