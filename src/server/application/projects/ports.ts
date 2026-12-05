@@ -11,6 +11,8 @@ export type ApprovalRequest = {
   workspaceRoot: string;
   runId?: string;
   agentId?: string;
+  /** Additive: a caller that acts for one session binds the approval to it. */
+  sessionId?: string;
   /** Why approval is needed. */
   cause: "outside_scope" | "destructive_action";
 };
@@ -26,15 +28,16 @@ export type ApprovalDecision =
   | { status: "denied"; approvalId: string };
 
 /**
- * Port to MOD-09 (not built yet). MOD-09 owns approval persistence and decisions; MOD-03 only asks
- * whether an exact, already decided approval covers this request. Must be synchronous and
- * side-effect free from MOD-03's point of view.
+ * Port to MOD-09 (`application/permissions/approvalGate.ts`). MOD-09 owns approval persistence and decisions;
+ * MOD-03 only asks whether an exact, already decided approval covers this request. Must be synchronous and
+ * side-effect free from MOD-03's point of view: it is a peek, and it never consumes an approval (executors
+ * consume through MOD-09's `enforce`).
  */
 export type ApprovalGate = {
   evaluate(request: ApprovalRequest): ApprovalDecision;
 };
 
-/** Default until MOD-09 exists: never a decision, so approval_required never becomes allow. */
+/** Default when no MOD-09 module is wired (unit tests): never a decision, so approval_required never becomes allow. */
 export const undecidedApprovalGate: ApprovalGate = { evaluate: () => ({ status: "none" }) };
 
 /** Absolute locations the application owns; supplied by the bootstrap, never read from the environment here. */

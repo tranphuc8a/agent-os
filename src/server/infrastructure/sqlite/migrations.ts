@@ -426,4 +426,152 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 8,
+    name: "approvals_decisions_consumptions_audit",
+    // approvals is the immutable request and its exact binding (binding_hash); the lifecycle is DERIVED, never
+    // stored: no decision row = pending; the row in approval_decisions (at most one per approval: PRIMARY KEY)
+    // gives approved/denied/expired/cancelled. A second decision, a decision that contradicts the clock
+    // (approving at/after expires_at, expiring before it) and consuming an approval that is not approved and
+    // inside its usable window are refused by triggers, not only by the application. approval_consumptions
+    // records the single use of an approved approval. approval_audit is the append-only audit trail (FR-046).
+    // All four tables reject UPDATE, DELETE and (recursive_triggers) INSERT OR REPLACE.
+    // At most one pending approval per binding_hash. Timestamps are UTC ISO-8601 of one format, so text
+    // comparison is time comparison.
+    sql: `
+CREATE TABLE approvals (
+  seq                    INTEGER PRIMARY KEY AUTOINCREMENT,
+  approval_id            TEXT NOT NULL UNIQUE,
+  project_id             TEXT NOT NULL REFERENCES projects (project_id) ON DELETE RESTRICT,
+  agent_id               TEXT NULL REFERENCES agents (agent_id) ON DELETE RESTRICT,
+  run_id                 TEXT NULL,
+  session_id             TEXT NULL REFERENCES sessions (session_id) ON DELETE RESTRICT,
+  action                 TEXT NOT NULL CHECK (action IN ('read', 'write', 'create', 'destructive', 'outside_workspace')),
+  cause                  TEXT NOT NULL CHECK (cause IN ('outside_scope', 'destructive_action')),
+  target                 TEXT NOT NULL,
+  scope                  TEXT NOT NULL,
+  binding_hash           TEXT NOT NULL CHECK (length(binding_hash) = 64),
+  reason                 TEXT NOT NULL,
+  consequences_json      TEXT NOT NULL,
+  supersedes_approval_id TEXT NULL REFERENCES approvals (approval_id) ON DELETE RESTRICT,
+  requested_by           TEXT NOT NULL,
+  correlation_id         TEXT NOT NULL,
+  created_at             TEXT NOT NULL,
+  expires_at             TEXT NOT NULL CHECK (expires_at > created_at)
+);
+CREATE INDEX idx_approvals_binding ON approvals (binding_hash, seq);
+CREATE INDEX idx_approvals_project ON approvals (project_id, seq);
+CREATE INDEX idx_approvals_run ON approvals (run_id, seq);
+
+CREATE TRIGGER approvals_no_update BEFORE UPDATE ON approvals
+BEGIN
+  SELECT RAISE(ABORT, 'approvals is immutable: UPDATE rejected');
+END;
+CREATE TRIGGER approvals_no_delete BEFORE DELETE ON approvals
+BEGIN
+  SELECT RAISE(ABORT, 'approvals is immutable: DELETE rejected');
+END;
+CREATE TRIGGER approvals_one_pending_per_binding BEFORE INSERT ON approvals
+WHEN EXISTS (
+  SELECT 1 FROM approvals a
+  WHERE a.binding_hash = NEW.binding_hash
+    AND NOT EXISTS (SELECT 1 FROM approval_decisions d WHERE d.approval_id = a.approval_id)
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a pending approval already exists for this binding');
+END;
+
+CREATE TABLE approval_decisions (
+  approval_id    TEXT PRIMARY KEY REFERENCES approvals (approval_id) ON DELETE RESTRICT,
+  outcome        TEXT NOT NULL CHECK (outcome IN ('approved', 'denied', 'expired', 'cancelled')),
+  actor          TEXT NOT NULL,
+  reason_code    TEXT NULL,
+  comment        TEXT NULL,
+  usable_until   TEXT NULL,
+  correlation_id TEXT NOT NULL,
+  decided_at     TEXT NOT NULL,
+  CHECK (outcome NOT IN ('approved', 'denied') OR actor = 'user'),
+  CHECK ((outcome = 'approved') = (usable_until IS NOT NULL)),
+  CHECK (usable_until IS NULL OR usable_until > decided_at)
+);
+
+CREATE TRIGGER approval_decisions_no_update BEFORE UPDATE ON approval_decisions
+BEGIN
+  SELECT RAISE(ABORT, 'approval_decisions is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER approval_decisions_no_delete BEFORE DELETE ON approval_decisions
+BEGIN
+  SELECT RAISE(ABORT, 'approval_decisions is append-only: DELETE rejected');
+END;
+CREATE TRIGGER approval_decisions_approve_before_expiry BEFORE INSERT ON approval_decisions
+WHEN NEW.outcome = 'approved'
+  AND NEW.decided_at >= (SELECT expires_at FROM approvals WHERE approval_id = NEW.approval_id)
+BEGIN
+  SELECT RAISE(ABORT, 'an expired approval request cannot be approved');
+END;
+CREATE TRIGGER approval_decisions_expire_only_when_due BEFORE INSERT ON approval_decisions
+WHEN NEW.outcome = 'expired'
+  AND NEW.decided_at < (SELECT expires_at FROM approvals WHERE approval_id = NEW.approval_id)
+BEGIN
+  SELECT RAISE(ABORT, 'an approval request cannot expire before its expiry time');
+END;
+
+CREATE TABLE approval_consumptions (
+  approval_id    TEXT PRIMARY KEY REFERENCES approvals (approval_id) ON DELETE RESTRICT,
+  consumed_at    TEXT NOT NULL,
+  correlation_id TEXT NOT NULL
+);
+
+CREATE TRIGGER approval_consumptions_no_update BEFORE UPDATE ON approval_consumptions
+BEGIN
+  SELECT RAISE(ABORT, 'approval_consumptions is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER approval_consumptions_no_delete BEFORE DELETE ON approval_consumptions
+BEGIN
+  SELECT RAISE(ABORT, 'approval_consumptions is append-only: DELETE rejected');
+END;
+CREATE TRIGGER approval_consumptions_only_usable BEFORE INSERT ON approval_consumptions
+WHEN NOT EXISTS (
+  SELECT 1 FROM approval_decisions d
+  WHERE d.approval_id = NEW.approval_id AND d.outcome = 'approved' AND d.usable_until > NEW.consumed_at
+)
+BEGIN
+  SELECT RAISE(ABORT, 'only an approved approval inside its usable window can be consumed');
+END;
+
+CREATE TABLE approval_audit (
+  seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+  audit_id        TEXT NOT NULL UNIQUE,
+  actor           TEXT NOT NULL,
+  category        TEXT NOT NULL CHECK (category IN ('approval', 'denial', 'permission_change', 'impactful_action')),
+  kind            TEXT NOT NULL CHECK (kind IN
+                    ('approval_requested', 'approval_approved', 'approval_denied', 'approval_expired',
+                     'approval_cancelled', 'approval_consumed', 'permission_granted', 'permission_denied',
+                     'permission_unknown', 'run_policy_blocked')),
+  approval_id     TEXT NULL REFERENCES approvals (approval_id) ON DELETE RESTRICT,
+  project_id      TEXT NULL,
+  action          TEXT NULL,
+  target          TEXT NULL,
+  scope           TEXT NULL,
+  reason_code     TEXT NULL,
+  run_id          TEXT NULL,
+  session_id      TEXT NULL,
+  outcome         TEXT NOT NULL CHECK (outcome = 'recorded'),
+  evidence_json   TEXT NOT NULL,
+  correlation_id  TEXT NOT NULL,
+  occurred_at     TEXT NOT NULL
+);
+CREATE INDEX idx_approval_audit_approval ON approval_audit (approval_id, seq);
+CREATE INDEX idx_approval_audit_project ON approval_audit (project_id, seq);
+
+CREATE TRIGGER approval_audit_no_update BEFORE UPDATE ON approval_audit
+BEGIN
+  SELECT RAISE(ABORT, 'approval_audit is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER approval_audit_no_delete BEFORE DELETE ON approval_audit
+BEGIN
+  SELECT RAISE(ABORT, 'approval_audit is append-only: DELETE rejected');
+END;
+`,
+  },
 ];

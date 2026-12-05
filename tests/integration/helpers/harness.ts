@@ -3,6 +3,7 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { CommandRegistry } from "../../../src/server/application/commands.js";
 import { createDefaultCommandRegistry } from "../../../src/server/application/systemCommands.js";
 import type { RuntimeModuleDeps } from "../../../src/server/application/runtime/ports.js";
+import type { ApprovalModuleOptions } from "../../../src/server/application/permissions/index.js";
 import type { SessionModuleOptions } from "../../../src/server/application/sessions/module.js";
 import { createContainer, type Container } from "../../../src/server/bootstrap/container.js";
 import { buildApp, type AppOptions } from "../../../src/server/http/app.js";
@@ -34,6 +35,8 @@ export type HarnessOptions = {
   runtime?: RuntimeModuleDeps;
   /** MOD-05 runtime port (FakeSessionRuntime in tests) and supervisor tuning. */
   sessions?: SessionModuleOptions;
+  /** MOD-09 clock / run-policy port. */
+  approvals?: ApprovalModuleOptions;
   app?: Partial<AppOptions>;
 };
 
@@ -49,6 +52,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     {
       ...(options.runtime === undefined ? {} : { runtime: options.runtime }),
       ...(options.sessions === undefined ? {} : { sessions: options.sessions }),
+      ...(options.approvals === undefined ? {} : { approvals: options.approvals }),
     },
   );
   const app = buildApp({
@@ -59,6 +63,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         projects: container.projectDeps,
         runtime: container.runtimeDeps,
         sessions: container.sessions.commandDeps,
+        approvals: container.approvals.service,
       }),
     ...options.app,
   });

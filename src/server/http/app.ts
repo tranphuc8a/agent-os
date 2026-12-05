@@ -6,6 +6,7 @@ import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply } f
 import type { RuntimeCapabilityReader } from "../application/agents/runtimeCapabilityReader.js";
 import { CommandRegistry } from "../application/commands.js";
 import type { ProjectModuleDeps } from "../application/projects/ports.js";
+import type { ApprovalModule } from "../application/permissions/module.js";
 import { createDbCapabilityReader } from "../application/runtime/capabilityReader.js";
 import type { RuntimeModuleDeps } from "../application/runtime/ports.js";
 import type { SessionModule } from "../application/sessions/module.js";
@@ -15,6 +16,7 @@ import { BOOTSTRAP_ENV, resolveBootstrapToken } from "../security/bootstrap.js";
 import { buildLoggerOptions } from "../security/redact.js";
 import { SessionStore } from "../security/session.js";
 import { registerAgentRoutes } from "./agents.js";
+import { registerApprovalRoutes } from "./approvals.js";
 import { registerCommandRoutes } from "./commands.js";
 import { sendError } from "./errors.js";
 import { registerEventRoutes, type EventStreamOptions } from "./events.js";
@@ -57,6 +59,7 @@ export type AppOptions = {
     projectDeps?: ProjectModuleDeps;
     runtimeDeps?: RuntimeModuleDeps;
     sessions?: SessionModule;
+    approvals?: ApprovalModule;
   };
   /** Command allow-list. Defaults to the built-in registry; tests inject their own. */
   commands?: CommandRegistry;
@@ -144,6 +147,7 @@ export function buildApp({
           ...(container.projectDeps === undefined ? {} : { projects: container.projectDeps }),
           ...(container.runtimeDeps === undefined ? {} : { runtime: container.runtimeDeps }),
           ...(container.sessions === undefined ? {} : { sessions: container.sessions.commandDeps }),
+          ...(container.approvals === undefined ? {} : { approvals: container.approvals.service }),
         }),
       clock,
     });
@@ -157,6 +161,12 @@ export function buildApp({
     registerTaskRoutes(app, { db: container.db });
     registerRuntimeRoutes(app, { db: container.db, clock });
     registerSessionRoutes(app, { db: container.db });
+    if (container.approvals !== undefined) {
+      registerApprovalRoutes(app, {
+        uow: { db: container.db, journal: container.journal, bus: container.bus },
+        approvals: container.approvals,
+      });
+    }
     registerAgentRoutes(app, {
       db: container.db,
       clock,
