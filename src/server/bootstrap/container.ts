@@ -1,5 +1,6 @@
 import os from "node:os";
 import { EventBus } from "../application/eventBus.js";
+import { createApprovalModule, type ApprovalModule, type ApprovalModuleOptions } from "../application/permissions/index.js";
 import { createDefaultProjectDeps } from "../application/projects/defaults.js";
 import type { ProjectModuleDeps } from "../application/projects/ports.js";
 import { createDefaultRuntimeDeps, type RuntimeModuleDeps } from "../application/runtime/ports.js";
@@ -28,6 +29,8 @@ export type Container = UnitOfWorkDeps & {
   runtimesNeedingReprobe: number;
   /** MOD-05: supervisor of live sessions, its runtime port and the session command dependencies. */
   sessions: SessionModule;
+  /** MOD-09: the approval gate wired into `projectDeps`, the authorization service and the approval commands. */
+  approvals: ApprovalModule;
   /** Stops live sessions (reason `shutdown`, bounded wait), then closes the database. Prefer it to close(). */
   shutdown(): Promise<void>;
   /** Closes the database. Call only after in-flight work has finished (after app.close()). */
@@ -42,6 +45,8 @@ export type ContainerOptions = {
   runtime?: RuntimeModuleDeps;
   /** MOD-05 runtime port and supervisor tuning; defaults to the real per-kind port (Claude Code driver). Tests inject a fake. */
   sessions?: SessionModuleOptions;
+  /** MOD-09 clock and run-policy port. Tests only; there is no option that disables or weakens approval. */
+  approvals?: ApprovalModuleOptions;
 };
 
 /**
@@ -56,9 +61,13 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
     const { currentVersion } = runMigrations(db);
     const journal = new EventJournal(db);
     const bus: DomainEventBus = new EventBus<StoredEvent>(options.onListenerError);
-    const projectDeps =
+    const baseProjectDeps =
       options.projects ??
       createDefaultProjectDeps(process.platform, { dataDir: config.dataDir, homedir: os.homedir() });
+    // MOD-09 first: every guard built from here on (projects, sessions) consults the real persisted gate.
+    // The gate is always the real one: a gate supplied through `options.projects` is replaced, never kept.
+    const approvals = createApprovalModule({ db, journal, bus }, baseProjectDeps, options.approvals);
+    const projectDeps: ProjectModuleDeps = { ...baseProjectDeps, approvalGate: approvals.gate };
     // Before the server accepts work: a failing project is counted, never fatal.
     const projectRevalidation = revalidateProjects({ db, journal, bus }, projectDeps);
     const runtimesNeedingReprobe = demoteReadyRuntimesAfterRestart({ db, journal, bus });
@@ -83,6 +92,7 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       runtimeDeps,
       runtimesNeedingReprobe,
       sessions,
+      approvals,
       shutdown: async () => {
         await sessions.supervisor.shutdown();
         await Promise.allSettled([sessions.port.shutdown?.(), runtimeDeps.verifier?.shutdown?.()]);

@@ -9,3 +9,4 @@ export * from "./agents.js";
 export * from "./tasks.js";
 export * from "./runtime.js";
 export * from "./sessions.js";
+export * from "./approvals.js";

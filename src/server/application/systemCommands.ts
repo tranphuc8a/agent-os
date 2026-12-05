@@ -7,6 +7,7 @@ import {
 } from "../../shared/contracts/index.js";
 import { agentCommands } from "./agents/agentCommands.js";
 import { CommandRegistry, defineCommand } from "./commands.js";
+import { createApprovalCommands, type ApprovalCommandDeps } from "./permissions/approvalCommands.js";
 import { createDefaultProjectDeps } from "./projects/defaults.js";
 import type { ProjectModuleDeps } from "./projects/ports.js";
 import { createProjectCommands } from "./projects/projectCommands.js";
@@ -49,6 +50,8 @@ export type DefaultRegistryOptions = {
   runtime?: RuntimeModuleDeps;
   /** MOD-05 collaborators (port, supervisor, workspace guard). Without them the session.* operations are not registered. */
   sessions?: SessionCommandDeps;
+  /** MOD-09 service (authorization, decisions). Without it the approval.* operations are not registered. */
+  approvals?: ApprovalCommandDeps;
 };
 
 export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {}): CommandRegistry {
@@ -59,5 +62,6 @@ export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {
     ...taskCommands,
     ...createRuntimeCommands(options.runtime ?? createDefaultRuntimeDeps()),
     ...(options.sessions === undefined ? [] : createSessionCommands(options.sessions)),
+    ...(options.approvals === undefined ? [] : createApprovalCommands(options.approvals)),
   ]);
 }
