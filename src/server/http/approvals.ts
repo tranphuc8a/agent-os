@@ -4,13 +4,16 @@ import { z } from "zod";
 import {
   APPROVALS_PATH,
   approvalIdFromParams,
+  AUDIT_PATH,
+  auditListQuerySchema,
   listApprovalsQuerySchema,
   ok,
   type ApiResult,
   type ApprovalDetail,
   type ApprovalList,
+  type AuditList,
 } from "../../shared/contracts/index.js";
-import { getApprovalDetail, hasOverdue, listApprovalViews } from "../application/permissions/approvalQueries.js";
+import { getApprovalDetail, hasOverdue, listApprovalViews, listAuditViews } from "../application/permissions/approvalQueries.js";
 import type { ApprovalModule } from "../application/permissions/module.js";
 import { withTransaction, type UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { sendEnvelope, sendError } from "./errors.js";
@@ -50,6 +53,14 @@ export function registerApprovalRoutes(app: FastifyInstance, { uow, approvals }:
     if (!query.success) return invalid(request, reply, query.error.issues);
     settleExpiry();
     return ok(listApprovalViews(uow.db, query.data), []);
+  });
+
+  /** The append-only audit trail (FR-046): fixed filters (project, category) and a stable seq cursor. */
+  app.get(AUDIT_PATH, (request, reply): ApiResult<AuditList> | FastifyReply => {
+    reply.header("cache-control", "no-store");
+    const query = auditListQuerySchema.safeParse(request.query);
+    if (!query.success) return invalid(request, reply, query.error.issues);
+    return ok(listAuditViews(uow.db, query.data), []);
   });
 
   app.get<{ Params: { approvalId: string } }>(

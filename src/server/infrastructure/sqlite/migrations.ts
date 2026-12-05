@@ -574,4 +574,95 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 9,
+    name: "approval_grant_binding_revocation_grant_audit",
+    // Review C2. (1) approvals.grant_id: an approval is bound to the live grant it was requested under, so a
+    // grant revoked and re-issued for the same root (A -> B -> A) never revives an older approval. Rows written
+    // before this migration have NULL and are therefore never usable (fail-closed): the user is asked again.
+    // (2) approval_revocations: the user can withdraw an approved, not yet consumed approval; the lifecycle
+    // is derived (approved + revocation = cancelled), the decision row stays untouched. (3) approval_audit is
+    // rebuilt (a CHECK cannot be altered) to accept the grant_* kinds of FR-046 and to carry grant_id and a
+    // small detail_json and agent_id; rows and seq numbers are copied as they are. The old triggers go with the old table
+    // and are recreated on the new one.
+    sql: `
+ALTER TABLE approvals ADD COLUMN grant_id TEXT NULL;
+
+CREATE TABLE approval_revocations (
+  approval_id    TEXT PRIMARY KEY REFERENCES approvals (approval_id) ON DELETE RESTRICT,
+  actor          TEXT NOT NULL CHECK (actor = 'user'),
+  correlation_id TEXT NOT NULL,
+  revoked_at     TEXT NOT NULL
+);
+
+CREATE TRIGGER approval_revocations_no_update BEFORE UPDATE ON approval_revocations
+BEGIN
+  SELECT RAISE(ABORT, 'approval_revocations is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER approval_revocations_no_delete BEFORE DELETE ON approval_revocations
+BEGIN
+  SELECT RAISE(ABORT, 'approval_revocations is append-only: DELETE rejected');
+END;
+CREATE TRIGGER approval_revocations_only_unconsumed_approved BEFORE INSERT ON approval_revocations
+WHEN NOT EXISTS (
+  SELECT 1 FROM approval_decisions d WHERE d.approval_id = NEW.approval_id AND d.outcome = 'approved'
+)
+OR EXISTS (SELECT 1 FROM approval_consumptions c WHERE c.approval_id = NEW.approval_id)
+BEGIN
+  SELECT RAISE(ABORT, 'only an approved, unconsumed approval can be revoked');
+END;
+CREATE TRIGGER approval_consumptions_not_revoked BEFORE INSERT ON approval_consumptions
+WHEN EXISTS (SELECT 1 FROM approval_revocations r WHERE r.approval_id = NEW.approval_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a revoked approval cannot be consumed');
+END;
+
+CREATE TABLE approval_audit_v9 (
+  seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+  audit_id        TEXT NOT NULL UNIQUE,
+  actor           TEXT NOT NULL,
+  category        TEXT NOT NULL CHECK (category IN ('approval', 'denial', 'permission_change', 'impactful_action')),
+  kind            TEXT NOT NULL CHECK (kind IN
+                    ('approval_requested', 'approval_approved', 'approval_denied', 'approval_expired',
+                     'approval_cancelled', 'approval_consumed', 'permission_granted', 'permission_denied',
+                     'permission_unknown', 'run_policy_blocked', 'grant_created', 'grant_promoted',
+                     'grant_revoked')),
+  approval_id     TEXT NULL REFERENCES approvals (approval_id) ON DELETE RESTRICT,
+  project_id      TEXT NULL,
+  action          TEXT NULL,
+  target          TEXT NULL,
+  scope           TEXT NULL,
+  reason_code     TEXT NULL,
+  run_id          TEXT NULL,
+  session_id      TEXT NULL,
+  outcome         TEXT NOT NULL CHECK (outcome = 'recorded'),
+  evidence_json   TEXT NOT NULL,
+  correlation_id  TEXT NOT NULL,
+  occurred_at     TEXT NOT NULL,
+  grant_id        TEXT NULL,
+  detail_json     TEXT NULL,
+  agent_id        TEXT NULL
+);
+INSERT INTO approval_audit_v9
+  (seq, audit_id, actor, category, kind, approval_id, project_id, action, target, scope, reason_code, run_id,
+   session_id, outcome, evidence_json, correlation_id, occurred_at)
+SELECT seq, audit_id, actor, category, kind, approval_id, project_id, action, target, scope, reason_code, run_id,
+   session_id, outcome, evidence_json, correlation_id, occurred_at
+FROM approval_audit;
+DROP TABLE approval_audit;
+ALTER TABLE approval_audit_v9 RENAME TO approval_audit;
+CREATE INDEX idx_approval_audit_approval ON approval_audit (approval_id, seq);
+CREATE INDEX idx_approval_audit_project ON approval_audit (project_id, seq);
+CREATE INDEX idx_approval_audit_category ON approval_audit (category, seq);
+
+CREATE TRIGGER approval_audit_no_update BEFORE UPDATE ON approval_audit
+BEGIN
+  SELECT RAISE(ABORT, 'approval_audit is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER approval_audit_no_delete BEFORE DELETE ON approval_audit
+BEGIN
+  SELECT RAISE(ABORT, 'approval_audit is append-only: DELETE rejected');
+END;
+`,
+  },
 ];

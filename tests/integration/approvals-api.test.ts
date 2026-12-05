@@ -19,6 +19,7 @@ import {
   detailResult,
   errorCode,
   get,
+  liveGrantId,
   rows,
   setupApprovals,
   type ApprovalEnv,
@@ -162,7 +163,7 @@ describe("policy P0: classification of the requested action", () => {
       expect(body.data.approval).toBeUndefined();
     }
     expect(rows(env, "SELECT * FROM approvals")).toHaveLength(0);
-    const audit = rows<{ kind: string; actor: string }>(env, "SELECT kind, actor FROM approval_audit");
+    const audit = rows<{ kind: string; actor: string }>(env, "SELECT kind, actor FROM approval_audit WHERE category <> 'permission_change'");
     expect(audit.map((row) => row.kind)).toEqual(["permission_granted", "permission_granted", "permission_granted"]);
   });
 
@@ -225,7 +226,7 @@ describe("policy P0: classification of the requested action", () => {
     const malformed = await env.request({ action: "read", requestedPath: "‮" });
     expect(["PERMISSION_DENIED", "PERMISSION_UNKNOWN"]).toContain(errorCode(malformed.body));
     expect(rows(env, "SELECT * FROM approvals")).toHaveLength(0);
-    const kinds = rows<{ kind: string }>(env, "SELECT kind FROM approval_audit").map((row) => row.kind);
+    const kinds = rows<{ kind: string }>(env, "SELECT kind FROM approval_audit WHERE category <> 'permission_change'").map((row) => row.kind);
     expect(kinds.length).toBe(2);
     expect(kinds.every((kind) => kind === "permission_denied" || kind === "permission_unknown")).toBe(true);
   });
@@ -267,6 +268,7 @@ describe("policy P0: classification of the requested action", () => {
         target: `/t/${i}`,
         scope: "/s",
         bindingHash: i.toString(16).padStart(64, "0"),
+        grantId: randomUUID(),
         reason: "r",
         consequences: [],
         requestedBy: "application",
@@ -314,7 +316,10 @@ describe("decisions: approve, deny, cancel", () => {
       { category: "denial" },
     ]);
     expect(eventTypes()).toContain("ApprovalDenied");
-    expect(env.enforce({ action: "destructive", requestedPath: "src/a.txt" })).toMatchObject({ kind: "approval" });
+    expect(env.enforce({ action: "destructive", requestedPath: "src/a.txt" })).toMatchObject({
+      kind: "refused",
+      code: "APPROVAL_DENIED",
+    });
   });
 
   it("cancel moves a pending request to cancelled (not denied)", async () => {
@@ -354,7 +359,7 @@ describe("decisions: approve, deny, cancel", () => {
 
     const approved = await env.pending("c.txt");
     await env.decide("approve", approved);
-    for (const operation of ["approve", "deny", "cancel"] as const) {
+    for (const operation of ["approve", "deny"] as const) {
       const again = await env.decide(operation, approved);
       expect(again.status, operation).toBe(409);
       expect(errorCode(again.body)).toBe("APPROVAL_ALREADY_DECIDED");
@@ -455,6 +460,7 @@ describe("expiry: nothing is approved or denied by time passing", () => {
       action: "destructive",
       canonicalTarget: approval.target,
       workspaceRoot: approval.scope,
+      grantId: liveGrantId(env),
       cause: "destructive_action",
     })).toEqual({ status: "none" });
     const fresh = await env.pending();
@@ -607,7 +613,7 @@ describe("binding: an approval covers exactly one action, target, scope, agent, 
     const runId = randomUUID();
     const blocked = env.enforce({ action: "read", requestedPath: "src/a.txt", runId });
     expect(blocked).toMatchObject({ kind: "run_policy_not_confirmed", runId });
-    expect(rows<{ kind: string; reason_code: string }>(env, "SELECT kind, reason_code FROM approval_audit")).toEqual([
+    expect(rows<{ kind: string; reason_code: string }>(env, "SELECT kind, reason_code FROM approval_audit WHERE category <> 'permission_change'")).toEqual([
       { kind: "run_policy_blocked", reason_code: "RUN_POLICY_NOT_CONFIRMED" },
     ]);
     env.confirmedRuns.add(runId);
@@ -618,15 +624,18 @@ describe("binding: an approval covers exactly one action, target, scope, agent, 
     const outcome = env.enforce({ action: "execute" as never, requestedPath: "src/a.txt" });
     expect(outcome).toMatchObject({ kind: "invalid" });
     expect(rows(env, "SELECT * FROM approvals")).toHaveLength(0);
-    expect(rows(env, "SELECT * FROM approval_audit")).toHaveLength(0);
+    expect(rows(env, "SELECT * FROM approval_audit WHERE category <> 'permission_change'")).toHaveLength(0);
   });
 });
 
 describe("re-requesting after a decision", () => {
-  it("a denied binding can be asked again, visibly: the new request points to the denied one", async () => {
+  it("a denied binding is asked again only on an explicit re-ask, visibly: the new request points to the denied one", async () => {
     const first = await env.pending();
     await env.decide("deny", first);
-    const again = await env.pending();
+    const refused = await env.request({});
+    expect(errorCode(refused.body)).toBe("APPROVAL_DENIED");
+    expect(rows(env, "SELECT * FROM approvals")).toHaveLength(1);
+    const again = await env.pending("a.txt", { reAsk: true });
     expect(again.approvalId).not.toBe(first.approvalId);
     expect(again.supersedesApprovalId).toBe(first.approvalId);
     expect(again.lifecycle).toBe("pending");

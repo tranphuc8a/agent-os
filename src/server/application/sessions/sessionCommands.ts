@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
+  APPROVAL_ERROR_CODES,
   archiveSessionPayloadSchema,
   CAPABILITY_NAMES,
   continueSessionPayloadSchema,
@@ -32,7 +33,8 @@ import {
 import { findTask } from "../../infrastructure/sqlite/taskRepository.js";
 import { createAgentSnapshot } from "../agents/agentSnapshots.js";
 import { defineCommand, type Command, type CommandFailure, type CommandOutcome } from "../commands.js";
-import type { WorkspaceGuard } from "../projects/workspaceGuard.js";
+import type { AuthorizationService, EnforceOutcome } from "../permissions/authorization.js";
+import { USER_ACTOR } from "../permissions/approvalSupport.js";
 import type { SessionRuntimePort, SessionStartRequest } from "./runtimePort.js";
 import {
   appendSessionEvent,
@@ -47,7 +49,8 @@ import type { SessionSupervisor, StopOutcome } from "./sessionSupervisor.js";
 export type SessionCommandDeps = {
   port: SessionRuntimePort;
   supervisor: SessionSupervisor;
-  guard: WorkspaceGuard;
+  /** MOD-09 enforcement: the only way a session touches the workspace (decision audited, approvals single use). */
+  authorization: Pick<AuthorizationService, "enforce">;
 };
 
 const linkInvalid = (message: string, entityId?: string): CommandFailure =>
@@ -87,11 +90,31 @@ function checkRuntime(db: Db, runtimeId: string): CommandFailure | undefined {
   return undefined;
 }
 
+/** Why MOD-09 did not grant: its own stable code and, where there is one, the guard reason. */
+function blockedReason(outcome: EnforceOutcome): string {
+  switch (outcome.kind) {
+    case "refused":
+      return `${outcome.decision.reason}, ${outcome.code}`;
+    case "approval":
+      return `${outcome.decision.reason}, ${APPROVAL_ERROR_CODES.approvalRequired}`;
+    case "invalid":
+      return outcome.message;
+    case "limit":
+      return APPROVAL_ERROR_CODES.tooManyPending;
+    case "persistence":
+      return outcome.stage === "audit" ? APPROVAL_ERROR_CODES.auditPersistenceFailed : APPROVAL_ERROR_CODES.approvalNotPersisted;
+    case "run_policy_not_confirmed":
+      return APPROVAL_ERROR_CODES.runPolicyNotConfirmed;
+    case "granted":
+      return "granted";
+  }
+}
+
 type StopPrepared = { kind: "skipped" } | { kind: "outcome"; outcome: StopOutcome };
 type SendPrepared = { kind: "skipped" } | { kind: "sent" } | { kind: "send_failed" };
 
 export function createSessionCommands(deps: SessionCommandDeps): Command[] {
-  const { port, supervisor, guard } = deps;
+  const { port, supervisor, authorization } = deps;
 
   const start = defineCommand({
     name: SESSION_START,
@@ -125,21 +148,6 @@ export function createSessionCommands(deps: SessionCommandDeps): Command[] {
       if (project === undefined || project.lifecycle === "archived") {
         return linkInvalid(project === undefined ? "Project not found" : "The project is archived", payload.projectId);
       }
-      const verdict = guard.checkWorkspaceAccess({
-        projectId: project.projectId,
-        requestedPath: ".",
-        action: "write",
-        ...(payload.agentId === undefined ? {} : { agentId: payload.agentId }),
-      });
-      const cwd = verdict.check.canonicalPath;
-      if (verdict.decision !== "allow" || cwd === undefined || !verdict.check.insideWorkspace) {
-        return sessionFailure(
-          SESSION_ERROR_CODES.workspaceBlocked,
-          `The project's workspace cannot be used (${verdict.reason}${verdict.code === null ? "" : `, ${verdict.code}`})`,
-          project.projectId,
-        );
-      }
-
       if (payload.taskId !== undefined) {
         const task = findTask(tx.db, payload.taskId);
         if (task === undefined) return linkInvalid("Task not found", payload.taskId);
@@ -148,6 +156,36 @@ export function createSessionCommands(deps: SessionCommandDeps): Command[] {
       }
 
       const sessionId = randomUUID();
+      // MOD-09 enforcement (FR-042/FR-046): the decision to use the workspace is audited in this transaction. A
+      // session start never waits for or consumes an approval: whatever would need one is refused.
+      const authorized = authorization.enforce(
+        tx,
+        ctx,
+        {
+          projectId: project.projectId,
+          requestedPath: ".",
+          action: "write",
+          requestedBy: USER_ACTOR,
+          auditSessionId: sessionId,
+          ...(payload.agentId === undefined ? {} : { agentId: payload.agentId }),
+        },
+        { approvals: false },
+      );
+      if (authorized.kind !== "granted") {
+        return sessionFailure(
+          SESSION_ERROR_CODES.workspaceBlocked,
+          `The project's workspace cannot be used (${blockedReason(authorized)})`,
+          project.projectId,
+        );
+      }
+      const cwd = authorized.check?.canonicalPath;
+      if (cwd === undefined || authorized.check?.insideWorkspace !== true) {
+        return sessionFailure(
+          SESSION_ERROR_CODES.workspaceBlocked,
+          "The project's workspace cannot be used (the working directory is not verified inside the workspace)",
+          project.projectId,
+        );
+      }
       let agentSpec: SessionStartRequest["agent"];
       let agentSnapshotId: string | undefined;
       if (agent !== undefined) {
@@ -205,7 +243,7 @@ export function createSessionCommands(deps: SessionCommandDeps): Command[] {
             correlationId: ctx.correlationId,
           },
           cwd,
-          ...(verdict.check.workspaceRoot === "" ? {} : { workspaceRoot: verdict.check.workspaceRoot }),
+          ...(authorized.check.workspaceRoot === "" ? {} : { workspaceRoot: authorized.check.workspaceRoot }),
           ...(payload.initialPrompt === undefined ? {} : { initialPrompt: payload.initialPrompt }),
           ...(agentSpec === undefined ? {} : { agent: agentSpec }),
         },

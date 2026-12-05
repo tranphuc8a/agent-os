@@ -23,6 +23,8 @@ export type StoredApproval = {
   target: string;
   scope: string;
   bindingHash: string;
+  /** The live grant the request was made under; null for rows written before migration 9 (never usable). */
+  grantId: string | null;
   reason: string;
   consequences: string[];
   supersedesApprovalId: string | null;
@@ -30,10 +32,12 @@ export type StoredApproval = {
   correlationId: string;
   createdAt: string;
   expiresAt: string;
+  /** Derived: an approved approval the user withdrew is `cancelled`. */
   lifecycle: ApprovalLifecycle;
   decidedAt: string | null;
   usableUntil: string | null;
   consumedAt: string | null;
+  revokedAt: string | null;
 };
 
 type ApprovalRow = {
@@ -48,6 +52,7 @@ type ApprovalRow = {
   target: string;
   scope: string;
   binding_hash: string;
+  grant_id: string | null;
   reason: string;
   consequences_json: string;
   supersedes_approval_id: string | null;
@@ -59,16 +64,18 @@ type ApprovalRow = {
   decided_at: string | null;
   usable_until: string | null;
   consumed_at: string | null;
+  revoked_at: string | null;
 };
 
 const consequencesSchema = z.array(z.string());
 const evidenceListSchema = z.array(evidenceRefSchema);
 
 const SELECT_APPROVAL = `
-SELECT a.*, d.outcome, d.decided_at, d.usable_until, c.consumed_at
+SELECT a.*, d.outcome, d.decided_at, d.usable_until, c.consumed_at, r.revoked_at
 FROM approvals a
 LEFT JOIN approval_decisions d ON d.approval_id = a.approval_id
-LEFT JOIN approval_consumptions c ON c.approval_id = a.approval_id`;
+LEFT JOIN approval_consumptions c ON c.approval_id = a.approval_id
+LEFT JOIN approval_revocations r ON r.approval_id = a.approval_id`;
 
 function toApproval(row: ApprovalRow): StoredApproval {
   return {
@@ -83,6 +90,7 @@ function toApproval(row: ApprovalRow): StoredApproval {
     target: row.target,
     scope: row.scope,
     bindingHash: row.binding_hash,
+    grantId: row.grant_id,
     reason: row.reason,
     consequences: consequencesSchema.parse(JSON.parse(row.consequences_json)),
     supersedesApprovalId: row.supersedes_approval_id,
@@ -90,10 +98,11 @@ function toApproval(row: ApprovalRow): StoredApproval {
     correlationId: row.correlation_id,
     createdAt: row.created_at,
     expiresAt: row.expires_at,
-    lifecycle: row.outcome ?? "pending",
+    lifecycle: row.revoked_at === null ? (row.outcome ?? "pending") : "cancelled",
     decidedAt: row.decided_at,
     usableUntil: row.usable_until,
     consumedAt: row.consumed_at,
+    revokedAt: row.revoked_at,
   };
 }
 
@@ -108,6 +117,7 @@ export type NewApproval = {
   target: string;
   scope: string;
   bindingHash: string;
+  grantId: string;
   reason: string;
   consequences: string[];
   supersedesApprovalId?: string | undefined;
@@ -121,8 +131,9 @@ export function insertApproval(db: Db, approval: NewApproval): void {
   db.prepare(
     `INSERT INTO approvals
        (approval_id, project_id, agent_id, run_id, session_id, action, cause, target, scope, binding_hash,
-        reason, consequences_json, supersedes_approval_id, requested_by, correlation_id, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        grant_id, reason, consequences_json, supersedes_approval_id, requested_by, correlation_id, created_at,
+        expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     approval.approvalId,
     approval.projectId,
@@ -134,6 +145,7 @@ export function insertApproval(db: Db, approval: NewApproval): void {
     approval.target,
     approval.scope,
     approval.bindingHash,
+    approval.grantId,
     approval.reason,
     JSON.stringify(approval.consequences),
     approval.supersedesApprovalId ?? null,
@@ -184,6 +196,16 @@ export function insertConsumption(
   );
 }
 
+/** Records that the user withdrew an approved, not yet consumed approval; the database refuses anything else. */
+export function insertRevocation(
+  db: Db,
+  revocation: { approvalId: string; revokedAt: string; correlationId: string },
+): void {
+  db.prepare(
+    "INSERT INTO approval_revocations (approval_id, actor, correlation_id, revoked_at) VALUES (?, 'user', ?, ?)",
+  ).run(revocation.approvalId, revocation.correlationId, revocation.revokedAt);
+}
+
 export function findApproval(db: Db, approvalId: string): StoredApproval | undefined {
   const row = db.prepare(`${SELECT_APPROVAL} WHERE a.approval_id = ?`).get(approvalId) as ApprovalRow | undefined;
   return row === undefined ? undefined : toApproval(row);
@@ -210,8 +232,12 @@ export function listApprovals(db: Db, filter: ApprovalFilter): StoredApproval[] 
   const conditions: string[] = [];
   const params: (string | number)[] = [];
   if (filter.lifecycle !== undefined) {
-    conditions.push(filter.lifecycle === "pending" ? "d.outcome IS NULL" : "d.outcome = ?");
-    if (filter.lifecycle !== "pending") params.push(filter.lifecycle);
+    if (filter.lifecycle === "pending") conditions.push("d.outcome IS NULL");
+    else if (filter.lifecycle === "cancelled") conditions.push("(d.outcome = 'cancelled' OR r.revoked_at IS NOT NULL)");
+    else {
+      conditions.push("d.outcome = ? AND r.revoked_at IS NULL");
+      params.push(filter.lifecycle);
+    }
   }
   if (filter.projectId !== undefined) {
     conditions.push("a.project_id = ?");
@@ -263,6 +289,9 @@ export type NewAudit = {
   reasonCode?: string | undefined;
   runId?: string | undefined;
   sessionId?: string | undefined;
+  grantId?: string | undefined;
+  agentId?: string | undefined;
+  detail?: Record<string, string | null> | undefined;
   evidence: EvidenceRef[];
   correlationId: string;
   occurredAt: string;
@@ -272,8 +301,8 @@ export function insertAudit(db: Db, audit: NewAudit): void {
   db.prepare(
     `INSERT INTO approval_audit
        (audit_id, actor, category, kind, approval_id, project_id, action, target, scope, reason_code, run_id,
-        session_id, outcome, evidence_json, correlation_id, occurred_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?)`,
+        session_id, outcome, evidence_json, correlation_id, occurred_at, grant_id, detail_json, agent_id)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'recorded', ?, ?, ?, ?, ?, ?)`,
   ).run(
     audit.auditId,
     audit.actor,
@@ -290,13 +319,19 @@ export function insertAudit(db: Db, audit: NewAudit): void {
     JSON.stringify(audit.evidence),
     audit.correlationId,
     audit.occurredAt,
+    audit.grantId ?? null,
+    audit.detail === undefined ? null : JSON.stringify(audit.detail),
+    audit.agentId ?? null,
   );
 }
 
 export type StoredAudit = Required<Pick<NewAudit, "auditId" | "actor" | "category" | "kind" | "evidence" | "correlationId" | "occurredAt">> &
-  Pick<NewAudit, "approvalId" | "projectId" | "action" | "target" | "scope" | "reasonCode" | "runId" | "sessionId">;
+  Pick<NewAudit, "approvalId" | "projectId" | "action" | "target" | "scope" | "reasonCode" | "runId" | "sessionId" | "grantId" | "agentId" | "detail"> & {
+    seq: number;
+  };
 
 type AuditRow = {
+  seq: number;
   audit_id: string;
   actor: string;
   category: AuditCategory;
@@ -312,13 +347,16 @@ type AuditRow = {
   evidence_json: string;
   correlation_id: string;
   occurred_at: string;
+  grant_id: string | null;
+  detail_json: string | null;
+  agent_id: string | null;
 };
 
-export function listAuditForApproval(db: Db, approvalId: string): StoredAudit[] {
-  const rows = db
-    .prepare("SELECT * FROM approval_audit WHERE approval_id = ? ORDER BY seq")
-    .all(approvalId) as AuditRow[];
-  return rows.map((row) => ({
+const detailSchema = z.record(z.string(), z.string().nullable());
+
+function toAudit(row: AuditRow): StoredAudit {
+  return {
+    seq: row.seq,
     auditId: row.audit_id,
     actor: row.actor,
     category: row.category,
@@ -334,5 +372,45 @@ export function listAuditForApproval(db: Db, approvalId: string): StoredAudit[] 
     ...(row.reason_code === null ? {} : { reasonCode: row.reason_code }),
     ...(row.run_id === null ? {} : { runId: row.run_id }),
     ...(row.session_id === null ? {} : { sessionId: row.session_id }),
-  }));
+    ...(row.grant_id === null ? {} : { grantId: row.grant_id }),
+    ...(row.agent_id === null ? {} : { agentId: row.agent_id }),
+    ...(row.detail_json === null ? {} : { detail: detailSchema.parse(JSON.parse(row.detail_json)) }),
+  };
+}
+
+export function listAuditForApproval(db: Db, approvalId: string): StoredAudit[] {
+  const rows = db
+    .prepare("SELECT * FROM approval_audit WHERE approval_id = ? ORDER BY seq")
+    .all(approvalId) as AuditRow[];
+  return rows.map(toAudit);
+}
+
+export type AuditFilter = {
+  projectId?: string;
+  category?: AuditCategory;
+  beforeSeq?: number;
+  limit: number;
+};
+
+/** Newest first; `beforeSeq` is the exclusive upper bound of the cursor (seq never changes, so pages are stable). */
+export function listAudit(db: Db, filter: AuditFilter): StoredAudit[] {
+  const conditions: string[] = [];
+  const params: (string | number)[] = [];
+  if (filter.projectId !== undefined) {
+    conditions.push("project_id = ?");
+    params.push(filter.projectId);
+  }
+  if (filter.category !== undefined) {
+    conditions.push("category = ?");
+    params.push(filter.category);
+  }
+  if (filter.beforeSeq !== undefined) {
+    conditions.push("seq < ?");
+    params.push(filter.beforeSeq);
+  }
+  const where = conditions.length === 0 ? "" : `WHERE ${conditions.join(" AND ")}`;
+  const rows = db
+    .prepare(`SELECT * FROM approval_audit ${where} ORDER BY seq DESC LIMIT ?`)
+    .all(...params, filter.limit) as AuditRow[];
+  return rows.map(toAudit);
 }

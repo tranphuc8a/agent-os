@@ -1,5 +1,4 @@
-import type { ProjectModuleDeps } from "../projects/ports.js";
-import { createWorkspaceGuard } from "../projects/workspaceGuard.js";
+import type { AuthorizationService } from "../permissions/authorization.js";
 import type { UnitOfWorkDeps } from "../unitOfWork.js";
 import { failUnsettledSessionsAfterRestart } from "./restartRecovery.js";
 import { unavailableSessionRuntime, type SessionRuntimePort } from "./runtimePort.js";
@@ -29,7 +28,8 @@ export type SessionModule = {
  */
 export function createSessionModule(
   uow: UnitOfWorkDeps,
-  projectDeps: ProjectModuleDeps,
+  /** MOD-09 enforcement the session commands use (the container always passes the real service). */
+  authorization: Pick<AuthorizationService, "enforce">,
   options: SessionModuleOptions = {},
 ): SessionModule {
   const port = options.port ?? unavailableSessionRuntime;
@@ -37,11 +37,10 @@ export function createSessionModule(
   const supervisor = new SessionSupervisor({ uow, port, clock, ...options.supervisor });
   const recoveredSessions = failUnsettledSessionsAfterRestart(uow, clock);
   const detachBus = supervisor.attach();
-  const guard = createWorkspaceGuard({ ...projectDeps, db: uow.db, now: () => new Date(clock()).toISOString() });
   return {
     port,
     supervisor,
-    commandDeps: { port, supervisor, guard },
+    commandDeps: { port, supervisor, authorization },
     recoveredSessions,
     detach: () => {
       detachBus();

@@ -1,6 +1,6 @@
 export { createApprovalCommands, type ApprovalCommandDeps } from "./approvalCommands.js";
 export { createApprovalGate } from "./approvalGate.js";
-export { getApprovalDetail, hasOverdue, listApprovalViews } from "./approvalQueries.js";
+export { getApprovalDetail, hasOverdue, listApprovalViews, listAuditViews } from "./approvalQueries.js";
 export {
   createAuthorizationService,
   type AuthorizationDeps,
