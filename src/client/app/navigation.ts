@@ -111,8 +111,8 @@ export const PAGES: readonly PageDefinition[] = [
     sourcePriority: "P0; điều khiển riêng runtime tùy capability",
     outsideMvp: false,
     description:
-      "Sẽ hiển thị vòng đời session, output có giới hạn và các điều khiển phụ thuộc capability.",
-    placeholder: true,
+      "Tạo và theo dõi phiên làm việc với runtime: vòng đời, output có giới hạn, gửi tin nhắn, dừng, đổi tên, lưu trữ; điều khiển riêng của runtime chỉ hiện khi có bằng chứng capability.",
+    placeholder: false,
   },
   {
     id: "runs",
