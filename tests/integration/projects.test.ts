@@ -161,6 +161,26 @@ describe("project.create", () => {
   });
 });
 
+describe("forbidden workspace locations over HTTP", () => {
+  it.skipIf(isWindows)("a system directory is refused with 422 PROJECT_WORKSPACE_FORBIDDEN and nothing is stored", async () => {
+    const { h, auth } = await boot();
+    const res = await h.post(auth, "project.create", envelope({ name: "Sys", workspacePath: "/etc" }));
+    expect(res.statusCode).toBe(422);
+    expect(res.json<ApiResult<never>>()).toMatchObject({ ok: false, error: { code: "PROJECT_WORKSPACE_FORBIDDEN", source: "project-management" } });
+    expect(eventTypes(h)).toEqual([]);
+    expect(projectListSchema.parse((await get(h, auth, "/api/projects")).json<{ data: unknown }>().data).projects).toHaveLength(0);
+  });
+
+  it("the configured data directory is protected in the real container wiring", async () => {
+    const dataDir = path.join(tmp.root, "data");
+    const { h, auth } = await boot({ dataDir, app: {} });
+    fs.mkdirSync(dataDir, { recursive: true });
+    const res = await h.post(auth, "project.create", envelope({ name: "Data", workspacePath: dataDir }));
+    expect(res.statusCode).toBe(422);
+    expect(res.json<ApiResult<never>>()).toMatchObject({ error: { code: "PROJECT_WORKSPACE_FORBIDDEN" } });
+  });
+});
+
 describe("payload validation (400 envelope) and session", () => {
   const cases: [string, unknown][] = [
     ["relative workspace path", { name: "x", workspacePath: "relative/dir" }],
@@ -383,6 +403,20 @@ describe("workspace.validate", () => {
 });
 
 describe("GET /api/projects (search)", () => {
+  it("does not fail with 500 because of one unreadable row: it is skipped and the rest are returned", async () => {
+    const { h, auth } = await boot();
+    const other = path.join(tmp.root, "other");
+    fs.mkdirSync(other);
+    await createProject(h, auth, ws, { name: "Good" });
+    const bad = await createProject(h, auth, other, { name: "Bad" });
+    h.container.db.prepare("UPDATE projects SET metadata_json = '{broken' WHERE project_id = ?").run(bad.project.projectId);
+    const res = await get(h, auth, "/api/projects");
+    expect(res.statusCode).toBe(200);
+    const body = apiResultSchema(projectListSchema).parse(res.json());
+    if (!body.ok) throw new Error("expected ok");
+    expect(body.data.projects.map((p) => p.name)).toEqual(["Good"]);
+  });
+
   it("finds by name and metadata, ignoring case and Vietnamese diacritics; filters by lifecycle; limits", async () => {
     const { h, auth } = await boot();
     const other = path.join(tmp.root, "other");
