@@ -5,6 +5,8 @@ export type EvidenceRef = {
   occurredAt: string;
   eventId?: string;
   status: "verified" | "pending" | "unknown";
+  /** Counts and scope labels only (for example the stop coverage and survivors); never a path, command or secret. */
+  detail?: string;
 };
 
 export type ErrorEnvelope = {
@@ -31,6 +33,7 @@ export const evidenceRefSchema = z.object({
   occurredAt: z.iso.datetime(),
   eventId: z.string().min(1).optional(),
   status: z.enum(["verified", "pending", "unknown"]),
+  detail: z.string().min(1).max(200).optional(),
 }) satisfies z.ZodType<EvidenceRef>;
 
 export const errorEnvelopeSchema = z.object({

@@ -2,6 +2,8 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { executableIdentityOf } from "../filesystem/executableInspector.js";
+import { newSessionMarker, withSessionMarker } from "./sessionMarker.js";
+import { readProcInfo } from "./procScan.js";
 import { LineChannel, type LineChannelOptions } from "./lineChannel.js";
 import {
   createTreeControl,
@@ -38,7 +40,10 @@ export type SpawnProcessOptions = LineChannelOptions & {
   readonly expectedIdentity?: string;
   /** Absolute path of an existing directory. */
   readonly cwd: string;
-  /** The complete environment of the child (nothing is inherited); build it with `buildRuntimeEnv`. */
+  /**
+   * The complete environment of the child (nothing is inherited); build it with `buildRuntimeEnv`. The spawn adds
+   * one variable of its own, the session marker, so a stop can find processes that left the tree.
+   */
   readonly env: Readonly<Record<string, string>>;
   /** How long a pipe may stay open after the child exited before it is closed. Default 2000. */
   readonly drainGraceMs?: number;
@@ -68,6 +73,11 @@ export interface ProcessHandle {
   readonly closed: Promise<void>;
   /** Idempotent; the first call decides the reason. Safe after the process exited by itself. */
   stop(reason: StopReason, options?: StopOptions): Promise<StopEvidence>;
+  /**
+   * Not idempotent and never waits for a polite exit: SIGTERM and then, without a grace period, SIGKILL to the tree.
+   * For a stop that is already in progress but must end now (backend shutdown); the in-progress `stop` is untouched.
+   */
+  forceStop(options?: StopOptions): Promise<StopEvidence>;
 }
 
 const DEFAULT_DRAIN_GRACE_MS = 2000;
@@ -129,12 +139,13 @@ export async function spawnProcess(options: SpawnProcessOptions): Promise<Proces
   validateSpawnInput(options);
   const control = options.treeControl ?? createTreeControl();
   const drainGraceMs = options.drainGraceMs ?? DEFAULT_DRAIN_GRACE_MS;
+  const marker = newSessionMarker();
 
   const child = spawn(options.file, [...options.args], {
     shell: false,
     stdio: ["pipe", "pipe", "pipe"],
     cwd: options.cwd,
-    env: { ...options.env },
+    env: withSessionMarker(options.env, marker),
     detached: process.platform !== "win32",
     windowsHide: true,
   });
@@ -152,6 +163,7 @@ export async function spawnProcess(options: SpawnProcessOptions): Promise<Proces
   const pid = child.pid;
   if (pid === undefined) throw new ProcessSpawnError("spawn_failed", "process has no pid");
   const startedAt = new Date().toISOString();
+  const rootStartTime = process.platform === "linux" ? readProcInfo(pid)?.startTime : undefined;
 
   const channelOptions: LineChannelOptions = {
     ...(options.maxLineBytes === undefined ? {} : { maxLineBytes: options.maxLineBytes }),
@@ -176,17 +188,21 @@ export async function spawnProcess(options: SpawnProcessOptions): Promise<Proces
 
   const closed = Promise.all([exit, stdout.closed, stderr.closed]).then(() => undefined);
 
+  const stopTree = (reason: StopReason, stopOptions?: StopOptions): Promise<StopEvidence> => {
+    const effective: TreeControl = treeGoneAtExit ? { ...control, isTreeAlive: () => false } : control;
+    return stopProcessTree(pid, reason, effective, {
+      ...options.stop,
+      ...stopOptions,
+      marker,
+      ...(rootStartTime === undefined ? {} : { rootStartTime }),
+    });
+  };
+
   let stopPromise: Promise<StopEvidence> | undefined;
   const stop = (reason: StopReason, stopOptions?: StopOptions): Promise<StopEvidence> => {
     stopPromise ??= (async () => {
       if (!exited) stoppedBy = reason;
-      const effective: TreeControl = treeGoneAtExit
-        ? { ...control, isTreeAlive: () => false }
-        : control;
-      const evidence = await stopProcessTree(pid, reason, effective, {
-        ...options.stop,
-        ...stopOptions,
-      });
+      const evidence = await stopTree(reason, stopOptions);
       await Promise.race([
         exit,
         new Promise<void>((resolve) => {
@@ -225,5 +241,6 @@ export async function spawnProcess(options: SpawnProcessOptions): Promise<Proces
     exit,
     closed,
     stop,
+    forceStop: (stopOptions) => stopTree("shutdown", { ...stopOptions, graceMs: 0 }),
   };
 }

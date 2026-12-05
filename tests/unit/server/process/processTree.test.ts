@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  type DescendantQuery,
   type DescendantRef,
+  type DescendantSnapshot,
   createWindowsTreeControl,
   resolveTaskkillPath,
   stopProcessTree,
@@ -196,12 +198,30 @@ describe("resolveTaskkillPath", () => {
 type FakeDescendant = { ref: DescendantRef; diesOn: TreeSignal | "never"; dead: boolean };
 
 /** A POSIX control whose group dies on SIGTERM and that can see descendants outside the group. */
-function fakeWithDescendants(descendants: FakeDescendant[], options: { signalDescendantOutcome?: SignalOutcome; scanFails?: boolean } = {}) {
-  const base = fakePosix({ diesOn: "SIGTERM" });
+function fakeWithDescendants(
+  descendants: FakeDescendant[],
+  options: {
+    signalDescendantOutcome?: SignalOutcome;
+    scanFails?: boolean;
+    unsupported?: boolean;
+    reach?: DescendantSnapshot["reach"];
+    base?: FakeOptions;
+    queries?: DescendantQuery[];
+  } = {},
+) {
+  const base = fakePosix({ diesOn: "SIGTERM", ...options.base });
   const signalled: { pid: number; signal: TreeSignal }[] = [];
+  const snapshotDescendants: TreeControl["snapshotDescendants"] = (query) => {
+    options.queries?.push(query);
+    return Promise.resolve(
+      options.scanFails === true
+        ? undefined
+        : { refs: descendants.map((entry) => entry.ref), reach: options.reach ?? "complete", unreadable: 0 },
+    );
+  };
   const control: TreeControl = {
     ...base,
-    ...(options.scanFails === true ? {} : { snapshotDescendants: () => descendants.map((entry) => entry.ref) }),
+    ...(options.unsupported === true ? {} : { snapshotDescendants }),
     isDescendantAlive: (ref) => descendants.some((entry) => entry.ref.pid === ref.pid && !entry.dead),
     signalDescendant: (ref, signal) => {
       signalled.push({ pid: ref.pid, signal });
@@ -277,14 +297,120 @@ describe("stopProcessTree and descendants outside the process group", () => {
     expect(evidence.verification.coverage).toBe("process_group");
   });
 
-  it("Windows evidence also says process_group coverage (taskkill /T misses orphans)", async () => {
+  it("Windows evidence says pid coverage, not process_group (taskkill /T walks the tree but only the pid is probed)", async () => {
     const control = createWindowsTreeControl({
       systemRoot: "C:\\Windows",
       runTaskkill: () => Promise.resolve(0),
       isPidAlive: () => false,
     });
     const evidence = await stopProcessTree(4242, "user", control);
-    expect(evidence.verification.coverage).toBe("process_group");
+    expect(evidence.verification.coverage).toBe("pid");
+    expect(evidence.verification.scanSupported).toBe(false);
+  });
+});
+
+describe("stopProcessTree when the root and its group are already gone but a descendant is not", () => {
+  it("does not report alreadyGone, signals the survivor on its own and confirms it dead", async () => {
+    const orphan = escaped(9001);
+    const { control, signalled } = fakeWithDescendants([orphan], { base: { aliveAtStart: false } });
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 1000 });
+    expect(evidence.alreadyGone).toBe(false);
+    expect(signalled).toEqual([{ pid: 9001, signal: "SIGTERM" }]);
+    expect(evidence.signals.map((signal) => [signal.signal, signal.scope])).toEqual([["SIGTERM", "descendants"]]);
+    expect(evidence.confirmedDead).toBe(true);
+    expect(evidence.verification).toMatchObject({ coverage: "process_group_and_descendants", descendants: { tracked: 1, survivors: 0 } });
+  });
+
+  it("is not dead while that survivor ignores every signal", async () => {
+    const { control } = fakeWithDescendants([escaped(9001, "never")], { base: { aliveAtStart: false } });
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 100, verifyTimeoutMs: 100 });
+    expect(evidence.alreadyGone).toBe(false);
+    expect(evidence.confirmedDead).toBe(false);
+    expect(evidence.verification.descendants).toMatchObject({ survivors: 1 });
+  });
+
+  it("still scans when there is nothing left, and only then says alreadyGone", async () => {
+    const queries: DescendantQuery[] = [];
+    const { control } = fakeWithDescendants([], { base: { aliveAtStart: false }, queries });
+    const evidence = await stopProcessTree(4242, "user", control, { marker: "m-1", rootStartTime: "77" });
+    expect(evidence).toMatchObject({ alreadyGone: true, confirmedDead: true, signals: [] });
+    expect(queries).toEqual([{ rootPid: 4242, marker: "m-1", rootStartTime: "77" }]);
+    expect(evidence.verification.coverage).toBe("process_group_and_descendants");
+  });
+});
+
+describe("stopProcessTree coverage labels", () => {
+  it("a scan that did not run to the end gives process_group_and_process_table", async () => {
+    const { control } = fakeWithDescendants([], { reach: "process_table" });
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 100 });
+    expect(evidence.confirmedDead).toBe(true);
+    expect(evidence.verification.coverage).toBe("process_group_and_process_table");
+  });
+
+  it("an unreadable process table gives process_group and says the platform could scan", async () => {
+    const { control } = fakeWithDescendants([], { scanFails: true });
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 100 });
+    expect(evidence.verification).toMatchObject({ coverage: "process_group", scanSupported: true });
+  });
+
+  it("a platform without a process table says process_group and scanSupported false", async () => {
+    const { control } = fakeWithDescendants([], { unsupported: true });
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 100 });
+    expect(evidence.verification).toMatchObject({ coverage: "process_group", scanSupported: false });
+  });
+
+  it("a final scan that fails after earlier ones worked downgrades the coverage", async () => {
+    let calls = 0;
+    const base = fakePosix({ diesOn: "SIGTERM" });
+    const control: TreeControl = {
+      ...base,
+      snapshotDescendants: () => {
+        calls += 1;
+        return Promise.resolve(calls === 1 ? { refs: [], reach: "complete" as const, unreadable: 0 } : undefined);
+      },
+      isDescendantAlive: () => false,
+      signalDescendant: () => "no_such_process",
+    };
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 100 });
+    expect(calls).toBeGreaterThan(1);
+    expect(evidence.verification.coverage).toBe("process_group_and_process_table");
+  });
+
+  it("reports how many same-user processes the marker scan could not read, as a count only", async () => {
+    const base = fakePosix({ diesOn: "SIGTERM" });
+    const control: TreeControl = {
+      ...base,
+      snapshotDescendants: () => Promise.resolve({ refs: [], reach: "complete" as const, unreadable: 3 }),
+      isDescendantAlive: () => false,
+    };
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 100 });
+    expect(evidence.verification.descendants).toEqual({ tracked: 0, survivors: 0, unreadable: 3 });
+  });
+});
+
+describe("stopProcessTree and a process that appears while it is stopping", () => {
+  it("the closing scan finds a respawned process, signals it and waits for it", async () => {
+    const base = fakePosix({ diesOn: "SIGTERM" });
+    const late: FakeDescendant = escaped(9100);
+    let scans = 0;
+    const signalled: number[] = [];
+    const control: TreeControl = {
+      ...base,
+      snapshotDescendants: () => {
+        scans += 1;
+        return Promise.resolve({ refs: scans >= 2 ? [late.ref] : [], reach: "complete" as const, unreadable: 0 });
+      },
+      isDescendantAlive: (ref) => ref.pid === late.ref.pid && !late.dead,
+      signalDescendant: (ref) => {
+        signalled.push(ref.pid);
+        late.dead = true;
+        return "sent";
+      },
+    };
+    const evidence = await stopProcessTree(4242, "user", control, { graceMs: 1000 });
+    expect(signalled).toEqual([9100]);
+    expect(evidence.confirmedDead).toBe(true);
+    expect(evidence.verification.descendants).toMatchObject({ tracked: 1, survivors: 0 });
   });
 });
 
