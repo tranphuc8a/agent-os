@@ -2,7 +2,8 @@ import type { ApiClientError, ClientResult } from "../../api/client.js";
 import { newCommandIds, type CommandIds, type CommandOutcome } from "./runtimeApi.js";
 import { describeError, UNKNOWN_OUTCOME_TEXT } from "./runtimeView.js";
 
-export type Announcement = { tone: "progress" | "ok" | "error"; text: string };
+/** `key` is the command that produced the message, so a page can show it next to the thing it concerns. */
+export type Announcement = { tone: "progress" | "ok" | "error"; text: string; key: string };
 
 export type RunnerSnapshot = {
   /** Keys of the commands currently in flight (button state is derived from these). */
@@ -57,7 +58,7 @@ export function createCommandRunner(newIds: () => CommandIds = () => newCommandI
     async run<T>(spec: CommandSpec<T>): Promise<ClientResult<T> | undefined> {
       if (snapshot.busy.has(spec.key)) return undefined;
       const ids = pendingIds.get(spec.key) ?? newIds();
-      update({ busy: withBusy(spec.key, true), announcement: { tone: "progress", text: spec.progress } });
+      update({ busy: withBusy(spec.key, true), announcement: { tone: "progress", text: spec.progress, key: spec.key } });
       let outcome: CommandOutcome<T>;
       try {
         outcome = await spec.call(ids);
@@ -65,14 +66,14 @@ export function createCommandRunner(newIds: () => CommandIds = () => newCommandI
         pendingIds.set(spec.key, ids);
         update({
           busy: withBusy(spec.key, false),
-          announcement: { tone: "error", text: `${spec.failure}. ${UNKNOWN_OUTCOME_TEXT}` },
+          announcement: { tone: "error", text: `${spec.failure}. ${UNKNOWN_OUTCOME_TEXT}`, key: spec.key },
         });
         return undefined;
       }
       const { result } = outcome;
       if (result.ok) {
         pendingIds.delete(spec.key);
-        update({ busy: withBusy(spec.key, false), announcement: { tone: "ok", text: spec.success(result.data) } });
+        update({ busy: withBusy(spec.key, false), announcement: { tone: "ok", text: spec.success(result.data), key: spec.key } });
         return result;
       }
       const unknownOutcome = result.error.kind === "network";
@@ -81,7 +82,7 @@ export function createCommandRunner(newIds: () => CommandIds = () => newCommandI
       const text =
         spec.describeFailure?.(result.error) ??
         `${spec.failure}: ${describeError(result.error)}${unknownOutcome ? ` ${UNKNOWN_OUTCOME_TEXT}` : ""}`;
-      update({ busy: withBusy(spec.key, false), announcement: { tone: "error", text } });
+      update({ busy: withBusy(spec.key, false), announcement: { tone: "error", text, key: spec.key } });
       return result;
     },
     getSnapshot: () => snapshot,

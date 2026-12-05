@@ -1,15 +1,25 @@
+import { ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { Alert, Button, Space } from "antd";
 import { useEffect, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import type { RuntimeDescriptor } from "../../../shared/contracts/index.js";
 import type { ShellContext } from "../../app/AppLayout.js";
+import { EmptyState } from "../../ui/EmptyState.js";
+import { LoadErrorAlert } from "../../ui/LoadErrorAlert.js";
+import { LoadingBlock } from "../../ui/LoadingBlock.js";
+import { PageHeader } from "../../ui/PageHeader.js";
+import { SectionCard } from "../../ui/SectionCard.js";
 import type { EventStreamSnapshot } from "../events/eventStreamController.js";
 import { useFocusRequest } from "../agents/useFocusRequest.js";
 import { useRemote } from "../projects/useRemote.js";
 import type { LoadState } from "../projects/loadState.js";
 import { runtimeApi, type RuntimeApi, type RuntimeEntry } from "./runtimeApi.js";
+import type { Announcement } from "./commandRunner.js";
 import { useCommandRunner } from "./useCommandRunner.js";
 import { REGISTER_PATH_ID, RegisterForm } from "./RegisterForm.js";
 import { RuntimeCard } from "./RuntimeCard.js";
+import { VerifyDialog } from "./VerifyDialog.js";
+import { startVerification, verifyButtonId, verifyKey } from "./verifyFlow.js";
 import {
   buildRegisterInput,
   DISCOVER_KEY,
@@ -31,7 +41,6 @@ import {
   trackReconnect,
   type RegisterValues,
 } from "./runtimeView.js";
-import "../agents/agents.css";
 import "./runtime.css";
 
 export const LOADING_TEXT = "Đang tải danh sách runtime…";
@@ -53,32 +62,36 @@ function useReconnectCount(status: string): number {
 export function RuntimeListBody({
   state,
   busy,
+  announcement,
   onProbe,
+  onVerify,
   onRetry,
 }: {
   state: LoadState<RuntimeEntry[]>;
   busy: ReadonlySet<string>;
+  announcement?: Announcement | null;
   onProbe: (runtime: RuntimeDescriptor) => void;
+  onVerify: (runtime: RuntimeDescriptor) => void;
   onRetry: () => void;
 }) {
   if (state.data === null) {
     if (state.phase === "error") {
       return (
-        <div>
-          <p className="result result--error" role="alert">{describeError(state.error)}</p>
-          {state.error.kind === "session_required" ? null : (
-            <button type="button" className="btn btn--secondary" onClick={onRetry}>Thử tải lại</button>
-          )}
-        </div>
+        <LoadErrorAlert
+          message={describeError(state.error)}
+          onRetry={state.error.kind === "session_required" ? undefined : onRetry}
+        />
       );
     }
-    return <p className="muted" role="status">{LOADING_TEXT}</p>;
+    return <LoadingBlock label={LOADING_TEXT} />;
   }
-  if (state.data.length === 0) return <p className="muted">{EMPTY_TEXT}</p>;
+  if (state.data.length === 0) return <EmptyState description={EMPTY_TEXT} />;
   const commandBusy = isListCommandBusy(busy);
   return (
     <>
-      {state.phase === "error" ? <p className="notice" role="alert">{STALE_ERROR_TEXT} {describeError(state.error)}</p> : null}
+      {state.phase === "error" ? (
+        <Alert className="ui-notice" type="warning" showIcon role="alert" title={`${STALE_ERROR_TEXT} ${describeError(state.error)}`} />
+      ) : null}
       <ul className="runtime-list">
         {sortRuntimes(state.data).map(({ runtime, capabilities }) => (
           <li key={runtime.runtimeId}>
@@ -86,8 +99,11 @@ export function RuntimeListBody({
               runtime={runtime}
               capabilities={capabilities}
               probing={busy.has(probeKey(runtime.runtimeId))}
+              verifying={busy.has(verifyKey(runtime.runtimeId))}
               blocked={commandBusy}
+              verifyMessage={announcement?.key === verifyKey(runtime.runtimeId) ? announcement : null}
               onProbe={onProbe}
+              onVerify={onVerify}
             />
           </li>
         ))}
@@ -106,6 +122,7 @@ export function RuntimesPage({ stream, api = runtimeApi }: RuntimesPageProps) {
   const { runner, snapshot } = useCommandRunner();
   const [register, setRegister] = useState<RegisterValues>(EMPTY_REGISTER);
   const [pathError, setPathError] = useState<string | undefined>(undefined);
+  const [verifyTarget, setVerifyTarget] = useState<RuntimeDescriptor | null>(null);
   const requestFocus = useFocusRequest();
 
   const { busy, announcement } = snapshot;
@@ -144,6 +161,26 @@ export function RuntimesPage({ stream, api = runtimeApi }: RuntimesPageProps) {
       });
   }
 
+  function requestVerify(runtime: RuntimeDescriptor): void {
+    if (isListCommandBusy(busy) || busy.has(verifyKey(runtime.runtimeId)) || busy.has(probeKey(runtime.runtimeId))) return;
+    setVerifyTarget(runtime);
+  }
+
+  function closeVerifyDialog(): void {
+    const target = verifyTarget;
+    setVerifyTarget(null);
+    if (target !== null) requestFocus(verifyButtonId(target.runtimeId));
+  }
+
+  function confirmVerify(): void {
+    const runtime = verifyTarget;
+    if (runtime === null) return;
+    closeVerifyDialog();
+    void startVerification({ runner, api, runtime, acknowledged: true }).then((result) => {
+      if (result !== undefined) list.reload();
+    });
+  }
+
   function submitRegister(): void {
     if (anyBusy) return;
     const built = buildRegisterInput(register);
@@ -179,81 +216,93 @@ export function RuntimesPage({ stream, api = runtimeApi }: RuntimesPageProps) {
 
   const registerBusy = isRegisterBusy(busy);
 
+  const pageAnnouncement = announcement !== null && announcement.key.startsWith("verify:") ? null : announcement;
+
   return (
-    <article className="page runtimes-page">
-      <header className="page__header">
-        <h1>Runtime</h1>
-      </header>
-      <p className="lead">
-        Runtime là CLI agent cài trên máy (Claude Code, Gemini CLI, Antigravity CLI). Trang này tìm, đăng ký và kiểm tra
-        runtime; mọi khả năng chỉ được coi là có khi có bằng chứng đã xác minh.
-      </p>
-      <p className="notice">
-        Chưa xác minh khả năng thì không thể bắt đầu phiên. {REAL_SESSION_VERIFY_NOTE}
-      </p>
-      {stream.status === "open" ? null : <p className="notice" role="status">{STREAM_STALE_TEXT}</p>}
+    <article className="runtimes-page">
+      <PageHeader
+        title="Runtime"
+        description="Runtime là CLI agent cài trên máy (Claude Code, Gemini CLI, Antigravity CLI). Trang này tìm, đăng ký và kiểm tra runtime; mọi khả năng chỉ được coi là có khi có bằng chứng đã xác minh."
+      />
+      <div className="runtime-stack">
+        <Alert
+          type="info"
+          showIcon
+          role="note"
+          title="Chưa xác minh khả năng thì không thể bắt đầu phiên."
+          description={REAL_SESSION_VERIFY_NOTE}
+        />
+        {stream.status === "open" ? null : <Alert type="warning" showIcon role="status" title={STREAM_STALE_TEXT} />}
 
-      <section className="card" aria-labelledby="runtime-actions-heading">
-        <h2 id="runtime-actions-heading">Thao tác</h2>
-        {sessionMissing ? null : (
-          <div className="btn-row">
-            <button
-              type="button"
-              className="btn"
-              aria-disabled={anyBusy}
-              onClick={discover}
-            >
-              {busy.has(DISCOVER_KEY) ? "Đang tìm runtime…" : "Tìm runtime"}
-            </button>
-            <button type="button" className="btn btn--secondary" onClick={list.reload}>
-              Làm mới
-            </button>
+        <SectionCard title="Thao tác">
+          {sessionMissing ? null : (
+            <Space wrap size={[8, 8]}>
+              <Button
+                type="primary"
+                icon={<SearchOutlined aria-hidden />}
+                loading={busy.has(DISCOVER_KEY)}
+                aria-disabled={anyBusy}
+                onClick={discover}
+              >
+                {busy.has(DISCOVER_KEY) ? "Đang tìm runtime…" : "Tìm runtime"}
+              </Button>
+              <Button icon={<ReloadOutlined aria-hidden />} onClick={list.reload}>
+                Làm mới
+              </Button>
+            </Space>
+          )}
+          <p className="ui-muted runtime-hint">
+            «Tìm runtime» quét PATH của máy theo tên CLI đã biết và chỉ đọc phiên bản; nó không cài gì và không chạy phiên làm việc.
+          </p>
+          <div className="runtime-live">
+            <div role="status" aria-live="polite" aria-atomic="true">
+              {pageAnnouncement?.tone === "ok" || pageAnnouncement?.tone === "progress" ? (
+                <Alert
+                  type={pageAnnouncement.tone === "ok" ? "success" : "info"}
+                  showIcon
+                  role="none"
+                  title={pageAnnouncement.text}
+                />
+              ) : null}
+            </div>
+            <div role="alert">
+              {pageAnnouncement?.tone === "error" ? <Alert type="error" showIcon role="none" title={pageAnnouncement.text} /> : null}
+            </div>
           </div>
-        )}
-        <p className="form-field__hint">
-          «Tìm runtime» quét PATH của máy theo tên CLI đã biết và chỉ đọc phiên bản; nó không cài gì và không chạy phiên làm việc.
-        </p>
-        <div className="runtime-live">
-          <p
-            role="status"
-            aria-live="polite"
-            aria-atomic="true"
-            className={announcement?.tone === "ok" || announcement?.tone === "progress" ? `runtime-live__msg runtime-live__msg--${announcement.tone}` : "runtime-live__msg"}
-          >
-            {announcement?.tone === "ok" || announcement?.tone === "progress" ? announcement.text : ""}
-          </p>
-          <p
-            role="alert"
-            className={announcement?.tone === "error" ? "result result--error runtime-live__msg" : "runtime-live__msg"}
-          >
-            {announcement?.tone === "error" ? announcement.text : ""}
-          </p>
-        </div>
-      </section>
+        </SectionCard>
 
-      <section className="card" aria-labelledby="runtime-list-heading">
-        <h2 id="runtime-list-heading">Danh sách runtime</h2>
-        <RuntimeListBody state={list.state} busy={busy} onProbe={probe} onRetry={list.reload} />
-      </section>
-
-      {sessionMissing ? null : (
-        <section className="card" aria-labelledby="runtime-register-heading">
-          <h2 id="runtime-register-heading">Đăng ký thủ công</h2>
-          <p className="muted">
-            Dùng khi runtime không nằm trong PATH. Lỗi hiện ngay dưới ô nhập; Agent OS không in lại đường dẫn bạn nhập trong thông báo lỗi.
-          </p>
-          <RegisterForm
-            values={register}
-            pathError={pathError}
-            busy={registerBusy}
-            blocked={anyBusy && !registerBusy}
-            onChange={(values) => {
-              setRegister(values);
-              setPathError(undefined);
-            }}
-            onSubmit={submitRegister}
+        <SectionCard title="Danh sách runtime">
+          <RuntimeListBody
+            state={list.state}
+            busy={busy}
+            announcement={announcement}
+            onProbe={probe}
+            onVerify={requestVerify}
+            onRetry={list.reload}
           />
-        </section>
+        </SectionCard>
+
+        {sessionMissing ? null : (
+          <SectionCard title="Đăng ký thủ công">
+            <p className="ui-muted runtime-hint">
+              Dùng khi runtime không nằm trong PATH. Lỗi hiện ngay dưới ô nhập; Agent OS không in lại đường dẫn bạn nhập trong thông báo lỗi.
+            </p>
+            <RegisterForm
+              values={register}
+              pathError={pathError}
+              busy={registerBusy}
+              blocked={anyBusy && !registerBusy}
+              onChange={(values) => {
+                setRegister(values);
+                setPathError(undefined);
+              }}
+              onSubmit={submitRegister}
+            />
+          </SectionCard>
+        )}
+      </div>
+      {verifyTarget === null ? null : (
+        <VerifyDialog key={verifyTarget.runtimeId} runtime={verifyTarget} busy={busy.has(verifyKey(verifyTarget.runtimeId))} onConfirm={confirmVerify} onCancel={closeVerifyDialog} />
       )}
     </article>
   );

@@ -3,16 +3,19 @@ import {
   RUNTIME_DISCOVER,
   RUNTIME_PROBE,
   RUNTIME_REGISTER,
+  RUNTIME_VERIFY_CAPABILITIES,
   RUNTIMES_PATH,
   capabilityReportSchema,
   runtimeDescriptorSchema,
   runtimeListSchema,
   runtimeProbeSchema,
+  runtimeVerificationSchema,
   type CapabilityReport,
   type RegisterRuntimeInput,
   type RuntimeDescriptor,
   type RuntimeList,
   type RuntimeProbe,
+  type RuntimeVerification,
 } from "../../../shared/contracts/index.js";
 import { createApiClient, type ApiClient, type ApiClientError, type ClientResult } from "../../api/client.js";
 import { RUNTIME_ERROR_MESSAGES } from "./runtimeView.js";
@@ -20,6 +23,8 @@ import { RUNTIME_ERROR_MESSAGES } from "./runtimeView.js";
 /** Discover and probe run the real CLI (each check may take up to ~10 s on the backend). */
 export const COMMAND_TIMEOUT_MS = 60_000;
 export const READ_TIMEOUT_MS = 10_000;
+/** A real verification session may run up to ~100 s on the backend (hard limit), so the wait must be longer. */
+export const VERIFY_TIMEOUT_MS = 130_000;
 
 export type CommandIds = { commandId: string; correlationId: string };
 
@@ -36,11 +41,14 @@ export type RuntimeApi = {
   discover(ids?: CommandIds): Promise<CommandOutcome<RuntimeList>>;
   register(input: RegisterRuntimeInput, ids?: CommandIds): Promise<CommandOutcome<RuntimeDescriptor>>;
   probe(runtimeId: string, ids?: CommandIds): Promise<CommandOutcome<RuntimeProbe>>;
+  /** Runs a real (paid) session; the payload always carries `acknowledgeCost: true`, so call it only after an explicit confirmation. */
+  verifyCapabilities(runtimeId: string, ids?: CommandIds): Promise<CommandOutcome<RuntimeVerification>>;
 };
 
 export type RuntimeApiOptions = {
   randomUUID?: () => string;
   commandTimeoutMs?: number;
+  verifyTimeoutMs?: number;
   readTimeoutMs?: number;
 };
 
@@ -66,6 +74,7 @@ export function createRuntimeApi(client: ApiClient, options: RuntimeApiOptions =
   const newId = options.randomUUID ?? (() => crypto.randomUUID());
   const commandTimeoutMs = options.commandTimeoutMs ?? COMMAND_TIMEOUT_MS;
   const readTimeoutMs = options.readTimeoutMs ?? READ_TIMEOUT_MS;
+  const verifyTimeoutMs = options.verifyTimeoutMs ?? VERIFY_TIMEOUT_MS;
 
   const readSignal = (signal: AbortSignal | undefined): AbortSignal => {
     const timeout = AbortSignal.timeout(readTimeoutMs);
@@ -85,12 +94,13 @@ export function createRuntimeApi(client: ApiClient, options: RuntimeApiOptions =
     schema: D,
     payload: unknown,
     ids: CommandIds | undefined,
+    timeoutMs: number = commandTimeoutMs,
   ): Promise<CommandOutcome<z.infer<D>>> {
     const used = ids ?? newCommandIds(newId);
     const result = localize(
       await client.send("POST", `/api/commands/${operation}`, schema, {
         body: { ...used, payload },
-        signal: AbortSignal.timeout(commandTimeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       }),
     );
     return { ...used, result };
@@ -116,6 +126,14 @@ export function createRuntimeApi(client: ApiClient, options: RuntimeApiOptions =
     discover: (ids) => command(RUNTIME_DISCOVER, runtimeListSchema, {}, ids),
     register: (input, ids) => command(RUNTIME_REGISTER, runtimeDescriptorSchema, input, ids),
     probe: (runtimeId, ids) => command(RUNTIME_PROBE, runtimeProbeSchema, { runtimeId }, ids),
+    verifyCapabilities: (runtimeId, ids) =>
+      command(
+        RUNTIME_VERIFY_CAPABILITIES,
+        runtimeVerificationSchema,
+        { runtimeId, acknowledgeCost: true },
+        ids,
+        verifyTimeoutMs,
+      ),
   };
 }
 

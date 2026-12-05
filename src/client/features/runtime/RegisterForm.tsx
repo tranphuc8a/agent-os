@@ -1,4 +1,4 @@
-import type { FormEvent } from "react";
+import { Button, Form, Input, Select } from "antd";
 import { RUNTIME_KINDS } from "../../../shared/contracts/index.js";
 import {
   isRuntimeKind,
@@ -6,13 +6,13 @@ import {
   KIND_LABELS,
   type RegisterValues,
 } from "./runtimeView.js";
-import "../agents/agents.css";
-import "./runtime.css";
 
 export const REGISTER_PATH_ID = "runtime-register-path";
 const KIND_ID = "runtime-register-kind";
 const PATH_HINT_ID = "runtime-register-path-hint";
 const PATH_ERROR_ID = "runtime-register-path-error";
+
+export const KIND_OPTIONS = RUNTIME_KINDS.map((kind) => ({ value: kind, label: KIND_LABELS[kind] }));
 
 type RegisterFormProps = {
   values: RegisterValues;
@@ -26,52 +26,58 @@ type RegisterFormProps = {
 export function RegisterForm({ values, pathError, busy, blocked, onChange, onSubmit }: RegisterFormProps) {
   const inactive = busy || blocked;
   const describedBy = pathError === undefined ? PATH_HINT_ID : `${PATH_HINT_ID} ${PATH_ERROR_ID}`;
-
-  function submit(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    if (!inactive) onSubmit();
-  }
+  const fileHint = KIND_FILE_HINTS[values.kind];
 
   return (
-    <form onSubmit={submit} noValidate>
-      <div className="form-field">
-        <label htmlFor={KIND_ID}>Loại runtime</label>
-        <select
+    <Form
+      className="runtime-register-form"
+      layout="vertical"
+      onFinish={() => {
+        if (!inactive) onSubmit();
+      }}
+    >
+      <Form.Item label="Loại runtime" htmlFor={KIND_ID}>
+        <Select
           id={KIND_ID}
           value={values.kind}
-          onChange={(event) => {
-            const kind = event.target.value;
+          options={KIND_OPTIONS}
+          onChange={(kind: string) => {
             if (isRuntimeKind(kind)) onChange({ ...values, kind });
           }}
-        >
-          {RUNTIME_KINDS.map((kind) => (
-            <option key={kind} value={kind}>{KIND_LABELS[kind]}</option>
-          ))}
-        </select>
-      </div>
-      <div className="form-field">
-        <label htmlFor={REGISTER_PATH_ID}>Đường dẫn tuyệt đối tới tệp thực thi</label>
-        <p id={PATH_HINT_ID} className="form-field__hint">
-          Tên tệp phải là <code>{KIND_FILE_HINTS[values.kind]}</code> (trên Windows là <code>{KIND_FILE_HINTS[values.kind]}.exe</code>; không nhận <code>.cmd</code>/<code>.bat</code>).
-          Ví dụ: <code>/usr/local/bin/{KIND_FILE_HINTS[values.kind]}</code>. Agent OS chỉ chạy tệp này với các tham số cố định để đọc phiên bản và trạng thái đăng nhập.
-        </p>
-        <input
+        />
+      </Form.Item>
+      <Form.Item
+        label="Đường dẫn tuyệt đối tới tệp thực thi"
+        htmlFor={REGISTER_PATH_ID}
+        extra={
+          <span id={PATH_HINT_ID}>
+            Tên tệp phải là <code>{fileHint}</code> (trên Windows là <code>{fileHint}.exe</code>; không nhận <code>.cmd</code>/<code>.bat</code>).
+            Ví dụ: <code>/usr/local/bin/{fileHint}</code>. Agent OS chỉ chạy tệp này với các tham số cố định để đọc phiên bản và trạng thái đăng nhập.
+          </span>
+        }
+      >
+        <Input
           id={REGISTER_PATH_ID}
-          type="text"
           value={values.executablePath}
           autoComplete="off"
           spellCheck={false}
+          status={pathError === undefined ? undefined : "error"}
           aria-invalid={pathError === undefined ? undefined : true}
           aria-describedby={describedBy}
-          onChange={(event) => { onChange({ ...values, executablePath: event.target.value }); }}
+          onChange={(event) => {
+            onChange({ ...values, executablePath: event.target.value });
+          }}
         />
-        {pathError === undefined ? null : <p id={PATH_ERROR_ID} className="form-field__error">{pathError}</p>}
-      </div>
-      <div className="btn-row">
-        <button type="submit" className="btn" aria-disabled={inactive}>
-          {busy ? "Đang đăng ký…" : "Đăng ký runtime"}
-        </button>
-      </div>
-    </form>
+        {pathError === undefined ? null : (
+          <div className="runtime-field-error" id={PATH_ERROR_ID}>
+            <span aria-hidden="true">✕ </span>
+            {pathError}
+          </div>
+        )}
+      </Form.Item>
+      <Button type="primary" htmlType="submit" loading={busy} aria-disabled={inactive}>
+        {busy ? "Đang đăng ký…" : "Đăng ký runtime"}
+      </Button>
+    </Form>
   );
 }
