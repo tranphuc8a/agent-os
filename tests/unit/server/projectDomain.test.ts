@@ -96,14 +96,21 @@ describe("classifyTarget", () => {
     expect(classifyTarget(missing, "/ws", "read", posix).accessibility).toBe("outside_granted_scope");
   });
 
-  it("missing remainder containing .. is unknown (never inferred)", () => {
+  it("missing remainder containing .. is scope-unverified (never inferred)", () => {
     const missing: PathObservation = { kind: "missing", canonicalAncestor: "/ws", ancestorIsDirectory: true, ancestorWritable: true, remainder: ["gone", "..", "..", "etc"], links: [] };
-    expect(classifyTarget(missing, "/ws", "create", posix)).toMatchObject({ accessibility: "unknown", insideWorkspace: false });
+    expect(classifyTarget(missing, "/ws", "create", posix)).toMatchObject({ reason: "scope_unverified", insideWorkspace: false });
   });
 
-  it("denied -> inaccessible; unresolvable -> unknown", () => {
-    expect(classifyTarget({ kind: "denied", links: [] }, "/ws", "read", posix).accessibility).toBe("inaccessible");
-    expect(classifyTarget({ kind: "unresolvable", reason: "dangling_symlink", links: [] }, "/ws", "read", posix)).toMatchObject({ accessibility: "unknown", symlink: "unknown", insideWorkspace: false });
+  it("denied and every unresolvable reason give the SAME scope-unverified answer (no probing of what lies outside)", () => {
+    const answers = [
+      classifyTarget({ kind: "denied", links: [] }, "/ws", "read", posix),
+      ...(["symlink_loop", "dangling_symlink", "unsupported_link_target", "io_error"] as const).map((reason) =>
+        classifyTarget({ kind: "unresolvable", reason, links: [{ at: "/ws/l", target: "/etc" }] }, "/ws", "read", posix),
+      ),
+    ];
+    for (const answer of answers) {
+      expect(answer).toEqual({ insideWorkspace: false, symlink: "unknown", accessibility: "outside_granted_scope", reason: "scope_unverified" });
+    }
   });
 });
 
@@ -135,6 +142,20 @@ describe("decideForTarget", () => {
   it("outside scope needs approval for every action", () => {
     for (const action of ["read", "write", "create", "destructive", "outside_workspace"] as const) {
       expect(decideForTarget(cases("outside_granted_scope"), action)).toMatchObject({ decision: "approval_required", code: "PROJECT_OUTSIDE_SCOPE" });
+    }
+  });
+
+  it("an unrecognised action is blocked, never allowed (explicit allow-list)", () => {
+    const inside = cases("available");
+    for (const action of ["", "READ", "delete", "exec", "__proto__"]) {
+      expect(decideForTarget(inside, action as never)).toMatchObject({ decision: "blocked", reason: "action_unsupported" });
+    }
+  });
+
+  it("a scope-unverified target is blocked with the uniform outside_scope answer", () => {
+    const unverified = classifyTarget({ kind: "denied", links: [] }, "/ws", "read", posix);
+    for (const action of ["read", "write", "create", "destructive", "outside_workspace"] as const) {
+      expect(decideForTarget(unverified, action)).toEqual({ decision: "blocked", reason: "outside_scope", code: "PROJECT_OUTSIDE_SCOPE" });
     }
   });
 

@@ -117,9 +117,15 @@ describe("checkWorkspaceAccess: scope escapes", () => {
     expect(check(path.join(outside, "ghost.txt")).decision).toBe("approval_required");
   });
 
-  it("'..' below a nonexistent directory is unknown and blocked", () => {
+  it("'..' below a nonexistent directory is scope-unverified: blocked, uniform outside_scope", () => {
     const result = check(raw("ghost", "..", "..", "outside", "secret.txt"), "create");
-    expect(result).toMatchObject({ decision: "blocked", check: { accessibility: "unknown", insideWorkspace: false } });
+    expect(result).toMatchObject({
+      decision: "blocked",
+      reason: "outside_scope",
+      code: "PROJECT_OUTSIDE_SCOPE",
+      check: { accessibility: "outside_granted_scope", insideWorkspace: false },
+    });
+    expect(result.check.canonicalPath).toBeUndefined();
   });
 
   it.skipIf(!symlinksSupported)("a link inside the root that points inside is in scope with verified canonical evidence", () => {
@@ -135,14 +141,15 @@ describe("checkWorkspaceAccess: scope escapes", () => {
     const result = check(path.join("escape", "secret.txt"));
     expect(result.decision).toBe("approval_required");
     expect(result.check).toMatchObject({ accessibility: "outside_granted_scope", symlink: "blocked", insideWorkspace: false });
-    expect(createPathPolicy().equal(result.check.canonicalPath ?? "", path.join(outside, "secret.txt"))).toBe(true);
+    expect(result.check.canonicalPath).toBeUndefined();
+    expect(createPathPolicy().equal(gate.requests[0]?.canonicalTarget ?? "", path.join(outside, "secret.txt"))).toBe(true);
   });
 
-  it.skipIf(!symlinksSupported || isWindows)("a broken link is never available: unknown and blocked", () => {
+  it.skipIf(!symlinksSupported || isWindows)("a broken link is never available: blocked with the uniform outside_scope answer", () => {
     fs.symlinkSync(path.join(tmp.root, "nowhere"), path.join(ws, "dangling"));
     const result = check("dangling");
-    expect(result).toMatchObject({ decision: "blocked", code: "PROJECT_SYMLINK_BLOCKED" });
-    expect(result.check).toMatchObject({ accessibility: "unknown", symlink: "unknown" });
+    expect(result).toMatchObject({ decision: "blocked", reason: "outside_scope", code: "PROJECT_OUTSIDE_SCOPE" });
+    expect(result.check).toMatchObject({ accessibility: "outside_granted_scope", symlink: "unknown", insideWorkspace: false });
     expect(result.check.canonicalPath).toBeUndefined();
     expect(result.check.evidence[0]?.status).toBe("unknown");
     for (const action of ["read", "write", "create", "destructive"] as const) {
@@ -154,6 +161,100 @@ describe("checkWorkspaceAccess: scope escapes", () => {
     fs.symlinkSync(path.join(ws, "b"), path.join(ws, "a"));
     fs.symlinkSync(path.join(ws, "a"), path.join(ws, "b"));
     expect(check("a").decision).toBe("blocked");
+  });
+});
+
+describe("checkWorkspaceAccess: no information about what lies outside the scope", () => {
+  const shape = (requestedPath: string) => {
+    const { check: c, ...verdict } = mod.guard.checkWorkspaceAccess({ projectId, requestedPath, action: "read" });
+    return { verdict, accessibility: c.accessibility, symlink: c.symlink, inside: c.insideWorkspace, canonical: c.canonicalPath };
+  };
+
+  it("an outside target that exists and one that does not look the same and never reveal a canonical path", () => {
+    const exists = shape(path.join(outside, "secret.txt"));
+    const ghost = shape(path.join(outside, "ghost.txt"));
+    expect(exists).toEqual(ghost);
+    expect(exists.canonical).toBeUndefined();
+    expect(exists.verdict.decision).toBe("approval_required");
+  });
+
+  it("an in-scope target does carry its canonical path", () => {
+    const result = check(path.join("src", "a.txt"));
+    expect(createPathPolicy().equal(result.check.canonicalPath ?? "", path.join(ws, "src", "a.txt"))).toBe(true);
+  });
+
+  it.skipIf(!symlinksSupported || isWindows)("dangling, looping and unreadable-parent targets are indistinguishable", () => {
+    fs.symlinkSync(path.join(tmp.root, "nowhere"), path.join(ws, "dangling"));
+    fs.symlinkSync(path.join(ws, "b"), path.join(ws, "a"));
+    fs.symlinkSync(path.join(ws, "a"), path.join(ws, "b"));
+    const answers = [shape("dangling"), shape("a"), shape(raw("ghost", "..", "x"))];
+    if (!isPosixRoot) {
+      fs.mkdirSync(path.join(ws, "locked"));
+      fs.chmodSync(path.join(ws, "locked"), 0o000);
+      answers.push(shape(raw("locked", "x")));
+    }
+    try {
+      for (const answer of answers) expect(answer).toEqual(answers[0]);
+      expect(answers[0]?.canonical).toBeUndefined();
+    } finally {
+      if (!isPosixRoot) fs.chmodSync(path.join(ws, "locked"), 0o755);
+    }
+  });
+});
+
+describe("checkWorkspaceAccess: unrecognised actions never fall through to allow", () => {
+  it("blocks any action outside the schema, for any path and even with an approving gate", () => {
+    gate.set({ status: "approved", approvalId: "a1" });
+    for (const action of ["delete", "exec", "READ", "", "read ", "__proto__"]) {
+      for (const requestedPath of ["src", path.join("src", "a.txt"), path.join(outside, "secret.txt")]) {
+        const result = mod.guard.checkWorkspaceAccess({ projectId, requestedPath, action: action as WorkspaceAction });
+        expect(result).toMatchObject({ decision: "blocked", reason: "action_unsupported" });
+      }
+    }
+    expect(mod.guard.checkWorkspaceAccess({ projectId, requestedPath: "src", action: undefined as never }).decision).toBe("blocked");
+    expect(gate.requests).toHaveLength(0);
+  });
+});
+
+describe("checkWorkspaceAccess: the application data directory is always off limits", () => {
+  let dataDir: string;
+  let guarded: ProjectModule;
+  let guardedId: string;
+
+  beforeEach(() => {
+    dataDir = path.join(tmp.root, "appdata");
+    fs.mkdirSync(path.join(dataDir, "nested"), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, "agent-os.db"), "x");
+    guarded = setupProjectModule({ ...createDefaultProjectDeps(), approvalGate: gate, protectedPaths: { dataDir } });
+    guardedId = guarded.create(ws).project.projectId;
+  });
+
+  afterEach(() => {
+    guarded.close();
+  });
+
+  it("blocks targets in the data directory even for an approved outside access", () => {
+    gate.set({ status: "approved", approvalId: "a1" });
+    for (const requested of [dataDir, path.join(dataDir, "agent-os.db"), path.join(dataDir, "nested", "new.txt"), path.join(dataDir, "ghost")]) {
+      for (const action of ["read", "write", "create", "destructive", "outside_workspace"] as const) {
+        const result = guarded.guard.checkWorkspaceAccess({ projectId: guardedId, requestedPath: requested, action });
+        expect(result).toMatchObject({ decision: "blocked", reason: "target_forbidden", code: "PROJECT_WORKSPACE_FORBIDDEN" });
+        expect(result.check.canonicalPath).toBeUndefined();
+      }
+    }
+    expect(gate.requests).toHaveLength(0);
+  });
+
+  it("a sibling that merely shares the data directory prefix is not forbidden", () => {
+    const sibling = `${dataDir}-other`;
+    fs.mkdirSync(sibling);
+    expect(guarded.guard.checkWorkspaceAccess({ projectId: guardedId, requestedPath: sibling, action: "read" }).reason).not.toBe("target_forbidden");
+  });
+
+  it.skipIf(!symlinksSupported)("a link inside the workspace that leads into the data directory is blocked", () => {
+    linkDirectory(dataDir, path.join(ws, "sneaky"));
+    const result = guarded.guard.checkWorkspaceAccess({ projectId: guardedId, requestedPath: path.join("sneaky", "agent-os.db"), action: "read" });
+    expect(result).toMatchObject({ decision: "blocked", reason: "target_forbidden" });
   });
 });
 

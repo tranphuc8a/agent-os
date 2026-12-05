@@ -36,6 +36,7 @@ import {
 } from "../../infrastructure/sqlite/projectRepository.js";
 import { defineCommand, type Command, type CommandFailure } from "../commands.js";
 import type { Tx } from "../unitOfWork.js";
+import { appendGrantChanged, stateOf } from "./grantEvents.js";
 import type { ProjectModuleDeps } from "./ports.js";
 import { observeRoot } from "./rootInspection.js";
 
@@ -58,6 +59,8 @@ const notFound = (projectId: string): CommandFailure =>
   failure(PROJECT_ERRORS.PROJECT_NOT_FOUND, "Project not found", projectId);
 const archived = (projectId: string): CommandFailure =>
   failure(PROJECT_ERRORS.PROJECT_ARCHIVED, "Project is archived", projectId);
+const forbidden = (): CommandFailure =>
+  failure(PROJECT_ERRORS.PROJECT_WORKSPACE_FORBIDDEN, "This location cannot be used as a workspace");
 
 function newGrant(input: {
   projectId: string;
@@ -101,12 +104,13 @@ export function createProjectCommands(deps: ProjectModuleDeps): Command[] {
   const create = defineCommand({
     name: PROJECT_CREATE,
     payloadSchema: schemas.create,
-    handler: (tx, payload, ctx): { data: CreateProjectData } => {
+    handler: (tx, payload, ctx): { data: CreateProjectData } | CommandFailure => {
       const now = ctx.now();
       const projectId = randomUUID();
       const eventId = randomUUID();
       const metadata = payload.metadata ?? {};
       const observed = observeRoot(deps, { projectId, workspacePath: payload.workspacePath, now });
+      if (observed.classification.reason === "forbidden_location") return forbidden();
       const { evidence, inspection } = observed.describe(eventId);
       const available = observed.classification.accessibility === "available";
 
@@ -140,6 +144,14 @@ export function createProjectCommands(deps: ProjectModuleDeps): Command[] {
         source: PROJECT_EVENT_SOURCE,
         correlationId: ctx.correlationId,
         payload: { name: project.name, lifecycle: project.lifecycle, accessibility: project.accessibility },
+      });
+      appendGrantChanged(tx, { now, correlationId: ctx.correlationId }, {
+        projectId,
+        grantId: grant.grantId,
+        kind: "created",
+        trigger: "create",
+        from: null,
+        to: stateOf(grant),
       });
       return { data: { project, grant, inspection } };
     },
@@ -175,33 +187,71 @@ export function createProjectCommands(deps: ProjectModuleDeps): Command[] {
       let grant = getLiveGrant(tx.db, current.projectId);
       let inspection: WorkspaceInspection | undefined;
       let accessibilityEventId: string | undefined;
+      const grantEvents: (() => void)[] = [];
+      const auditGrant = (change: Parameters<typeof appendGrantChanged>[2]): void => {
+        grantEvents.push(() => {
+          appendGrantChanged(tx, { now, correlationId: ctx.correlationId }, change);
+        });
+      };
       if (payload.workspacePath !== undefined) {
         changed.push("workspacePath");
+        // A grant is only ever (re)issued for a path the user really changed. Re-submitting the same
+        // path is a re-check against the existing grant: a retargeted symlink must not widen the scope.
+        const pathChanged = grant === undefined || payload.workspacePath !== current.workspacePath;
         const observed = observeRoot(deps, {
           projectId: current.projectId,
           workspacePath: payload.workspacePath,
+          ...(pathChanged || grant === undefined ? {} : { grantedRoot: grant.canonicalWorkspaceRoot }),
           now,
         });
+        if (pathChanged && observed.classification.reason === "forbidden_location") return forbidden();
         const accessibilityChanges = observed.classification.accessibility !== current.accessibility;
         accessibilityEventId = accessibilityChanges ? randomUUID() : undefined;
         const described = observed.describe(accessibilityEventId);
         inspection = described.inspection;
         const available = observed.classification.accessibility === "available";
-        const root = observed.classification.canonicalRoot ?? deps.policy.displayPath(payload.workspacePath);
 
-        const keepsGrant =
-          grant !== undefined &&
-          grant.lifecycle === "granted" &&
-          available &&
-          payload.workspacePath === current.workspacePath &&
-          deps.policy.equal(grant.canonicalWorkspaceRoot, root);
-        if (grant !== undefined && keepsGrant) {
-          grant = { ...grant, checkedAt: now, evidence: [described.evidence] };
-          saveGrant(tx.db, grant);
-        } else {
-          if (grant !== undefined) saveGrant(tx.db, { ...grant, lifecycle: "revoked", checkedAt: now });
+        if (pathChanged) {
+          const root = observed.classification.canonicalRoot ?? deps.policy.displayPath(payload.workspacePath);
+          const previous = grant;
+          if (previous !== undefined) {
+            saveGrant(tx.db, { ...previous, lifecycle: "revoked", checkedAt: now });
+            auditGrant({
+              projectId: current.projectId,
+              grantId: previous.grantId,
+              kind: "revoked",
+              trigger: "update",
+              from: stateOf(previous),
+              to: { lifecycle: "revoked", root: previous.canonicalWorkspaceRoot },
+            });
+          }
           grant = newGrant({ projectId: current.projectId, root, granted: available, now, evidence: described.evidence });
           insertGrant(tx.db, grant, now);
+          auditGrant({
+            projectId: current.projectId,
+            grantId: grant.grantId,
+            kind: "created",
+            trigger: "update",
+            from: previous === undefined ? null : { lifecycle: "revoked", root: previous.canonicalWorkspaceRoot },
+            to: stateOf(grant),
+          });
+        } else if (grant !== undefined && available) {
+          const before = grant;
+          grant =
+            before.lifecycle === "pending"
+              ? { ...before, lifecycle: "granted", grantedAt: now, checkedAt: now, evidence: [described.evidence] }
+              : { ...before, checkedAt: now, evidence: [described.evidence] };
+          saveGrant(tx.db, grant);
+          if (before.lifecycle === "pending") {
+            auditGrant({
+              projectId: current.projectId,
+              grantId: grant.grantId,
+              kind: "promoted",
+              trigger: "update",
+              from: stateOf(before),
+              to: stateOf(grant),
+            });
+          }
         }
         project = {
           ...project,
@@ -240,6 +290,7 @@ export function createProjectCommands(deps: ProjectModuleDeps): Command[] {
           },
         });
       }
+      for (const append of grantEvents) append();
       if (grant === undefined) throw new Error("project has no workspace grant");
       const data: UpdateProjectData = { project, grant, ...(inspection === undefined ? {} : { inspection }) };
       return { data };
@@ -280,7 +331,20 @@ export function createProjectCommands(deps: ProjectModuleDeps): Command[] {
         correlationId: ctx.correlationId,
         payload: { previousLifecycle: current.lifecycle, archivedAt: project.updatedAt },
       });
-      const grant = getLiveGrant(tx.db, project.projectId) ?? getLatestGrant(tx.db, project.projectId);
+      const live = getLiveGrant(tx.db, project.projectId);
+      let grant: WorkspaceGrant | undefined = live ?? getLatestGrant(tx.db, project.projectId);
+      if (live !== undefined) {
+        grant = { ...live, lifecycle: "revoked", checkedAt: now };
+        saveGrant(tx.db, grant);
+        appendGrantChanged(tx, { now, correlationId: ctx.correlationId }, {
+          projectId: project.projectId,
+          grantId: live.grantId,
+          kind: "revoked",
+          trigger: "archive",
+          from: stateOf(live),
+          to: { lifecycle: "revoked", root: live.canonicalWorkspaceRoot },
+        });
+      }
       if (grant === undefined) throw new Error("project has no workspace grant");
       const data: ArchiveProjectData = { project, grant };
       return { data };
@@ -309,51 +373,52 @@ function validateWorkspace(
   correlationId: string,
 ): { data: ValidateWorkspaceData; evidence?: EvidenceRef[] } {
   const live = getLiveGrant(tx.db, current.projectId);
+  // A pending grant is promoted only when the root still resolves to exactly the spelling recorded
+  // when the project was created; anything else needs the user to confirm via project.update.
+  const expectedRoot = live?.canonicalWorkspaceRoot ?? deps.policy.displayPath(current.workspacePath);
   const observed = observeRoot(deps, {
     projectId: current.projectId,
     workspacePath: current.workspacePath,
-    ...(live?.lifecycle === "granted" ? { grantedRoot: live.canonicalWorkspaceRoot } : {}),
+    grantedRoot: expectedRoot,
     now,
   });
   const { classification } = observed;
   const available = classification.accessibility === "available";
-  const promotesGrant = available && (live === undefined || live.lifecycle === "pending");
+  const promotesGrant = available && live?.lifecycle === "pending";
+  const createsGrant = live === undefined;
   const promotesLifecycle = available && current.lifecycle === "draft";
   const changed =
-    classification.accessibility !== current.accessibility || promotesGrant || promotesLifecycle;
+    classification.accessibility !== current.accessibility || promotesGrant || createsGrant || promotesLifecycle;
 
   const eventId = changed ? randomUUID() : undefined;
   const { evidence, inspection } = observed.describe(eventId);
+  const audit = (change: Parameters<typeof appendGrantChanged>[2]): void => {
+    appendGrantChanged(tx, { now, correlationId }, change);
+  };
 
   let grant: WorkspaceGrant;
-  if (promotesGrant) {
-    const root = classification.canonicalRoot ?? deps.policy.displayPath(current.workspacePath);
-    if (live === undefined) {
-      grant = newGrant({ projectId: current.projectId, root, granted: true, now, evidence });
-      insertGrant(tx.db, grant, now);
-    } else {
-      grant = {
-        ...live,
-        canonicalWorkspaceRoot: root,
-        lifecycle: "granted",
-        grantedAt: now,
-        checkedAt: now,
-        evidence: [evidence],
-      };
-      saveGrant(tx.db, grant);
-    }
-  } else if (live !== undefined) {
-    grant = { ...live, checkedAt: now, evidence: [evidence] };
-    saveGrant(tx.db, grant);
-  } else {
+  if (live === undefined) {
     grant = newGrant({
       projectId: current.projectId,
-      root: classification.canonicalRoot ?? deps.policy.displayPath(current.workspacePath),
-      granted: false,
+      root: classification.canonicalRoot !== undefined && available ? classification.canonicalRoot : expectedRoot,
+      granted: available,
       now,
       evidence,
     });
     insertGrant(tx.db, grant, now);
+  } else if (promotesGrant) {
+    grant = {
+      ...live,
+      canonicalWorkspaceRoot: classification.canonicalRoot ?? live.canonicalWorkspaceRoot,
+      lifecycle: "granted",
+      grantedAt: now,
+      checkedAt: now,
+      evidence: [evidence],
+    };
+    saveGrant(tx.db, grant);
+  } else {
+    grant = { ...live, checkedAt: now, evidence: [evidence] };
+    saveGrant(tx.db, grant);
   }
 
   const project: Project = {
@@ -383,6 +448,25 @@ function validateWorkspace(
         grantLifecycle: grant.lifecycle,
       },
     });
+    if (live === undefined) {
+      audit({
+        projectId: project.projectId,
+        grantId: grant.grantId,
+        kind: "created",
+        trigger: "validate",
+        from: null,
+        to: stateOf(grant),
+      });
+    } else if (promotesGrant) {
+      audit({
+        projectId: project.projectId,
+        grantId: grant.grantId,
+        kind: "promoted",
+        trigger: "validate",
+        from: stateOf(live),
+        to: stateOf(grant),
+      });
+    }
     return { data: { project, grant, inspection } };
   }
   // Nothing changed, so no event: the fresh filesystem observation itself is the evidence.

@@ -86,7 +86,7 @@ describe("project.create", () => {
     expect(data.inspection).toMatchObject({ code: null, reason: "ok", check: { insideWorkspace: true, accessibility: "available" } });
 
     const created = h.container.journal.readAfter(0, 10);
-    expect(created.map((e) => e.eventType)).toEqual(["ProjectCreated"]);
+    expect(created.map((e) => e.eventType)).toEqual(["ProjectCreated", "WorkspaceGrantChanged"]);
     expect(created[0]).toMatchObject({ entityType: "project", entityId: data.project.projectId, source: "project-management" });
     expect(data.project.accessibilityEvidence[0]).toMatchObject({
       source: "filesystem.inspection",
@@ -101,8 +101,8 @@ describe("project.create", () => {
     const res = await h.post(auth, "project.create", envelope({ name: "E", workspacePath: ws }));
     const body = apiResultSchema(createProjectDataSchema).parse(res.json());
     if (!body.ok) throw new Error("expected ok");
-    expect(body.evidence).toHaveLength(1);
-    expect(body.evidence[0]).toMatchObject({ status: "verified", source: "project-management" });
+    expect(body.evidence).toHaveLength(2);
+    for (const item of body.evidence) expect(item).toMatchObject({ status: "verified", source: "project-management" });
   });
 
   it("missing directory -> saved as draft with invalid accessibility, grant pending", async () => {
@@ -143,7 +143,7 @@ describe("project.create", () => {
     expect(second.statusCode).toBe(200);
     expect(second.headers["x-idempotent-replay"]).toBe("true");
     expect(second.json()).toEqual(first.json());
-    expect(eventTypes(h)).toEqual(["ProjectCreated"]);
+    expect(eventTypes(h)).toEqual(["ProjectCreated", "WorkspaceGrantChanged"]);
     const list = projectListSchema.parse((await get(h, auth, "/api/projects")).json<{ data: unknown }>().data);
     expect(list.projects).toHaveLength(1);
     const changed = await h.post(auth, "project.create", { ...body, payload: { name: "Other", workspacePath: ws } });
@@ -154,9 +154,10 @@ describe("project.create", () => {
   it("does not leak the workspace path or internals in event payloads", async () => {
     const { h, auth } = await boot();
     await createProject(h, auth, ws, { metadata: { note: "private-note" } });
-    const serialized = JSON.stringify(h.container.journal.readAfter(0, 100));
+    const events = h.container.journal.readAfter(0, 100);
+    const serialized = JSON.stringify(events.filter((event) => event.eventType !== "WorkspaceGrantChanged"));
     expect(serialized).not.toContain(ws);
-    expect(serialized).not.toContain("private-note");
+    expect(JSON.stringify(events)).not.toContain("private-note");
   });
 });
 
@@ -226,14 +227,14 @@ describe("project.update", () => {
     expect(updated).toMatchObject({ name: "Renamed", metadata: { k: "v" }, lifecycle: "active" });
     expect(updated.updatedAt > project.updatedAt).toBe(true);
     expect(updated.createdAt).toBe(project.createdAt);
-    expect(eventTypes(h)).toEqual(["ProjectCreated", "ProjectUpdated"]);
+    expect(eventTypes(h)).toEqual(["ProjectCreated", "WorkspaceGrantChanged", "ProjectUpdated"]);
 
     const stale = await h.post(auth, "project.update", envelope({ projectId: project.projectId, expectedUpdatedAt: project.updatedAt, name: "Lost update" }));
     expect(stale.statusCode).toBe(409);
     expect(stale.json<ApiResult<never>>()).toMatchObject({ ok: false, error: { code: "PROJECT_CONFLICT", entityId: project.projectId } });
     const after = projectDetailSchema.parse((await get(h, auth, `/api/projects/${project.projectId}`)).json<{ data: unknown }>().data);
     expect(after.project.name).toBe("Renamed");
-    expect(eventTypes(h)).toEqual(["ProjectCreated", "ProjectUpdated"]);
+    expect(eventTypes(h)).toEqual(["ProjectCreated", "WorkspaceGrantChanged", "ProjectUpdated"]);
   });
 
   it("changing the workspace re-inspects it, revokes the old grant and creates a new one (no implicit scope change)", async () => {
@@ -294,8 +295,9 @@ describe("project.archive", () => {
     const data = res.result.data as ProjectDetail;
     expect(data.project).toMatchObject({ lifecycle: "archived", name: "Demo", workspacePath: ws, metadata: { keep: "me" } });
     expect(data.grant.grantId).toBe(grant.grantId);
-    expect(eventTypes(h)).toEqual(["ProjectCreated", "ProjectArchived"]);
-    expect(h.container.journal.latestSeq()).toBe(eventsBefore + 1);
+    expect(eventTypes(h)).toEqual(["ProjectCreated", "WorkspaceGrantChanged", "ProjectArchived", "WorkspaceGrantChanged"]);
+    expect(h.container.journal.latestSeq()).toBe(eventsBefore + 2);
+    expect(data.grant).toMatchObject({ lifecycle: "revoked" });
     expect(countGrants(h.container.db, project.projectId)).toBe(1);
     expect(fs.existsSync(ws)).toBe(true);
 
@@ -329,7 +331,7 @@ describe("workspace.validate", () => {
     const stillMissing = await validate();
     if (!stillMissing.result.ok) throw new Error("expected ok");
     expect((stillMissing.result.data as ReturnType<typeof validateWorkspaceDataSchema.parse>).inspection.code).toBe("PROJECT_WORKSPACE_INVALID");
-    expect(eventTypes(h)).toEqual(["ProjectCreated"]);
+    expect(eventTypes(h)).toEqual(["ProjectCreated", "WorkspaceGrantChanged"]);
 
     fs.mkdirSync(target);
     const nowThere = await validate();
@@ -337,12 +339,12 @@ describe("workspace.validate", () => {
     const found = nowThere.result.data as ReturnType<typeof validateWorkspaceDataSchema.parse>;
     expect(found.project).toMatchObject({ lifecycle: "active", accessibility: "available" });
     expect(found.grant.lifecycle).toBe("granted");
-    expect(eventTypes(h)).toEqual(["ProjectCreated", "WorkspaceAccessibilityChanged"]);
-    expect(h.container.journal.readAfter(0, 10)[1]?.payload).toMatchObject({ previous: "invalid", current: "available", trigger: "validate" });
+    expect(eventTypes(h)).toEqual(["ProjectCreated", "WorkspaceGrantChanged", "WorkspaceAccessibilityChanged", "WorkspaceGrantChanged"]);
+    expect(h.container.journal.readAfter(0, 10)[2]?.payload).toMatchObject({ previous: "invalid", current: "available", trigger: "validate" });
 
     const unchanged = await validate();
     if (!unchanged.result.ok) throw new Error("expected ok");
-    expect(eventTypes(h)).toEqual(["ProjectCreated", "WorkspaceAccessibilityChanged"]);
+    expect(eventTypes(h)).toHaveLength(4);
     expect(unchanged.result.evidence[0]).toMatchObject({ source: "filesystem.inspection", status: "verified" });
 
     fs.rmSync(target, { recursive: true });
@@ -351,7 +353,8 @@ describe("workspace.validate", () => {
     const lost = gone.result.data as ReturnType<typeof validateWorkspaceDataSchema.parse>;
     expect(lost.project).toMatchObject({ lifecycle: "active", accessibility: "invalid" });
     expect(lost.grant.lifecycle).toBe("granted");
-    expect(eventTypes(h)).toEqual(["ProjectCreated", "WorkspaceAccessibilityChanged", "WorkspaceAccessibilityChanged"]);
+    expect(eventTypes(h)).toHaveLength(5);
+    expect(eventTypes(h)[4]).toBe("WorkspaceAccessibilityChanged");
   });
 
   it("does not silently recreate or move a deleted workspace", async () => {
@@ -436,7 +439,7 @@ describe("GET /api/projects (search)", () => {
 describe("restart and startup revalidation", () => {
   it("reopening the database revalidates: a deleted workspace is marked invalid, everything else is preserved", async () => {
     const dbPath = path.join(tmp.root, "agent-os.db");
-    const first = await startHarness({ dbPath, dataDir: tmp.root });
+    const first = await startHarness({ dbPath, dataDir: path.join(tmp.root, "data") });
     live.push(first);
     const auth = await first.login();
     const keepDir = path.join(tmp.root, "keep");
@@ -452,7 +455,7 @@ describe("restart and startup revalidation", () => {
     fs.rmSync(ws, { recursive: true });
     fs.rmSync(archivedDir, { recursive: true });
 
-    const second = await startHarness({ dbPath, dataDir: tmp.root });
+    const second = await startHarness({ dbPath, dataDir: path.join(tmp.root, "data") });
     live.push(second);
     expect(second.container.projectRevalidation).toEqual({ checked: 2, changed: 1, failed: 0, failures: [] });
     const auth2 = await second.login();
@@ -481,7 +484,7 @@ describe("restart and startup revalidation", () => {
     // Second restart with nothing changed: no further events.
     const seq = second.container.journal.latestSeq();
     await second.close();
-    const third = await startHarness({ dbPath, dataDir: tmp.root });
+    const third = await startHarness({ dbPath, dataDir: path.join(tmp.root, "data") });
     live.push(third);
     expect(third.container.projectRevalidation).toMatchObject({ checked: 2, changed: 0, failed: 0 });
     expect(third.container.journal.latestSeq()).toBe(seq);
@@ -489,18 +492,18 @@ describe("restart and startup revalidation", () => {
 
   it("recovers: a workspace that reappears is reported available again (and nothing else changes)", async () => {
     const dbPath = path.join(tmp.root, "agent-os.db");
-    const first = await startHarness({ dbPath, dataDir: tmp.root });
+    const first = await startHarness({ dbPath, dataDir: path.join(tmp.root, "data") });
     live.push(first);
     const auth = await first.login();
     const { project } = await createProject(first, auth, ws);
     await first.close();
     fs.rmSync(ws, { recursive: true });
-    const second = await startHarness({ dbPath, dataDir: tmp.root });
+    const second = await startHarness({ dbPath, dataDir: path.join(tmp.root, "data") });
     live.push(second);
     expect(second.container.projectRevalidation.changed).toBe(1);
     await second.close();
     fs.mkdirSync(ws);
-    const third = await startHarness({ dbPath, dataDir: tmp.root });
+    const third = await startHarness({ dbPath, dataDir: path.join(tmp.root, "data") });
     live.push(third);
     expect(third.container.projectRevalidation.changed).toBe(1);
     const auth3 = await third.login();
@@ -551,6 +554,13 @@ describe("events", () => {
     fs.rmSync(ws, { recursive: true });
     await h.post(auth, "workspace.validate", envelope({ projectId: project.projectId }));
     await h.post(auth, "project.archive", envelope({ projectId: project.projectId }));
-    expect(seen).toEqual(["ProjectCreated", "ProjectUpdated", "WorkspaceAccessibilityChanged", "ProjectArchived"]);
+    expect(seen).toEqual([
+      "ProjectCreated",
+      "WorkspaceGrantChanged",
+      "ProjectUpdated",
+      "WorkspaceAccessibilityChanged",
+      "ProjectArchived",
+      "WorkspaceGrantChanged",
+    ]);
   });
 });

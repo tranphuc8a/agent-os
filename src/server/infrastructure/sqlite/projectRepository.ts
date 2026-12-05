@@ -129,10 +129,19 @@ export function getProject(db: Db, projectId: string): Project | undefined {
   return row === undefined ? undefined : toProject(row);
 }
 
-export type ProjectSearch = { terms: readonly string[]; lifecycle?: ProjectLifecycle; limit: number };
+export type ProjectSearch = {
+  terms: readonly string[];
+  lifecycle?: ProjectLifecycle;
+  limit: number;
+  /** Called with the id of a row that could not be read (it is skipped); never given row content. */
+  onUnreadableRow?: (projectId: string) => void;
+};
 
-/** Newest-updated first. Every term must occur in the stored (folded) name/metadata text. */
-export function searchProjects(db: Db, { terms, lifecycle, limit }: ProjectSearch): Project[] {
+/**
+ * Newest-updated first. Every term must occur in the stored (folded) name/metadata text.
+ * A row that no longer parses is skipped (and reported) instead of failing the whole search.
+ */
+export function searchProjects(db: Db, { terms, lifecycle, limit, onUnreadableRow }: ProjectSearch): Project[] {
   const conditions: string[] = [];
   const params: (string | number)[] = [];
   for (const term of terms) {
@@ -147,7 +156,15 @@ export function searchProjects(db: Db, { terms, lifecycle, limit }: ProjectSearc
   const rows = db
     .prepare(`SELECT * FROM projects ${where} ORDER BY updated_at DESC, project_id ASC LIMIT ?`)
     .all(...params, limit) as ProjectRow[];
-  return rows.map(toProject);
+  const projects: Project[] = [];
+  for (const row of rows) {
+    try {
+      projects.push(toProject(row));
+    } catch {
+      onUnreadableRow?.(row.project_id);
+    }
+  }
+  return projects;
 }
 
 export function listUnarchivedProjectIds(db: Db): string[] {

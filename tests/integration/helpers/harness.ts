@@ -43,7 +43,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
     port: LOGICAL_PORT,
     bootstrapToken: TOKEN,
     container,
-    commands: options.commands ?? createDefaultCommandRegistry(),
+    commands: options.commands ?? createDefaultCommandRegistry({ projects: container.projectDeps }),
     ...options.app,
   });
   await app.listen({ host: "127.0.0.1", port: 0 });

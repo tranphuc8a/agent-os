@@ -53,7 +53,7 @@ export function revalidateProjects(
         const observed = observeRoot(deps, {
           projectId,
           workspacePath: current.workspacePath,
-          ...(grant?.lifecycle === "granted" ? { grantedRoot: grant.canonicalWorkspaceRoot } : {}),
+          ...(grant === undefined ? {} : { grantedRoot: grant.canonicalWorkspaceRoot }),
           now,
         });
         if (observed.classification.accessibility === current.accessibility) return false;
