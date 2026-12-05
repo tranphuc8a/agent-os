@@ -10,6 +10,8 @@ import { CommandRegistry, defineCommand } from "./commands.js";
 import { createDefaultProjectDeps } from "./projects/defaults.js";
 import type { ProjectModuleDeps } from "./projects/ports.js";
 import { createProjectCommands } from "./projects/projectCommands.js";
+import { createDefaultRuntimeDeps, type RuntimeModuleDeps } from "./runtime/ports.js";
+import { createRuntimeCommands } from "./runtime/runtimeCommands.js";
 import { taskCommands } from "./tasks/taskCommands.js";
 
 export const SYSTEM_EVENT_SOURCE = "system.diagnostics";
@@ -42,6 +44,8 @@ export const pingCommand = defineCommand({
 export type DefaultRegistryOptions = {
   /** MOD-03 collaborators (real filesystem and host platform by default); tests inject fakes. */
   projects?: ProjectModuleDeps;
+  /** MOD-01 collaborators (real CLI adapters and filesystem by default); tests inject fakes. */
+  runtime?: RuntimeModuleDeps;
 };
 
 export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {}): CommandRegistry {
@@ -50,5 +54,6 @@ export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {
     ...createProjectCommands(options.projects ?? createDefaultProjectDeps()),
     ...agentCommands,
     ...taskCommands,
+    ...createRuntimeCommands(options.runtime ?? createDefaultRuntimeDeps()),
   ]);
 }

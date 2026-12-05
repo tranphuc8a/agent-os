@@ -2,6 +2,7 @@ import type { AddressInfo } from "node:net";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { CommandRegistry } from "../../../src/server/application/commands.js";
 import { createDefaultCommandRegistry } from "../../../src/server/application/systemCommands.js";
+import type { RuntimeModuleDeps } from "../../../src/server/application/runtime/ports.js";
 import { createContainer, type Container } from "../../../src/server/bootstrap/container.js";
 import { buildApp, type AppOptions } from "../../../src/server/http/app.js";
 import { apiResultSchema, sessionInfoSchema } from "../../../src/shared/contracts/index.js";
@@ -28,22 +29,27 @@ export type HarnessOptions = {
   dbPath?: string;
   dataDir?: string;
   commands?: CommandRegistry;
+  /** MOD-01 collaborators (fake CLI adapters / filesystem); defaults to the real ones. */
+  runtime?: RuntimeModuleDeps;
   app?: Partial<AppOptions>;
 };
 
 /** Real listening server on 127.0.0.1:0 (ephemeral) with a real SQLite DB and the real hooks. */
 export async function startHarness(options: HarnessOptions = {}): Promise<Harness> {
-  const container = createContainer({
-    host: "127.0.0.1",
-    port: LOGICAL_PORT,
-    dataDir: options.dataDir ?? "unused",
-    dbPath: options.dbPath ?? ":memory:",
-  });
+  const container = createContainer(
+    {
+      host: "127.0.0.1",
+      port: LOGICAL_PORT,
+      dataDir: options.dataDir ?? "unused",
+      dbPath: options.dbPath ?? ":memory:",
+    },
+    options.runtime === undefined ? {} : { runtime: options.runtime },
+  );
   const app = buildApp({
     port: LOGICAL_PORT,
     bootstrapToken: TOKEN,
     container,
-    commands: options.commands ?? createDefaultCommandRegistry({ projects: container.projectDeps }),
+    commands: options.commands ?? createDefaultCommandRegistry({ projects: container.projectDeps, runtime: container.runtimeDeps }),
     ...options.app,
   });
   await app.listen({ host: "127.0.0.1", port: 0 });
