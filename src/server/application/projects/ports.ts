@@ -37,8 +37,13 @@ export type ApprovalGate = {
 /** Default until MOD-09 exists: never a decision, so approval_required never becomes allow. */
 export const undecidedApprovalGate: ApprovalGate = { evaluate: () => ({ status: "none" }) };
 
+/** Absolute locations the application owns; supplied by the bootstrap, never read from the environment here. */
+export type ProtectedPaths = { dataDir?: string; homedir?: string };
+
 export type ProjectModuleDeps = {
   policy: PathPolicy;
   inspector: WorkspaceInspector;
   approvalGate: ApprovalGate;
+  /** The data directory and the user's home are never a workspace (nor is anything inside the data directory). */
+  protectedPaths?: ProtectedPaths;
 };

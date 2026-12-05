@@ -14,6 +14,9 @@ export function openDatabase(path: string): Db {
     // journal_mode returns the mode actually in effect ("memory" for :memory:).
     db.pragma("journal_mode = WAL");
     db.pragma("foreign_keys = ON");
+    // REPLACE conflict resolution deletes the old row; without this its DELETE triggers do not fire
+    // and INSERT OR REPLACE would rewrite append-only / immutable rows.
+    db.pragma("recursive_triggers = ON");
     db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
     db.pragma("synchronous = NORMAL");
   } catch (error) {

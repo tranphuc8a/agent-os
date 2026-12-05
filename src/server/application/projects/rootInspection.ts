@@ -5,6 +5,7 @@ import {
 } from "../../../shared/contracts/index.js";
 import { classifyRoot, type PathObservation, type RootClassification } from "../../domain/projects/observation.js";
 import type { ProjectModuleDeps } from "./ports.js";
+import { resolveProtectedLocations } from "./protectedLocations.js";
 
 export type RootObservation = {
   classification: RootClassification;
@@ -25,7 +26,7 @@ export function observeRoot(
     deps.policy.classify(input.workspacePath) === "absolute"
       ? deps.inspector.inspect(input.workspacePath)
       : { kind: "missing", canonicalAncestor: "", ancestorIsDirectory: false, ancestorWritable: false, remainder: [], links: [] };
-  const classification = classifyRoot(observation, deps.policy, input.grantedRoot);
+  const classification = classifyRoot(observation, deps.policy, input.grantedRoot, resolveProtectedLocations(deps));
   return {
     classification,
     describe: (eventId) => {
