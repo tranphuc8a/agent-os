@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyError, type FastifyInstance, type FastifyReply } from "fastify";
 import type { RuntimeCapabilityReader } from "../application/agents/runtimeCapabilityReader.js";
+import type { CollaborationModule } from "../application/collaboration/module.js";
 import { CommandRegistry } from "../application/commands.js";
 import type { ProjectModuleDeps } from "../application/projects/ports.js";
 import type { ApprovalModule } from "../application/permissions/module.js";
@@ -17,6 +18,7 @@ import { buildLoggerOptions } from "../security/redact.js";
 import { SessionStore } from "../security/session.js";
 import { registerAgentRoutes } from "./agents.js";
 import { registerApprovalRoutes } from "./approvals.js";
+import { registerCollaborationRoutes } from "./collaboration.js";
 import { registerCommandRoutes } from "./commands.js";
 import { sendError } from "./errors.js";
 import { registerEventRoutes, type EventStreamOptions } from "./events.js";
@@ -60,6 +62,7 @@ export type AppOptions = {
     runtimeDeps?: RuntimeModuleDeps;
     sessions?: SessionModule;
     approvals?: ApprovalModule;
+    collaboration?: CollaborationModule;
   };
   /** Command allow-list. Defaults to the built-in registry; tests inject their own. */
   commands?: CommandRegistry;
@@ -148,6 +151,7 @@ export function buildApp({
           ...(container.runtimeDeps === undefined ? {} : { runtime: container.runtimeDeps }),
           ...(container.sessions === undefined ? {} : { sessions: container.sessions.commandDeps }),
           ...(container.approvals === undefined ? {} : { approvals: container.approvals.service }),
+          ...(container.collaboration === undefined ? {} : { collaboration: container.collaboration }),
         }),
       clock,
     });
@@ -161,6 +165,7 @@ export function buildApp({
     registerTaskRoutes(app, { db: container.db });
     registerRuntimeRoutes(app, { db: container.db, clock });
     registerSessionRoutes(app, { db: container.db });
+    registerCollaborationRoutes(app, { db: container.db });
     if (container.approvals !== undefined) {
       registerApprovalRoutes(app, {
         uow: { db: container.db, journal: container.journal, bus: container.bus },

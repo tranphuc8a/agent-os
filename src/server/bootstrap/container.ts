@@ -1,4 +1,5 @@
 import os from "node:os";
+import { createCollaborationModule, type CollaborationModule, type CollaborationModuleOptions } from "../application/collaboration/index.js";
 import { EventBus } from "../application/eventBus.js";
 import { createApprovalModule, type ApprovalModule, type ApprovalModuleOptions } from "../application/permissions/index.js";
 import { createDefaultProjectDeps } from "../application/projects/defaults.js";
@@ -32,6 +33,8 @@ export type Container = UnitOfWorkDeps & {
   sessions: SessionModule;
   /** MOD-09: the approval gate wired into `projectDeps`, the authorization service and the approval commands. */
   approvals: ApprovalModule;
+  /** MOD-06: the message/handoff service the collaboration commands use (and the dispatcher, only with a transport). */
+  collaboration: CollaborationModule;
   /**
    * Stops every process the backend started (live sessions with reason `shutdown`, sessions still starting, a
    * running verification, running version/auth probes), concurrently, with bounded waits. The database stays open
@@ -56,6 +59,8 @@ export type ContainerOptions = {
   sessions?: SessionModuleOptions;
   /** MOD-09 clock and run-policy port. Tests only; there is no option that disables or weakens approval. */
   approvals?: ApprovalModuleOptions;
+  /** MOD-06 run lookup, transport and timeout. By default there is no run lookup and no transport. Tests only. */
+  collaboration?: CollaborationModuleOptions;
 };
 
 /**
@@ -86,6 +91,7 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       ...options.sessions,
       port: options.sessions?.port ?? createDefaultSessionPort({ db, runtime: runtimeDeps }),
     });
+    const collaboration = createCollaborationModule({ db, journal, bus }, options.collaboration);
     // The port and the verifier are stopped at the same time as the supervisor (not after it): a session that is still
     // waiting for its init must be cancelled too, and the supervisor waits for such a start to finish.
     const stopProcesses = async (): Promise<void> => {
@@ -110,6 +116,7 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       }
     };
     const closeDatabase = (): void => {
+      collaboration.detach();
       sessions.detach();
       if (db.open) db.close();
     };
@@ -125,6 +132,7 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       runtimesNeedingReprobe,
       sessions,
       approvals,
+      collaboration,
       stopProcesses,
       killAllSync,
       shutdown: async () => {

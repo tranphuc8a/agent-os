@@ -6,6 +6,7 @@ import {
   type PingData,
 } from "../../shared/contracts/index.js";
 import { agentCommands } from "./agents/agentCommands.js";
+import { createCollaborationCommands, type CollaborationCommandDeps } from "./collaboration/collaborationCommands.js";
 import { CommandRegistry, defineCommand } from "./commands.js";
 import { createApprovalCommands, type ApprovalCommandDeps } from "./permissions/approvalCommands.js";
 import { createDefaultProjectDeps } from "./projects/defaults.js";
@@ -52,6 +53,8 @@ export type DefaultRegistryOptions = {
   sessions?: SessionCommandDeps;
   /** MOD-09 service (authorization, decisions). Without it the approval.* operations are not registered. */
   approvals?: ApprovalCommandDeps;
+  /** MOD-06 service (message and handoff operations). Without it the collaboration.* operations are not registered. */
+  collaboration?: CollaborationCommandDeps;
 };
 
 export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {}): CommandRegistry {
@@ -63,5 +66,6 @@ export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {
     ...createRuntimeCommands(options.runtime ?? createDefaultRuntimeDeps()),
     ...(options.sessions === undefined ? [] : createSessionCommands(options.sessions)),
     ...(options.approvals === undefined ? [] : createApprovalCommands(options.approvals)),
+    ...(options.collaboration === undefined ? [] : createCollaborationCommands(options.collaboration)),
   ]);
 }
