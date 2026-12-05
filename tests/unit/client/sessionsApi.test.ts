@@ -204,7 +204,7 @@ describe("sending logic with the command runner", () => {
     });
     expect(result?.ok).toBe(false);
     expect(draftAfterSend("nội dung dài", result?.ok === true)).toBe("nội dung dài");
-    expect(runner.getSnapshot().announcement).toEqual({
+    expect(runner.getSnapshot().announcement).toMatchObject({
       tone: "error",
       text: `Không thể gửi tin nhắn: ${SESSION_ERROR_MESSAGES[SESSION_ERROR_CODES.resumeUnavailable] ?? ""}`,
     });

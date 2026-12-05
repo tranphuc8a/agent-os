@@ -223,9 +223,9 @@ describe("status text", () => {
     const idle = html(<CommandAnnouncement announcement={null} />);
     expect(idle).toContain('aria-live="polite"');
     expect(idle).toContain('role="alert"');
-    const failed = html(<CommandAnnouncement announcement={{ tone: "error", text: "Không thể dừng phiên: X" }} />);
+    const failed = html(<CommandAnnouncement announcement={{ tone: "error", text: "Không thể dừng phiên: X", key: "stop:1" }} />);
     expect(failed).toMatch(/role="alert"[^>]*>Không thể dừng phiên: X/);
-    const ok = html(<CommandAnnouncement announcement={{ tone: "ok", text: "Đã lưu trữ phiên." }} />);
+    const ok = html(<CommandAnnouncement announcement={{ tone: "ok", text: "Đã lưu trữ phiên.", key: "archive:1" }} />);
     expect(ok).toMatch(/aria-live="polite"[^>]*>Đã lưu trữ phiên\./);
   });
 
