@@ -59,6 +59,8 @@ const notFound = (projectId: string): CommandFailure =>
   failure(PROJECT_ERRORS.PROJECT_NOT_FOUND, "Project not found", projectId);
 const archived = (projectId: string): CommandFailure =>
   failure(PROJECT_ERRORS.PROJECT_ARCHIVED, "Project is archived", projectId);
+const grantMissing = (projectId: string): CommandFailure =>
+  failure(PROJECT_ERRORS.PROJECT_WORKSPACE_GRANT_MISSING, "The project has no workspace grant to change", projectId);
 const forbidden = (): CommandFailure =>
   failure(PROJECT_ERRORS.PROJECT_WORKSPACE_FORBIDDEN, "This location cannot be used as a workspace");
 
@@ -185,6 +187,7 @@ export function createProjectCommands(deps: ProjectModuleDeps): Command[] {
       }
 
       let grant = getLiveGrant(tx.db, current.projectId);
+      if (grant === undefined && payload.workspacePath === undefined) return grantMissing(current.projectId);
       let inspection: WorkspaceInspection | undefined;
       let accessibilityEventId: string | undefined;
       const grantEvents: (() => void)[] = [];
@@ -291,7 +294,7 @@ export function createProjectCommands(deps: ProjectModuleDeps): Command[] {
         });
       }
       for (const append of grantEvents) append();
-      if (grant === undefined) throw new Error("project has no workspace grant");
+      if (grant === undefined) throw new Error("project has no workspace grant after an update");
       const data: UpdateProjectData = { project, grant, ...(inspection === undefined ? {} : { inspection }) };
       return { data };
     },
@@ -311,6 +314,7 @@ export function createProjectCommands(deps: ProjectModuleDeps): Command[] {
           current.projectId,
         );
       }
+      if (getLatestGrant(tx.db, current.projectId) === undefined) return grantMissing(current.projectId);
       const now = ctx.now();
       const project: Project = {
         ...current,
@@ -345,7 +349,7 @@ export function createProjectCommands(deps: ProjectModuleDeps): Command[] {
           to: { lifecycle: "revoked", root: live.canonicalWorkspaceRoot },
         });
       }
-      if (grant === undefined) throw new Error("project has no workspace grant");
+      if (grant === undefined) throw new Error("project has no workspace grant after archiving");
       const data: ArchiveProjectData = { project, grant };
       return { data };
     },

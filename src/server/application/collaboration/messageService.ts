@@ -208,6 +208,13 @@ function resolveContext(
     if (task !== undefined && run.projectId !== undefined && run.projectId !== task.projectId) {
       return fail(CODES.contextMismatch, "The run belongs to another project than the task", draft.runId);
     }
+    if (run.agentIds !== undefined) {
+      for (const participant of [sender, recipient]) {
+        if (participant.kind === "agent" && !run.agentIds.includes(participant.id)) {
+          return fail(CODES.contextMismatch, "The agent is not a participant of the run", participant.id);
+        }
+      }
+    }
     runId = draft.runId;
   }
 
