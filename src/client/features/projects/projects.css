@@ -1,0 +1,143 @@
+.projects-page.page {
+  max-width: 72rem;
+}
+
+.projects-page h2 {
+  font-size: 1.25rem;
+}
+
+.projects-page h3 {
+  margin: 1rem 0 0.5rem;
+  font-size: 1.0625rem;
+}
+
+.projects-table th,
+.projects-table td {
+  white-space: normal;
+  vertical-align: top;
+}
+
+.projects-table caption {
+  padding: 0.25rem 0 0.5rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+  text-align: left;
+}
+
+.projects-path {
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+
+.projects-facts {
+  margin: 0.5rem 0;
+}
+
+.projects-evidence {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+.projects-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.5rem 1rem;
+  margin: 1rem 0 0.5rem;
+}
+
+.projects-filter .btn-row {
+  margin: 0;
+}
+
+.status--warn {
+  color: var(--todo);
+  background: var(--todo-bg);
+  border-style: dashed;
+}
+
+.projects-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin: 0.75rem 0;
+}
+
+.projects-field label,
+.projects-fieldset legend {
+  font-weight: 600;
+}
+
+.projects-field input,
+.projects-field select {
+  min-width: 14rem;
+  padding: 0.5rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.projects-field input[aria-invalid="true"] {
+  border-color: var(--bad);
+  border-width: 2px;
+}
+
+.projects-field input[readonly] {
+  opacity: 0.8;
+}
+
+.projects-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.projects-error {
+  margin: 0;
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.projects-fieldset {
+  margin: 1rem 0;
+  padding: 0.5rem 1rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.projects-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.25rem 1rem;
+}
+
+.projects-meta-row .btn {
+  margin-bottom: 0.75rem;
+}
+
+.projects-outcome {
+  margin: 0.75rem 0;
+}
+
+.projects-outcome:focus,
+.projects-page [tabindex="-1"]:focus {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.projects-warning {
+  padding: 0.5rem 0.75rem;
+  border: 1px dashed var(--todo);
+  border-radius: 6px;
+  background: var(--todo-bg);
+  color: var(--todo);
+  font-weight: 600;
+}
+
+.projects-confirm {
+  border-color: var(--bad);
+  border-width: 2px;
+}

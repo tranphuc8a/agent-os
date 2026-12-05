@@ -3,8 +3,22 @@ import { OverviewPage } from "../routes/OverviewPage.js";
 import { NotFoundPage } from "../routes/NotFoundPage.js";
 import { AgentsPage } from "../features/agents/AgentsPage.js";
 import { PlaceholderPage } from "../routes/PlaceholderPage.js";
+import { ProjectsRoute } from "../features/projects/ProjectsPage.js";
 import { AppLayout } from "./AppLayout.js";
-import { PAGES } from "./navigation.js";
+import { PAGES, type PageDefinition } from "./navigation.js";
+
+function pageElement(page: PageDefinition) {
+  switch (page.id) {
+    case "overview":
+      return <OverviewPage />;
+    case "projects":
+      return <ProjectsRoute />;
+    case "agents":
+      return <AgentsPage />;
+    default:
+      return <PlaceholderPage page={page} />;
+  }
+}
 
 /** Routes are derived from the navigation table; router-agnostic so tests can wrap it in StaticRouter. */
 export function AppRoutes() {
@@ -15,15 +29,7 @@ export function AppRoutes() {
           <Route
             key={page.id}
             path={page.path}
-            element={
-              page.id === "overview" ? (
-                <OverviewPage />
-              ) : page.id === "agents" ? (
-                <AgentsPage />
-              ) : (
-                <PlaceholderPage page={page} />
-              )
-            }
+            element={pageElement(page)}
           />
         ))}
         <Route path="*" element={<NotFoundPage />} />

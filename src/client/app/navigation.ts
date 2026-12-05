@@ -58,8 +58,8 @@ export const PAGES: readonly PageDefinition[] = [
     sourcePriority: "P0",
     outsideMvp: false,
     description:
-      "Sẽ hiển thị danh sách project, workspace và các task, agent, session, run liên kết.",
-    placeholder: true,
+      "Danh sách project, workspace và trạng thái truy cập; task, agent, session, run liên kết sẽ hiện khi các module đó có mặt.",
+    placeholder: false,
   },
   {
     id: "tasks",
