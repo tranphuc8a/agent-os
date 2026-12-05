@@ -198,6 +198,24 @@ describe("events table", () => {
     expect(() => db.prepare("DELETE FROM events").run()).toThrow(/append-only/);
     expect(count(db, "events")).toBe(1);
   });
+
+  it("rejects INSERT OR REPLACE / REPLACE INTO over an existing event (recursive_triggers)", () => {
+    const db = memoryDb();
+    const stored = new EventJournal(db).append(db, newEvent());
+    const insert = (verb: string, conflict: "event_id" | "seq"): void => {
+      db.prepare(
+        `${verb} INTO events (seq, event_id, entity_type, entity_id, event_type, occurred_at, source, correlation_id, payload_json)
+         VALUES (?, ?, 'x', 'x', 'Forged', '2026-12-01T10:00:00.000Z', 'x', 'x', '{}')`,
+      ).run(conflict === "seq" ? stored.seq : 999, conflict === "event_id" ? stored.eventId : randomUUID());
+    };
+    for (const verb of ["INSERT OR REPLACE", "REPLACE"]) {
+      expect(() => insert(verb, "event_id")).toThrow(/append-only/);
+      expect(() => insert(verb, "seq")).toThrow(/append-only/);
+    }
+    expect(db.pragma("recursive_triggers", { simple: true })).toBe(1);
+    const rows = db.prepare("SELECT event_type, event_id FROM events").all() as { event_type: string; event_id: string }[];
+    expect(rows).toEqual([{ event_type: stored.eventType, event_id: stored.eventId }]);
+  });
 });
 
 describe("EventJournal", () => {

@@ -28,6 +28,7 @@ export const PROJECT_EVENT_TYPES = {
   updated: "ProjectUpdated",
   archived: "ProjectArchived",
   accessibilityChanged: "WorkspaceAccessibilityChanged",
+  grantChanged: "WorkspaceGrantChanged",
 } as const;
 
 /** Stable outcome codes (design MOD-03 §6) plus the generic lookup/concurrency codes of the module. */
@@ -40,6 +41,7 @@ export const PROJECT_ERRORS = {
   PROJECT_DESTRUCTIVE_APPROVAL_REQUIRED: "PROJECT_DESTRUCTIVE_APPROVAL_REQUIRED",
   PROJECT_ARCHIVE_REQUIRED: "PROJECT_ARCHIVE_REQUIRED",
   PROJECT_PATH_CHANGED: "PROJECT_PATH_CHANGED",
+  PROJECT_WORKSPACE_FORBIDDEN: "PROJECT_WORKSPACE_FORBIDDEN",
   PROJECT_NOT_FOUND: "PROJECT_NOT_FOUND",
   PROJECT_CONFLICT: "PROJECT_CONFLICT",
   PROJECT_ARCHIVED: "PROJECT_ARCHIVED",
@@ -75,6 +77,7 @@ export const workspaceReasonSchema = z.enum([
   "io_error",
   "path_changed",
   "filesystem_root",
+  "forbidden_location",
 ]);
 export type WorkspaceReason = z.infer<typeof workspaceReasonSchema>;
 
@@ -306,6 +309,8 @@ export const workspaceGuardReasonSchema = z.enum([
   "grant_not_granted",
   "path_unsupported",
   "path_malformed",
+  "action_unsupported",
+  "target_forbidden",
   "target_missing",
   "target_inaccessible",
   "target_unknown",

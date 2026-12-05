@@ -6,6 +6,7 @@ import {
   type WorkspaceAction,
   type WorkspaceReason,
 } from "../../../shared/contracts/index.js";
+import { isForbiddenWorkspaceRoot, type ProtectedLocations } from "./forbiddenLocations.js";
 import type { PathPolicy } from "./pathPolicy.js";
 
 /** One symlink followed while resolving a path: where it lives and what it pointed at (as read). */
@@ -60,7 +61,9 @@ export function codeForAccessibility(
     case "available":
       return null;
     case "invalid":
-      return PROJECT_ERRORS.PROJECT_WORKSPACE_INVALID;
+      return reason === "forbidden_location"
+        ? PROJECT_ERRORS.PROJECT_WORKSPACE_FORBIDDEN
+        : PROJECT_ERRORS.PROJECT_WORKSPACE_INVALID;
     case "inaccessible":
       return PROJECT_ERRORS.PROJECT_WORKSPACE_INACCESSIBLE;
     case "outside_granted_scope":
@@ -86,6 +89,7 @@ export function classifyRoot(
   observation: PathObservation,
   policy: PathPolicy,
   grantedRoot?: string,
+  protectedLocations?: ProtectedLocations,
 ): RootClassification {
   const make = (
     accessibility: WorkspaceAccessibility,
@@ -113,6 +117,9 @@ export function classifyRoot(
       if (policy.equal(policy.rootOf(observation.canonicalPath), observation.canonicalPath)) {
         return make("invalid", "filesystem_root", symlink);
       }
+      if (isForbiddenWorkspaceRoot(policy, observation.canonicalPath, protectedLocations)) {
+        return make("invalid", "forbidden_location", symlink);
+      }
       if (!observation.readable) {
         return make("inaccessible", "permission_denied", symlink, observation.canonicalPath);
       }
@@ -129,7 +136,18 @@ export type TargetClassification = {
   insideWorkspace: boolean;
   symlink: SymlinkState;
   accessibility: WorkspaceAccessibility;
-  reason: "ok" | "target_missing" | "target_inaccessible" | "target_unknown" | "outside_scope";
+  reason: "ok" | "target_missing" | "target_inaccessible" | "outside_scope" | "scope_unverified";
+};
+
+/**
+ * Whether the target is inside the workspace could not be established (denied, unresolvable, or an
+ * unresolvable ".."). One uniform answer: it never says WHY, so a caller cannot probe what lies outside.
+ */
+const SCOPE_UNVERIFIED: TargetClassification = {
+  insideWorkspace: false,
+  symlink: "unknown",
+  accessibility: "outside_granted_scope",
+  reason: "scope_unverified",
 };
 
 /**
@@ -146,9 +164,8 @@ export function classifyTarget(
   const needsWrite = action !== "read";
   switch (observation.kind) {
     case "denied":
-      return { insideWorkspace: false, symlink: "unknown", accessibility: "inaccessible", reason: "target_inaccessible" };
     case "unresolvable":
-      return { insideWorkspace: false, symlink: "unknown", accessibility: "unknown", reason: "target_unknown" };
+      return SCOPE_UNVERIFIED;
     case "resolved": {
       const inside = policy.isInside(root, observation.canonicalPath);
       const base = { canonicalPath: observation.canonicalPath, insideWorkspace: inside };
@@ -168,9 +185,7 @@ export function classifyTarget(
         : { ...base, symlink, accessibility: "inaccessible", reason: "target_inaccessible" };
     }
     case "missing": {
-      if (observation.remainder.includes("..")) {
-        return { insideWorkspace: false, symlink: "unknown", accessibility: "unknown", reason: "target_unknown" };
-      }
+      if (observation.remainder.includes("..")) return SCOPE_UNVERIFIED;
       const canonicalPath = [observation.canonicalAncestor, ...observation.remainder].reduce((acc, part) =>
         policy.path.join(acc, part),
       );

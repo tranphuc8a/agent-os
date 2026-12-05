@@ -102,6 +102,25 @@ describe("migration 4 (agents, agent_snapshots)", () => {
     expect(findSnapshot(db, snapshot.snapshotId)).toEqual(snapshot);
   });
 
+  it("rejects INSERT OR REPLACE / REPLACE INTO over an existing agent snapshot (recursive_triggers)", () => {
+    const db = memoryDb();
+    const agent = sampleAgent();
+    insertAgent(db, agent);
+    const snapshot = sampleSnapshot(agent.agentId);
+    insertSnapshot(db, snapshot);
+    for (const verb of ["INSERT OR REPLACE", "REPLACE"]) {
+      expect(() =>
+        db
+          .prepare(
+            `${verb} INTO agent_snapshots (snapshot_id, agent_id, created_at, lifecycle, name, role_description, instructions, runtime_id, runtime_evidence_json)
+             VALUES (?, ?, '2026-12-02T10:00:00.000Z', 'immutable', 'Forged', 'r', 'i', 'runtime-a', '[]')`,
+          )
+          .run(snapshot.snapshotId, agent.agentId),
+      ).toThrow(/immutable/);
+    }
+    expect(findSnapshot(db, snapshot.snapshotId)).toEqual(snapshot);
+  });
+
   it("never physically deletes agents and enforces name uniqueness only among live agents", () => {
     const db = memoryDb();
     const first = sampleAgent({ name: "Same" });

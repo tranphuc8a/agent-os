@@ -4,15 +4,19 @@ import {
   type CanonicalPathCheck,
   type EvidenceRef,
   type WorkspaceAccessibility,
+  type WorkspaceAction,
   type WorkspaceActionTarget,
   type WorkspaceGuardReason,
   type WorkspaceGuardResult,
+  workspaceActionSchema,
 } from "../../../shared/contracts/index.js";
+import { isInsideDataDir } from "../../domain/projects/forbiddenLocations.js";
 import { decideForTarget, type GuardVerdict } from "../../domain/projects/guard.js";
 import { classifyTarget, codeForAccessibility, type PathObservation } from "../../domain/projects/observation.js";
 import type { Db } from "../../infrastructure/sqlite/database.js";
 import { getLiveGrant, getProject } from "../../infrastructure/sqlite/projectRepository.js";
 import type { ProjectModuleDeps } from "./ports.js";
+import { resolveProtectedLocations } from "./protectedLocations.js";
 import { observeRoot } from "./rootInspection.js";
 
 export type WorkspaceGuardDeps = ProjectModuleDeps & {
@@ -60,6 +64,12 @@ export function checkWorkspaceAccess(deps: WorkspaceGuardDeps, target: Workspace
     },
   });
 
+  const parsedAction = workspaceActionSchema.safeParse(target.action);
+  if (!parsedAction.success) {
+    return blocked("action_unsupported", "invalid", "", PROJECT_ERRORS.PROJECT_WORKSPACE_INVALID);
+  }
+  const action = parsedAction.data;
+
   const project = getProject(deps.db, target.projectId);
   if (project === undefined) {
     return blocked("project_not_found", "unknown", "", PROJECT_ERRORS.PROJECT_NOT_FOUND);
@@ -105,34 +115,50 @@ export function checkWorkspaceAccess(deps: WorkspaceGuardDeps, target: Workspace
   // Concatenate instead of path.join: ".." must be resolved physically (after symlinks), not lexically.
   const absolute = form === "absolute" ? target.requestedPath : `${workspaceRoot}${policy.sep}${target.requestedPath}`;
   const observation: PathObservation = deps.inspector.inspect(absolute);
-  const classified = classifyTarget(observation, workspaceRoot, target.action, policy);
+  const classified = classifyTarget(observation, workspaceRoot, action, policy);
 
   const check: CanonicalPathCheck = {
     projectId: project.projectId,
     requestedPath: target.requestedPath,
-    ...(classified.canonicalPath === undefined ? {} : { canonicalPath: classified.canonicalPath }),
+    // A canonical path outside the workspace is never shown: it would map the filesystem for the caller.
+    ...(classified.insideWorkspace && classified.canonicalPath !== undefined
+      ? { canonicalPath: classified.canonicalPath }
+      : {}),
     workspaceRoot,
     insideWorkspace: classified.insideWorkspace,
     symlink: classified.symlink,
     accessibility: classified.accessibility,
-    evidence: evidence(classified.accessibility === "unknown" ? "unknown" : "verified"),
+    evidence: evidence(classified.reason === "scope_unverified" ? "unknown" : "verified"),
   };
-  const verdict = decideForTarget(classified, target.action);
-  return { ...applyApproval(deps, target, check, verdict), check };
+  if (
+    classified.canonicalPath !== undefined &&
+    isInsideDataDir(policy, classified.canonicalPath, resolveProtectedLocations(deps))
+  ) {
+    return {
+      decision: "blocked",
+      reason: "target_forbidden",
+      code: PROJECT_ERRORS.PROJECT_WORKSPACE_FORBIDDEN,
+      check,
+    };
+  }
+  const verdict = decideForTarget(classified, action);
+  return { ...applyApproval(deps, target, action, classified.canonicalPath, check.workspaceRoot, verdict), check };
 }
 
 function applyApproval(
   deps: WorkspaceGuardDeps,
   target: WorkspaceActionTarget,
-  check: CanonicalPathCheck,
+  action: WorkspaceAction,
+  canonicalTarget: string | undefined,
+  workspaceRoot: string,
   verdict: GuardVerdict,
 ): GuardVerdict {
-  if (verdict.decision !== "approval_required" || check.canonicalPath === undefined) return verdict;
+  if (verdict.decision !== "approval_required" || canonicalTarget === undefined) return verdict;
   const decision = deps.approvalGate.evaluate({
     projectId: target.projectId,
-    action: target.action,
-    canonicalTarget: check.canonicalPath,
-    workspaceRoot: check.workspaceRoot,
+    action,
+    canonicalTarget,
+    workspaceRoot,
     ...(target.runId === undefined ? {} : { runId: target.runId }),
     ...(target.agentId === undefined ? {} : { agentId: target.agentId }),
     cause: verdict.reason === "outside_scope" ? "outside_scope" : "destructive_action",
