@@ -12,6 +12,7 @@ export const APPROVAL_DENY = "approval.deny";
 export const APPROVAL_CANCEL = "approval.cancel";
 
 export const APPROVALS_PATH = "/api/approvals";
+export const AUDIT_PATH = "/api/audit";
 
 /** Owner `source` of MOD-09 domain events and of the evidence the approval owner itself recorded. */
 export const APPROVAL_EVENT_SOURCE = "permissions-approval";
@@ -27,6 +28,8 @@ export const APPROVAL_REASON_MAX_LENGTH = 500;
 export const APPROVAL_COMMENT_MAX_LENGTH = 500;
 export const APPROVAL_LIST_DEFAULT_LIMIT = 50;
 export const APPROVAL_LIST_MAX_LIMIT = 200;
+export const AUDIT_LIST_DEFAULT_LIMIT = 50;
+export const AUDIT_LIST_MAX_LIMIT = 200;
 
 export const APPROVAL_LIFECYCLES = ["pending", "approved", "denied", "expired", "cancelled"] as const;
 export const approvalLifecycleSchema = z.enum(APPROVAL_LIFECYCLES);
@@ -87,6 +90,9 @@ export const AUDIT_KINDS = [
   "permission_denied",
   "permission_unknown",
   "run_policy_blocked",
+  "grant_created",
+  "grant_promoted",
+  "grant_revoked",
 ] as const;
 export const auditKindSchema = z.enum(AUDIT_KINDS);
 export type AuditKind = z.infer<typeof auditKindSchema>;
@@ -117,6 +123,11 @@ export const requestApprovalPayloadSchema = z.strictObject({
   runId: idSchema.optional(),
   sessionId: idSchema.optional(),
   reason: textSchema(APPROVAL_REASON_MAX_LENGTH).optional(),
+  /**
+   * After the user denied exactly this request, asking again is refused (`APPROVAL_DENIED`) unless the user
+   * explicitly sets this flag: only a deliberate human re-ask opens a new request (it keeps `supersedesApprovalId`).
+   */
+  reAsk: z.boolean().optional(),
 });
 export type RequestApprovalPayload = z.infer<typeof requestApprovalPayloadSchema>;
 
@@ -157,6 +168,8 @@ export const approvalRequestSchema = z.strictObject({
   usableUntil: z.iso.datetime().optional(),
   /** Present once the approved action was authorized to run (single use). */
   consumedAt: z.iso.datetime().optional(),
+  /** Present when the user withdrew an approved, not yet consumed approval (lifecycle is then `cancelled`). */
+  revokedAt: z.iso.datetime().optional(),
   supersedesApprovalId: idSchema.optional(),
   evidence: z.array(evidenceRefSchema),
   correlationId: idSchema,
@@ -174,6 +187,12 @@ export const auditRecordSchema = z.strictObject({
   requestedAction: z.string().optional(),
   target: z.string().optional(),
   scope: z.string().optional(),
+  /** The workspace grant a `permission_change` record is about. */
+  grantId: z.string().optional(),
+  /** The agent a permission decision or approval is about, when there is one. */
+  agentId: z.string().optional(),
+  /** Previous/new lifecycle and canonical root of a grant change; never anything else. */
+  detail: z.record(z.string(), z.string().nullable()).optional(),
   outcome: z.literal("recorded"),
   reasonCode: z.string().optional(),
   occurredAt: z.iso.datetime(),
@@ -183,6 +202,28 @@ export const auditRecordSchema = z.strictObject({
   correlationId: idSchema,
 });
 export type AuditRecord = z.infer<typeof auditRecordSchema>;
+
+const decimal = (max: number) =>
+  z
+    .string()
+    .regex(/^\d{1,15}$/)
+    .transform(Number)
+    .pipe(z.number().int().min(0).max(max));
+
+export const auditListQuerySchema = z.strictObject({
+  projectId: idSchema.optional(),
+  category: auditCategorySchema.optional(),
+  limit: decimal(AUDIT_LIST_MAX_LIMIT).pipe(z.number().min(1)).optional(),
+  cursor: decimal(Number.MAX_SAFE_INTEGER).optional(),
+});
+export type AuditListQuery = z.infer<typeof auditListQuerySchema>;
+
+/** Newest first; `nextCursor` is the seq of the last returned record, pass it back as `cursor`. */
+export const auditListSchema = z.strictObject({
+  records: z.array(auditRecordSchema),
+  nextCursor: z.string().optional(),
+});
+export type AuditList = z.infer<typeof auditListSchema>;
 
 export const approvalDetailSchema = z.strictObject({
   approval: approvalRequestSchema,
@@ -221,13 +262,6 @@ export const requestApprovalDataSchema = z.strictObject({
   approval: approvalRequestSchema.optional(),
 });
 export type RequestApprovalData = z.infer<typeof requestApprovalDataSchema>;
-
-const decimal = (max: number) =>
-  z
-    .string()
-    .regex(/^\d{1,15}$/)
-    .transform(Number)
-    .pipe(z.number().int().min(0).max(max));
 
 export const listApprovalsQuerySchema = z.strictObject({
   lifecycle: approvalLifecycleSchema.optional(),

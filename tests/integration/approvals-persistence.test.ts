@@ -33,6 +33,7 @@ function seedApproval(e: ApprovalEnv, overrides: Partial<Parameters<typeof inser
     target: "/t",
     scope: "/s",
     bindingHash: randomUUID().replaceAll("-", "").repeat(2),
+    grantId: randomUUID(),
     reason: "r",
     consequences: [],
     requestedBy: "application",
@@ -91,7 +92,7 @@ describe("database guarantees (migration 8), independent of the application", ()
     expect(rows(e, "SELECT * FROM approvals")).toHaveLength(1);
     expect(rows(e, "SELECT * FROM approval_decisions")).toHaveLength(1);
     expect(rows(e, "SELECT * FROM approval_consumptions")).toHaveLength(1);
-    expect(rows(e, "SELECT * FROM approval_audit")).toHaveLength(1);
+    expect(rows(e, "SELECT * FROM approval_audit WHERE category <> 'permission_change'")).toHaveLength(1);
   });
 
   it("an approval has at most one decision, whatever it was", async () => {
@@ -276,7 +277,10 @@ describe("restart", () => {
       // Pending stays pending (still decidable by the user); the approved one is still only a decision, consumed on enforce.
       expect((await env.detail(pending.approvalId)).body).toMatchObject({ ok: true, data: { approval: { lifecycle: "pending" } } });
       expect(env.enforce({ action: "destructive", requestedPath: path.join("src", "b.txt") })).toMatchObject({ kind: "granted" });
-      expect(env.enforce({ action: "destructive", requestedPath: path.join("src", "c.txt") }).kind).toBe("approval");
+      expect(env.enforce({ action: "destructive", requestedPath: path.join("src", "c.txt") })).toMatchObject({
+        kind: "refused",
+        code: "APPROVAL_DENIED",
+      });
     } finally {
       await (env === undefined ? Promise.resolve() : cleanup(env));
       env = undefined;

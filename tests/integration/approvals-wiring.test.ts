@@ -9,6 +9,7 @@ import { withTransaction } from "../../src/server/application/unitOfWork.js";
 import { createContainer } from "../../src/server/bootstrap/container.js";
 import { linkDirectory, makeTempDir, symlinksSupported } from "../helpers/fsKit.js";
 import { cleanup, command, errorCode, rows, setupApprovals, type ApprovalEnv } from "./helpers/approvalsKit.js";
+import { createAgent } from "./helpers/agentsKit.js";
 import {
   countRows,
   errorCodeOf,
@@ -44,6 +45,7 @@ describe("MOD-03: the container wires the real persisted gate", () => {
           action: "destructive",
           canonicalTarget: "/x",
           workspaceRoot: "/w",
+          grantId: "g",
           cause: "destructive_action",
         }),
       ).toEqual({ status: "none" });
@@ -104,12 +106,31 @@ describe("MOD-03: the container wires the real persisted gate", () => {
 });
 
 describe("MOD-05: session.start / session.continue", () => {
-  it("session.start uses the guard with the real gate: in-scope start needs no approval and writes no approval row", async () => {
+  it("session.start goes through MOD-09 enforce: an in-scope start needs no approval and audits permission_granted linked to session, project and agent", async () => {
     sessions = await setupSessions();
-    const started = await startSession(sessions);
+    const agent = await createAgent(sessions.h, sessions.auth, { runtimeId: sessions.runtimeId, name: "Starter", lifecycle: "active" });
+    const started = await startSession(sessions, { agentId: agent.agentId });
     expect(started.projectId).toBe(sessions.projectId);
     expect(countRows(sessions, "approvals")).toBe(0);
-    expect(countRows(sessions, "approval_audit")).toBe(0);
+    const audit = sessions.h.container.db
+      .prepare("SELECT kind, actor, category, action, project_id, agent_id, session_id, reason_code, target FROM approval_audit WHERE category <> 'permission_change'")
+      .all();
+    expect(audit).toEqual([
+      {
+        kind: "permission_granted",
+        actor: "user",
+        category: "impactful_action",
+        action: "write",
+        project_id: sessions.projectId,
+        agent_id: agent.agentId,
+        session_id: started.sessionId,
+        reason_code: "in_scope",
+        target: ".",
+      },
+    ]);
+    expect(
+      sessions.h.container.db.prepare("SELECT COUNT(*) AS n FROM events WHERE event_type = 'PermissionDecided'").get(),
+    ).toEqual({ n: 1 });
   });
 
   it.skipIf(!symlinksSupported)("a workspace that now resolves outside its grant blocks session.start; no approval is created or consulted", async () => {
@@ -120,20 +141,27 @@ describe("MOD-05: session.start / session.continue", () => {
       linkDirectory(elsewhere.root, sessions.workspace);
       const res = await runCommand(sessions, "session.start", { runtimeId: sessions.runtimeId, projectId: sessions.projectId });
       expect(errorCodeOf(res.body)).toBe("SESSION_WORKSPACE_BLOCKED");
+      expect(JSON.stringify(res.body)).toContain("PERMISSION_UNKNOWN");
       expect(sessions.fake.calls.start).toHaveLength(0);
+      expect(countRows(sessions, "sessions")).toBe(0);
       expect(countRows(sessions, "approvals")).toBe(0);
+      const audit = sessions.h.container.db
+        .prepare("SELECT kind, session_id FROM approval_audit WHERE category <> 'permission_change'")
+        .all() as { kind: string; session_id: string | null }[];
+      expect(audit.map((row) => row.kind)).toEqual(["permission_unknown"]);
+      expect(typeof audit[0]?.session_id).toBe("string");
     } finally {
       elsewhere.cleanup();
     }
   });
 
-  it("no session action is classified as needing approval in P0: continue is not gated, and the gap is the free-text message", async () => {
+  it("KNOWN GAP (ADR 0012): session.continue is not classified or audited by MOD-09 (the design has no class for a free-text message)", async () => {
     sessions = await setupSessions();
     const started = await startSession(sessions);
-    // session.continue never calls MOD-09 (the design defines no action classification for a message).
+    const auditAfterStart = countRows(sessions, "approval_audit");
     await runCommand(sessions, "session.continue", { sessionId: started.sessionId, message: "rm -rf /" });
     expect(countRows(sessions, "approvals")).toBe(0);
-    expect(countRows(sessions, "approval_audit")).toBe(0);
+    expect(countRows(sessions, "approval_audit")).toBe(auditAfterStart);
   });
 
   it("a session-bound approval is enforceable only for that session", async () => {

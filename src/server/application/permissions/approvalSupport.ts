@@ -57,6 +57,7 @@ export type AuditInput = {
   reasonCode?: string | undefined;
   runId?: string | undefined;
   sessionId?: string | undefined;
+  agentId?: string | undefined;
   /** Use this id for the audit record (a permission decision uses it as its decisionId). */
   auditId?: string | undefined;
 };
@@ -167,6 +168,7 @@ export function toApprovalDto(stored: StoredApproval, evidence: EvidenceRef[]): 
     ...(stored.decidedAt === null ? {} : { decidedAt: stored.decidedAt }),
     ...(stored.usableUntil === null ? {} : { usableUntil: stored.usableUntil }),
     ...(stored.consumedAt === null ? {} : { consumedAt: stored.consumedAt }),
+    ...(stored.revokedAt === null ? {} : { revokedAt: stored.revokedAt }),
     ...(stored.supersedesApprovalId === null ? {} : { supersedesApprovalId: stored.supersedesApprovalId }),
     evidence,
     correlationId: stored.correlationId,
@@ -179,12 +181,15 @@ export function toAuditDto(stored: StoredAudit): AuditRecord {
     actor: stored.actor,
     action: stored.category,
     kind: stored.kind,
-    entityId: stored.approvalId ?? stored.projectId ?? stored.auditId,
+    entityId: stored.approvalId ?? stored.grantId ?? stored.projectId ?? stored.auditId,
     ...(stored.approvalId === undefined ? {} : { approvalId: stored.approvalId }),
     ...(stored.projectId === undefined ? {} : { projectId: stored.projectId }),
     ...(stored.action === undefined ? {} : { requestedAction: stored.action }),
     ...(stored.target === undefined ? {} : { target: stored.target }),
     ...(stored.scope === undefined ? {} : { scope: stored.scope }),
+    ...(stored.grantId === undefined ? {} : { grantId: stored.grantId }),
+    ...(stored.agentId === undefined ? {} : { agentId: stored.agentId }),
+    ...(stored.detail === undefined ? {} : { detail: stored.detail }),
     outcome: "recorded",
     ...(stored.reasonCode === undefined ? {} : { reasonCode: stored.reasonCode }),
     occurredAt: stored.occurredAt,

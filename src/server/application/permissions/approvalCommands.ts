@@ -13,8 +13,13 @@ import {
   type ApprovalRequest,
   type RequestApprovalData,
 } from "../../../shared/contracts/index.js";
-import { addMs, isOverdue } from "../../domain/permissions/lifecycle.js";
-import { findApproval, insertDecision, type StoredApproval } from "../../infrastructure/sqlite/approvalRepository.js";
+import { addMs, isOverdue, isUsable } from "../../domain/permissions/lifecycle.js";
+import {
+  findApproval,
+  insertDecision,
+  insertRevocation,
+  type StoredApproval,
+} from "../../infrastructure/sqlite/approvalRepository.js";
 import { getLiveGrant, getProject } from "../../infrastructure/sqlite/projectRepository.js";
 import { defineCommand, type Command, type CommandFailure, type CommandOutcome } from "../commands.js";
 import type { Tx } from "../unitOfWork.js";
@@ -95,6 +100,7 @@ function decide(tx: Tx, ctx: OwnerContext, approval: StoredApproval, decision: D
       reasonCode: decision.reasonCode,
       runId: approval.runId ?? undefined,
       sessionId: approval.sessionId ?? undefined,
+      agentId: approval.agentId ?? undefined,
     },
     event: {
       entityType: "approval",
@@ -142,12 +148,79 @@ function notDecidable(approval: StoredApproval, bindingHash: string): CommandFai
   }
 }
 
-/** The grant the approval was bound to must still be the live, granted one of an active project. */
+/**
+ * The grant the approval was bound to must still be THE live, granted grant of an active project: same grant
+ * id, not only the same root (a grant revoked and re-issued for the same root is another grant), and an
+ * approval without a grant id (written before migration 9) never holds.
+ */
 function scopeStillHolds(tx: Tx, approval: StoredApproval): boolean {
   const project = getProject(tx.db, approval.projectId);
   if (project === undefined || project.lifecycle === "archived") return false;
   const grant = getLiveGrant(tx.db, approval.projectId);
-  return grant !== undefined && grant.lifecycle === "granted" && grant.canonicalWorkspaceRoot === approval.scope;
+  return (
+    grant !== undefined &&
+    approval.grantId !== null &&
+    grant.grantId === approval.grantId &&
+    grant.lifecycle === "granted" &&
+    grant.canonicalWorkspaceRoot === approval.scope
+  );
+}
+
+/**
+ * The user withdraws an approval they approved but that no action has used yet. Lifecycle becomes `cancelled`
+ * (a revocation row plus an audit record; nothing is deleted); an approval already consumed cannot be
+ * withdrawn, and one whose usable window ended has nothing left to withdraw.
+ */
+function revokeApproved(tx: Tx, ctx: OwnerContext, approval: StoredApproval): CommandFailure | ApprovalRequest {
+  if (approval.consumedAt !== null) {
+    return approvalFailure(
+      APPROVAL_ERROR_CODES.alreadyDecided,
+      "The approval was already used by an action; it cannot be withdrawn",
+      approval.approvalId,
+    );
+  }
+  if (!isUsable(approval, ctx.now())) {
+    return approvalFailure(
+      APPROVAL_ERROR_CODES.expired,
+      "The approval is no longer usable; there is nothing to withdraw",
+      approval.approvalId,
+    );
+  }
+  const persisted = persistWithAudit(tx, ctx, {
+    write: () => {
+      insertRevocation(tx.db, { approvalId: approval.approvalId, revokedAt: ctx.now(), correlationId: ctx.correlationId });
+    },
+    audit: {
+      actor: USER_ACTOR,
+      category: "approval",
+      kind: "approval_cancelled",
+      approvalId: approval.approvalId,
+      projectId: approval.projectId,
+      action: approval.action,
+      target: approval.target,
+      scope: approval.scope,
+      reasonCode: "approved_withdrawn",
+      runId: approval.runId ?? undefined,
+      sessionId: approval.sessionId ?? undefined,
+      agentId: approval.agentId ?? undefined,
+    },
+    event: {
+      entityType: "approval",
+      entityId: approval.approvalId,
+      eventType: APPROVAL_EVENT_TYPES.cancelled,
+      payload: {
+        approvalId: approval.approvalId,
+        projectId: approval.projectId,
+        lifecycle: "cancelled",
+        withdrawn: true,
+        ...(approval.runId === null ? {} : { runId: approval.runId }),
+      },
+    },
+  });
+  if (!persisted.ok) return persistenceFailure(persisted.stage, approval.approvalId);
+  const stored = findApproval(tx.db, approval.approvalId);
+  if (stored === undefined) throw new Error("approval vanished inside its own transaction");
+  return toApprovalDto(stored, [persisted.evidence]);
 }
 
 /**
@@ -252,6 +325,11 @@ export function createApprovalCommands(service: ApprovalCommandDeps): Command[] 
     name: APPROVAL_CANCEL,
     payloadSchema: decideApprovalPayloadSchema,
     handler: (tx, payload, ctx): CommandOutcome<ApprovalRequest> => {
+      const existing = findApproval(tx.db, payload.approvalId);
+      if (existing?.lifecycle === "approved" && existing.bindingHash === payload.bindingHash) {
+        const withdrawn = revokeApproved(tx, ctx, existing);
+        return isFailure(withdrawn) ? withdrawn : { data: withdrawn, evidence: withdrawn.evidence };
+      }
       const approval = loadDecidable(tx, ctx, payload);
       if (!isStored(approval)) return approval;
       const decided = decide(tx, ctx, approval, { outcome: "cancelled", actor: USER_ACTOR, reasonCode: "user_cancelled" });

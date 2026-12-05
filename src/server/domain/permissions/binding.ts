@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { WorkspaceAction } from "../../../shared/contracts/index.js";
 
-/** The exact binding of an approval (design MOD-09 §4): agent, action, canonical target, scope, run. */
+/** The exact binding of an approval (design MOD-09 §4): agent, action, canonical target, scope, grant, run. */
 export type ApprovalBinding = {
   projectId: string;
   action: WorkspaceAction;
@@ -9,12 +9,14 @@ export type ApprovalBinding = {
   target: string;
   /** Canonical workspace root. */
   scope: string;
+  /** The live workspace grant the approval was requested under (a re-issued grant is a different grant). */
+  grantId: string;
   agentId?: string | undefined;
   runId?: string | undefined;
   sessionId?: string | undefined;
 };
 
-const BINDING_VERSION = "agent-os/approval-binding/v1";
+const BINDING_VERSION = "agent-os/approval-binding/v2";
 
 /**
  * sha256 (hex) over a fixed-order tuple. JSON encoding keeps field boundaries unambiguous (a path
@@ -29,6 +31,7 @@ export function bindingHashOf(binding: ApprovalBinding): string {
     binding.action,
     binding.target,
     binding.scope,
+    binding.grantId,
     binding.runId ?? null,
     binding.sessionId ?? null,
   ];

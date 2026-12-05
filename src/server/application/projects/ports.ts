@@ -9,6 +9,8 @@ export type ApprovalRequest = {
   /** Canonical target (verified filesystem evidence), never the requested spelling. */
   canonicalTarget: string;
   workspaceRoot: string;
+  /** The live grant the check ran under; an approval for another (revoked and re-issued) grant never applies. */
+  grantId: string;
   runId?: string;
   agentId?: string;
   /** Additive: a caller that acts for one session binds the approval to it. */
@@ -28,7 +30,15 @@ export type ApprovalDecision =
   | { status: "denied"; approvalId: string };
 
 /**
- * Port to MOD-09 (`application/permissions/approvalGate.ts`). MOD-09 owns approval persistence and decisions;
+ * Port to MOD-09 (`application/permissions/approvalGate.ts`).
+ *
+ * Principle (review C2/L6): this peek can answer `approved` any number of times, so it is NOT an enforcement
+ * point. The raw guard (`checkWorkspaceAccess`) may only be called by the modules listed in
+ * tests/unit/server/guardUsage.test.ts (today: the guard itself and MOD-09's authorization service). Every
+ * module that acts on the workspace (sessions, runs, tools) must call MOD-09's `enforce`, which audits the
+ * decision and consumes an approval once.
+ *
+ * MOD-09 owns approval persistence and decisions;
  * MOD-03 only asks whether an exact, already decided approval covers this request. Must be synchronous and
  * side-effect free from MOD-03's point of view: it is a peek, and it never consumes an approval (executors
  * consume through MOD-09's `enforce`).

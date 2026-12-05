@@ -30,11 +30,13 @@ export type WorkspaceGuard = {
 };
 
 /**
- * Guard MOD-05/07/14 call before any file or process action in a project's workspace
- * (design MOD-03 §4). Read-only: it rechecks the real filesystem on every call, records nothing
- * and executes nothing. `allow` is returned only when scope, existence, permission and symlinks are
- * positively established and the action is a normal in-scope read/write/create, or when MOD-09
- * reports an approved decision for the exact request. Unknown is never `allow`.
+ * Guard behind MOD-09's `enforce` for any file or process action in a project's workspace
+ * (design MOD-03 §4). Other modules must NOT call it directly: it audits nothing and an approved decision
+ * can be peeked repeatedly; they call MOD-09 `enforce` (see tests/unit/server/guardUsage.test.ts).
+ * Read-only: it rechecks the real filesystem on every call, records nothing and executes nothing.
+ * `allow` is returned only when scope, existence, permission and symlinks are positively established
+ * and the action is a normal in-scope read/write/create, or when MOD-09 reports an approved decision
+ * for the exact request. Unknown is never `allow`.
  */
 export function checkWorkspaceAccess(deps: WorkspaceGuardDeps, target: WorkspaceActionTarget): WorkspaceGuardResult {
   const now = (deps.now ?? (() => new Date().toISOString()))();
@@ -142,7 +144,8 @@ export function checkWorkspaceAccess(deps: WorkspaceGuardDeps, target: Workspace
     };
   }
   const verdict = decideForTarget(classified, action);
-  return { ...applyApproval(deps, target, action, classified.canonicalPath, check.workspaceRoot, verdict), check };
+  const scope = { workspaceRoot: check.workspaceRoot, grantId: grant.grantId };
+  return { ...applyApproval(deps, target, action, classified.canonicalPath, scope, verdict), check };
 }
 
 function applyApproval(
@@ -150,7 +153,7 @@ function applyApproval(
   target: WorkspaceActionTarget,
   action: WorkspaceAction,
   canonicalTarget: string | undefined,
-  workspaceRoot: string,
+  scope: { workspaceRoot: string; grantId: string },
   verdict: GuardVerdict,
 ): GuardVerdict {
   if (verdict.decision !== "approval_required" || canonicalTarget === undefined) return verdict;
@@ -158,7 +161,8 @@ function applyApproval(
     projectId: target.projectId,
     action,
     canonicalTarget,
-    workspaceRoot,
+    workspaceRoot: scope.workspaceRoot,
+    grantId: scope.grantId,
     ...(target.runId === undefined ? {} : { runId: target.runId }),
     ...(target.agentId === undefined ? {} : { agentId: target.agentId }),
     cause: verdict.reason === "outside_scope" ? "outside_scope" : "destructive_action",

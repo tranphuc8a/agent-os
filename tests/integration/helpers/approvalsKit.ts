@@ -166,4 +166,11 @@ export function cleanup(env: ApprovalEnv): Promise<void> {
 export const rows = <T>(env: ApprovalEnv, sql: string, ...params: unknown[]): T[] =>
   env.h.container.db.prepare(sql).all(...params) as T[];
 
+/** The id of the project's live (granted) workspace grant. */
+export const liveGrantId = (env: ApprovalEnv): string => {
+  const row = rows<{ grant_id: string }>(env, "SELECT grant_id FROM workspace_grants WHERE lifecycle = 'granted'")[0];
+  if (row === undefined) throw new Error("no live grant");
+  return row.grant_id;
+};
+
 export const errorCode = (body: ApiResult<unknown>): string | undefined => (body.ok ? undefined : body.error.code);

@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
 import {
+  APPROVAL_ERROR_CODES,
   APPROVAL_EVENT_TYPES,
   APPROVAL_PENDING_MAX,
   APPROVAL_PENDING_TTL_MS,
   type ApprovalCause,
   type AuditCategory,
+  type CanonicalPathCheck,
   type EvidenceRef,
   type PermissionDecision,
   type PermissionLifecycle,
@@ -48,14 +50,38 @@ export type AuthorizationDeps = {
 };
 
 /** What one authorization check is about. The canonical target and the scope are derived, never supplied. */
-export type AuthorizeInput = RequestApprovalPayload & { requestedBy?: string };
+export type AuthorizeInput = RequestApprovalPayload & {
+  requestedBy?: string;
+  /**
+   * Internal, never from a browser payload: the session an action is about to create. It only labels the
+   * audit record; it is not part of any approval binding (the session does not exist yet).
+   */
+  auditSessionId?: string;
+};
 
-/** Overdue pending requests are recorded as `expired` in batches of this size. */
+/** Overdue pending requests are recorded as `expired` in batches of this size, repeated until none is left. */
 const SWEEP_BATCH = 100;
+
+/** How one authorization call may use approvals. */
+type AuthorizeOptions = {
+  /** `enforce`: an approved approval is consumed (single use). `request`: it is only reported. */
+  consume: boolean;
+  /** Only an explicit human re-ask (`approval.request` with `reAsk`) may open a new request after a denial. */
+  reAsk: boolean;
+  /** false: an action that needs approval is refused (APPROVAL_REQUIRED); no approval is requested or consumed. */
+  approvals: boolean;
+};
 
 export type AuthorizationOutcome =
   /** No approval needed (in-scope normal action), or an approved approval was consumed (`consumed`). */
-  | { kind: "granted"; decision: PermissionDecision; evidence: EvidenceRef[]; consumed?: StoredApproval }
+  | {
+      kind: "granted";
+      decision: PermissionDecision;
+      evidence: EvidenceRef[];
+      consumed?: StoredApproval;
+      /** The guard's evidence for this check (canonical target and workspace root). */
+      check?: CanonicalPathCheck;
+    }
   /** An approval is needed: `approval` is the pending request (new or existing) or, for `request`, the approved one. */
   | { kind: "approval"; decision: PermissionDecision; approval: StoredApproval; created: boolean; evidence: EvidenceRef[] }
   /** Blocked: the action must not run. */
@@ -109,43 +135,55 @@ function decisionOf(
   };
 }
 
-/** Moves every overdue pending request to `expired` (actor system). Returns how many were recorded. */
+/**
+ * Moves every overdue pending request to `expired` (actor system) and returns how many were recorded.
+ * It repeats until none is left (or a whole batch failed to persist), so a backlog of more than one batch
+ * can never leave an overdue request standing in the way of a new request for its binding.
+ */
 function expireOverdueAt(tx: Tx, ctx: OwnerContext): number {
   let recorded = 0;
-  for (const approval of listOverduePending(tx.db, ctx.now(), SWEEP_BATCH)) {
-    const outcome = persistWithAudit(tx, ctx, {
-      write: () => {
-        insertDecision(tx.db, {
-          approvalId: approval.approvalId,
-          outcome: "expired",
+  for (;;) {
+    const batch = listOverduePending(tx.db, ctx.now(), SWEEP_BATCH);
+    if (batch.length === 0) break;
+    let recordedInBatch = 0;
+    for (const approval of batch) {
+      const outcome = persistWithAudit(tx, ctx, {
+        write: () => {
+          insertDecision(tx.db, {
+            approvalId: approval.approvalId,
+            outcome: "expired",
+            actor: SYSTEM_ACTOR,
+            reasonCode: "pending_ttl_elapsed",
+            correlationId: ctx.correlationId,
+            decidedAt: ctx.now(),
+          });
+        },
+        audit: {
           actor: SYSTEM_ACTOR,
+          category: "approval",
+          kind: "approval_expired",
+          approvalId: approval.approvalId,
+          projectId: approval.projectId,
+          action: approval.action,
+          target: approval.target,
+          scope: approval.scope,
           reasonCode: "pending_ttl_elapsed",
-          correlationId: ctx.correlationId,
-          decidedAt: ctx.now(),
-        });
-      },
-      audit: {
-        actor: SYSTEM_ACTOR,
-        category: "approval",
-        kind: "approval_expired",
-        approvalId: approval.approvalId,
-        projectId: approval.projectId,
-        action: approval.action,
-        target: approval.target,
-        scope: approval.scope,
-        reasonCode: "pending_ttl_elapsed",
-        runId: approval.runId ?? undefined,
-        sessionId: approval.sessionId ?? undefined,
-      },
-      event: {
-        entityType: "approval",
-        entityId: approval.approvalId,
-        eventType: APPROVAL_EVENT_TYPES.expired,
-        payload: { approvalId: approval.approvalId, projectId: approval.projectId, lifecycle: "expired" },
-      },
-    });
-    // A failure leaves the request pending (and overdue): it is still never usable, and the next sweep retries.
-    if (outcome.ok) recorded += 1;
+          runId: approval.runId ?? undefined,
+          sessionId: approval.sessionId ?? undefined,
+          agentId: approval.agentId ?? undefined,
+        },
+        event: {
+          entityType: "approval",
+          entityId: approval.approvalId,
+          eventType: APPROVAL_EVENT_TYPES.expired,
+          payload: { approvalId: approval.approvalId, projectId: approval.projectId, lifecycle: "expired" },
+        },
+      });
+      // A failure leaves the request pending (and overdue): it is still never usable, and the next sweep retries.
+      if (outcome.ok) recordedInBatch += 1;
+    }
+    recorded += recordedInBatch;
+    if (recordedInBatch === 0) break;
   }
   return recorded;
 }
@@ -183,7 +221,7 @@ function authorize(
   tx: Tx,
   ctx: OwnerContext,
   input: AuthorizeInput,
-  options: { consume: boolean },
+  options: AuthorizeOptions,
 ): AuthorizationOutcome {
   const invalid = linkCheck(tx, input);
   if (invalid !== undefined) return invalid;
@@ -202,7 +240,14 @@ function authorize(
 
   // The guard consulted the gate: the target is verified and the action needs (or has) an approval.
   if (asked.request !== undefined && asked.decision !== undefined) {
-    return withApproval(deps, tx, ctx, input, { request: asked.request, decision: asked.decision, actor, now }, options);
+    return withApproval(
+      deps,
+      tx,
+      ctx,
+      input,
+      { request: asked.request, decision: asked.decision, actor, now, check: result.check },
+      options,
+    );
   }
 
   const verdict = verdictOf(result);
@@ -213,6 +258,7 @@ function authorize(
       kind: "permission_granted",
       category: "impactful_action",
       actor,
+      check: result.check,
     });
   }
   if (verdict.lifecycle === "approval_required") {
@@ -241,12 +287,14 @@ function recordPermission(
   ctx: OwnerContext,
   input: AuthorizeInput,
   details: {
-    lifecycle: "granted" | "denied" | "unknown";
+    lifecycle: "granted" | "denied" | "unknown" | "approval_required";
     reason: string;
     kind: "permission_granted" | "permission_denied" | "permission_unknown";
     category: AuditCategory;
     actor: string;
     code?: string;
+    message?: string;
+    check?: CanonicalPathCheck;
   },
 ): AuthorizationOutcome {
   const decisionId = randomUUID();
@@ -264,7 +312,8 @@ function recordPermission(
       target: input.requestedPath,
       reasonCode: details.reason,
       runId: input.runId,
-      sessionId: input.sessionId,
+      sessionId: input.sessionId ?? input.auditSessionId,
+      agentId: input.agentId,
     },
     event: {
       entityType: "permission",
@@ -283,16 +332,22 @@ function recordPermission(
   if (!persisted.ok) return { kind: "persistence", stage: persisted.stage };
   const decision = decisionOf(input, details.lifecycle, details.reason, decisionId, now);
   if (details.lifecycle === "granted") {
-    return { kind: "granted", decision, evidence: [persisted.evidence] };
+    return {
+      kind: "granted",
+      decision,
+      evidence: [persisted.evidence],
+      ...(details.check === undefined ? {} : { check: details.check }),
+    };
   }
   return {
     kind: "refused",
     decision,
     code: details.code ?? "PERMISSION_DENIED",
     message:
-      details.lifecycle === "unknown"
+      details.message ??
+      (details.lifecycle === "unknown"
         ? "The permission could not be established; the action is blocked"
-        : "The action is not permitted",
+        : "The action is not permitted"),
     evidence: [persisted.evidence],
   };
 }
@@ -302,8 +357,8 @@ function withApproval(
   tx: Tx,
   ctx: OwnerContext,
   input: AuthorizeInput,
-  seen: { request: GateRequest; decision: ApprovalDecision; actor: string; now: string },
-  options: { consume: boolean },
+  seen: { request: GateRequest; decision: ApprovalDecision; actor: string; now: string; check: CanonicalPathCheck },
+  options: AuthorizeOptions,
 ): AuthorizationOutcome {
   const { request, decision, actor, now } = seen;
   const existingOf = (approvalId: string): StoredApproval => {
@@ -311,6 +366,18 @@ function withApproval(
     if (stored === undefined) throw new Error("approval vanished inside its own transaction");
     return stored;
   };
+
+  if (!options.approvals) {
+    return recordPermission(tx, ctx, input, {
+      lifecycle: "approval_required",
+      reason: request.cause,
+      kind: "permission_denied",
+      category: "denial",
+      actor,
+      code: APPROVAL_ERROR_CODES.approvalRequired,
+      message: "This action needs an approval, which this operation never requests; it is blocked",
+    });
+  }
 
   if (decision.status === "pending") {
     const approval = existingOf(decision.approvalId);
@@ -349,6 +416,7 @@ function withApproval(
         scope: approval.scope,
         runId: approval.runId ?? undefined,
         sessionId: approval.sessionId ?? undefined,
+        agentId: approval.agentId ?? undefined,
       },
       event: {
         entityType: "approval",
@@ -364,10 +432,25 @@ function withApproval(
       decision: decisionOf(input, "granted", "approval_consumed", approval.approvalId, now),
       evidence: [persisted.evidence],
       consumed,
+      check: seen.check,
     };
   }
 
-  // none | denied: a new pending request for exactly this binding (a denial stays visible as `supersedes`).
+  // The user's latest decision was a denial: nothing the requester does re-opens it (design MOD-09 §7, FR-044).
+  // Only an explicit human re-ask creates a new request, which then points to the denied one.
+  if (decision.status === "denied" && !options.reAsk) {
+    return recordPermission(tx, ctx, input, {
+      lifecycle: "denied",
+      reason: "approval_denied",
+      kind: "permission_denied",
+      category: "denial",
+      actor,
+      code: APPROVAL_ERROR_CODES.denied,
+      message: "The user denied this action; it is not requested again unless the user asks again",
+    });
+  }
+
+  // none (or denied with an explicit human re-ask): a new pending request for exactly this binding.
   if (countPending(tx.db) >= APPROVAL_PENDING_MAX) return { kind: "limit" };
   const cause: ApprovalCause = request.cause;
   const bindingHash = bindingHashOf(bindingOf(request));
@@ -387,6 +470,7 @@ function withApproval(
         target: request.canonicalTarget,
         scope: request.workspaceRoot,
         bindingHash,
+        grantId: request.grantId,
         reason: input.reason ?? defaultReason(cause),
         consequences: knownConsequences(cause),
         supersedesApprovalId: previous?.approvalId,
@@ -408,6 +492,7 @@ function withApproval(
       reasonCode: cause,
       runId: request.runId,
       sessionId: request.sessionId,
+      agentId: request.agentId,
     },
     event: {
       entityType: "approval",
@@ -438,20 +523,27 @@ export type RunPolicyBlock = { kind: "run_policy_not_confirmed"; runId: string; 
 export type EnforceOutcome = AuthorizationOutcome | RunPolicyBlock;
 
 export type AuthorizationService = {
-  /** `approval.request`: creates (or returns) a pending approval; never consumes an approval. */
+  /**
+   * `approval.request`: creates (or returns) a pending approval; never consumes an approval. After the user's
+   * denial it answers `refused` (APPROVAL_DENIED) unless `input.reAsk` is set (an explicit human decision).
+   */
   request(tx: Tx, ctx: OwnerContext, input: AuthorizeInput): AuthorizationOutcome;
   /**
-   * The enforcement call an executor makes right before dispatch (MOD-07 and later): same decision as
-   * `request`, plus the run-policy gate and the single use of an approved approval. Not reachable from HTTP.
+   * The enforcement call an executor makes right before dispatch (MOD-05/07 and later): same decision as
+   * `request`, plus the run-policy gate and the single use of an approved approval. After a denial it answers
+   * `refused` (APPROVAL_DENIED) and never opens a new request. Not reachable from HTTP.
+   * `options.approvals: false` is for operations that must never wait for an approval (session.start): an
+   * action that would need one is refused, and nothing is requested or consumed.
    */
-  enforce(tx: Tx, ctx: OwnerContext, input: AuthorizeInput): EnforceOutcome;
+  enforce(tx: Tx, ctx: OwnerContext, input: AuthorizeInput, options?: { approvals?: boolean }): EnforceOutcome;
   expireOverdue(tx: Tx, ctx: OwnerContext): number;
 };
 
 export function createAuthorizationService(deps: AuthorizationDeps): AuthorizationService {
   return {
-    request: (tx, ctx, input) => authorize(deps, tx, ctx, input, { consume: false }),
-    enforce: (tx, ctx, input): EnforceOutcome => {
+    request: (tx, ctx, input) =>
+      authorize(deps, tx, ctx, input, { consume: false, reAsk: input.reAsk === true, approvals: true }),
+    enforce: (tx, ctx, input, options): EnforceOutcome => {
       if (input.runId !== undefined && deps.runPolicy.statusOf(input.runId) !== "confirmed") {
         const persisted = persistWithAudit(tx, ctx, {
           write: () => undefined,
@@ -476,7 +568,7 @@ export function createAuthorizationService(deps: AuthorizationDeps): Authorizati
         if (!persisted.ok) return { kind: "persistence", stage: persisted.stage };
         return { kind: "run_policy_not_confirmed", runId: input.runId, evidence: [persisted.evidence] };
       }
-      return authorize(deps, tx, ctx, input, { consume: true });
+      return authorize(deps, tx, ctx, input, { consume: true, reAsk: false, approvals: options?.approvals !== false });
     },
     expireOverdue: (tx, ctx) => expireOverdueAt(tx, ctx),
   };

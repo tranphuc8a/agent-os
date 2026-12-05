@@ -73,7 +73,7 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
     const runtimesNeedingReprobe = demoteReadyRuntimesAfterRestart({ db, journal, bus });
     // State rewrite only: sessions that had a live process before the restart cannot be verified any more.
     const runtimeDeps = options.runtime ?? createDefaultRuntimeDeps();
-    const sessions = createSessionModule({ db, journal, bus }, projectDeps, {
+    const sessions = createSessionModule({ db, journal, bus }, approvals.service, {
       ...options.sessions,
       port: options.sessions?.port ?? createDefaultSessionPort({ db, runtime: runtimeDeps }),
     });
