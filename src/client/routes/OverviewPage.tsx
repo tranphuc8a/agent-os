@@ -6,10 +6,11 @@ import {
   LastCheckText,
 } from "../features/connection/ConnectionStatus.js";
 import { DiagnosticsCard } from "../features/diagnostics/DiagnosticsCard.js";
-import type { ConnectionState } from "../features/connection/connectionState.js";
+import { RecentEventsCard } from "../features/events/RecentEventsCard.js";
+import type { ShellContext } from "../app/AppLayout.js";
 
 export function OverviewPage() {
-  const connection = useOutletContext<ConnectionState>();
+  const { connection, stream } = useOutletContext<ShellContext>();
   const placeholders = PAGES.filter((page) => page.placeholder);
 
   return (
@@ -30,6 +31,8 @@ export function OverviewPage() {
       </section>
 
       <DiagnosticsCard />
+
+      <RecentEventsCard stream={stream} />
 
       <section className="card" aria-labelledby="project-heading">
         <h2 id="project-heading">Trạng thái dự án</h2>

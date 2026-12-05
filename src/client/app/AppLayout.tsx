@@ -5,12 +5,24 @@ import {
   LastCheckText,
 } from "../features/connection/ConnectionStatus.js";
 import { useBackendStatus } from "../features/connection/useBackendStatus.js";
+import type { ConnectionState } from "../features/connection/connectionState.js";
+import type { EventStreamSnapshot } from "../features/events/eventStreamController.js";
+import { EventStreamBadge } from "../features/events/EventStreamStatus.js";
+import { useEventStream } from "../features/events/useEventStream.js";
 import { APP_NAME, documentTitleFor, findPageByPath, PAGES } from "./navigation.js";
+
+/** Shared state handed to pages through the router outlet. */
+export type ShellContext = {
+  connection: ConnectionState;
+  stream: EventStreamSnapshot;
+};
 
 const MAIN_ID = "main-content";
 
 export function AppLayout() {
   const connection = useBackendStatus();
+  // The one and only event stream of the app; pages read it through the outlet context.
+  const stream = useEventStream();
   const { pathname } = useLocation();
   const mainRef = useRef<HTMLElement>(null);
   const firstRender = useRef(true);
@@ -30,9 +42,14 @@ export function AppLayout() {
       <a className="skip-link" href={`#${MAIN_ID}`}>Bỏ qua điều hướng, tới nội dung chính</a>
       <header className="shell__header">
         <p className="brand">{APP_NAME}</p>
-        <div className="shell__status">
-          <ConnectionBadge state={connection} />
-          <LastCheckText state={connection} />
+        <div className="shell__statuses">
+          <div className="shell__status">
+            <ConnectionBadge state={connection} />
+            <LastCheckText state={connection} />
+          </div>
+          <div className="shell__status">
+            <EventStreamBadge status={stream.status} />
+          </div>
         </div>
       </header>
       <nav className="shell__nav" aria-label="Điều hướng chính">
@@ -47,7 +64,7 @@ export function AppLayout() {
         </ul>
       </nav>
       <main id={MAIN_ID} className="shell__main" ref={mainRef} tabIndex={-1}>
-        <Outlet context={connection} />
+        <Outlet context={{ connection, stream } satisfies ShellContext} />
       </main>
     </div>
   );
