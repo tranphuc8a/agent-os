@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { executeCommand, type CommandRegistry } from "../application/commands.js";
+import { findCommand } from "../infrastructure/sqlite/commandRepository.js";
 import type { UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { apiRequestSchema } from "../../shared/contracts/index.js";
 import { sendError, statusForCode } from "./errors.js";
@@ -48,7 +49,7 @@ function summarize(prefix: string, issues: readonly z.core.$ZodIssue[]): string 
 export function registerCommandRoutes(app: FastifyInstance, options: CommandRouteOptions): void {
   const { deps, registry, clock } = options;
 
-  app.post<{ Params: { operation: string } }>("/api/commands/:operation", (request, reply) => {
+  app.post<{ Params: { operation: string } }>("/api/commands/:operation", async (request, reply) => {
     reply.header("cache-control", "no-store");
     const { operation } = request.params;
     const command = registry.get(operation);
@@ -71,10 +72,16 @@ export function registerCommandRoutes(app: FastifyInstance, options: CommandRout
     }
 
     try {
+      const { commandId } = envelope.data;
+      // Observations that need async work run before the unit of work; a replay needs none.
+      const prepared =
+        command.prepare === undefined || findCommand(deps.db, commandId) !== undefined
+          ? undefined
+          : await command.prepare(payload.data, { db: deps.db, commandId, correlationId });
       const outcome = executeCommand(
         deps,
         command,
-        { commandId: envelope.data.commandId, correlationId, payload: payload.data },
+        { commandId, correlationId, payload: payload.data, prepared },
         clock,
       );
       reply.header(CORRELATION_HEADER, outcome.correlationId);

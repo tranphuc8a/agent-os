@@ -2,6 +2,8 @@ import os from "node:os";
 import { EventBus } from "../application/eventBus.js";
 import { createDefaultProjectDeps } from "../application/projects/defaults.js";
 import type { ProjectModuleDeps } from "../application/projects/ports.js";
+import { createDefaultRuntimeDeps, type RuntimeModuleDeps } from "../application/runtime/ports.js";
+import { demoteReadyRuntimesAfterRestart } from "../application/runtime/restartRecovery.js";
 import { revalidateProjects, type RevalidationSummary } from "../application/projects/revalidate.js";
 import type { DomainEventBus, UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { openDatabase, type Db } from "../infrastructure/sqlite/database.js";
@@ -18,6 +20,10 @@ export type Container = UnitOfWorkDeps & {
   projectDeps: ProjectModuleDeps;
   /** Outcome of the startup workspace revalidation of every non-archived project (MOD-03). */
   projectRevalidation: RevalidationSummary;
+  /** MOD-01 collaborators (real CLI adapters, host platform, real filesystem). Nothing runs at startup. */
+  runtimeDeps: RuntimeModuleDeps;
+  /** Runtimes that were `ready` before the restart and now need a new probe (state rewrite only, no CLI run). */
+  runtimesNeedingReprobe: number;
   /** Closes the database. Call only after in-flight work has finished (after app.close()). */
   close(): void;
 };
@@ -26,6 +32,8 @@ export type ContainerOptions = {
   onListenerError?: (error: unknown) => void;
   /** MOD-03 collaborators for the startup revalidation; defaults to the real filesystem. Tests only. */
   projects?: ProjectModuleDeps;
+  /** MOD-01 collaborators; defaults to the real CLI adapters. Tests only. */
+  runtime?: RuntimeModuleDeps;
 };
 
 /**
@@ -45,6 +53,7 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       createDefaultProjectDeps(process.platform, { dataDir: config.dataDir, homedir: os.homedir() });
     // Before the server accepts work: a failing project is counted, never fatal.
     const projectRevalidation = revalidateProjects({ db, journal, bus }, projectDeps);
+    const runtimesNeedingReprobe = demoteReadyRuntimesAfterRestart({ db, journal, bus });
     return {
       config,
       db,
@@ -53,6 +62,8 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       schemaVersion: currentVersion,
       projectDeps,
       projectRevalidation,
+      runtimeDeps: options.runtime ?? createDefaultRuntimeDeps(),
+      runtimesNeedingReprobe,
       close: () => {
         if (db.open) db.close();
       },

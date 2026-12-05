@@ -6,6 +6,8 @@ import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
 import type { RuntimeCapabilityReader } from "../application/agents/runtimeCapabilityReader.js";
 import { CommandRegistry } from "../application/commands.js";
 import type { ProjectModuleDeps } from "../application/projects/ports.js";
+import { createDbCapabilityReader } from "../application/runtime/capabilityReader.js";
+import type { RuntimeModuleDeps } from "../application/runtime/ports.js";
 import { createDefaultCommandRegistry } from "../application/systemCommands.js";
 import type { UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { BOOTSTRAP_ENV, resolveBootstrapToken } from "../security/bootstrap.js";
@@ -18,6 +20,7 @@ import { registerEventRoutes, type EventStreamOptions } from "./events.js";
 import { registerGuards } from "./guards.js";
 import { registerHealthRoute } from "./health.js";
 import { registerProjectRoutes } from "./projects.js";
+import { registerRuntimeRoutes } from "./runtimes.js";
 import { registerSessionSecurity } from "./session.js";
 import { registerTaskRoutes } from "./tasks.js";
 
@@ -47,12 +50,12 @@ export type AppOptions = {
    * Persistence (db + journal + bus). When present, POST /api/commands/:operation and the event routes (GET /api/events, /api/events/stream) are served; when
    * absent the app is API-only (health/session) and that route does not exist.
    */
-  container?: UnitOfWorkDeps & { projectDeps?: ProjectModuleDeps };
+  container?: UnitOfWorkDeps & { projectDeps?: ProjectModuleDeps; runtimeDeps?: RuntimeModuleDeps };
   /** Command allow-list. Defaults to the built-in registry; tests inject their own. */
   commands?: CommandRegistry;
   /** Event stream tuning (heartbeat interval, per-client buffer cap, replay batch); tests only. */
   eventStream?: EventStreamOptions;
-  /** MOD-01 capability evidence for agent compatibility checks. Defaults to "unknown for everything". */
+  /** MOD-01 capability evidence for agent compatibility checks. Defaults to the persisted MOD-01 evidence. */
   capabilityReader?: RuntimeCapabilityReader;
 };
 
@@ -131,7 +134,10 @@ export function buildApp({
       deps: { db: container.db, journal: container.journal, bus: container.bus },
       registry:
         commands ??
-        createDefaultCommandRegistry(container.projectDeps === undefined ? {} : { projects: container.projectDeps }),
+        createDefaultCommandRegistry({
+          ...(container.projectDeps === undefined ? {} : { projects: container.projectDeps }),
+          ...(container.runtimeDeps === undefined ? {} : { runtime: container.runtimeDeps }),
+        }),
       clock,
     });
     registerProjectRoutes(app, { db: container.db });
@@ -142,10 +148,11 @@ export function buildApp({
       ...(eventStream === undefined ? {} : { stream: eventStream }),
     });
     registerTaskRoutes(app, { db: container.db });
+    registerRuntimeRoutes(app, { db: container.db, clock });
     registerAgentRoutes(app, {
       db: container.db,
       clock,
-      ...(capabilityReader === undefined ? {} : { capabilityReader }),
+      capabilityReader: capabilityReader ?? createDbCapabilityReader(container.db, clock),
     });
   }
   extraRoutes?.(app);

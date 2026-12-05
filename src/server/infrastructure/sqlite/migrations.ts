@@ -251,4 +251,91 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 6,
+    name: "runtimes_checks_capability_evidence",
+    // runtimes: one row per (kind, path_key); executable_path NULL = "searched, not found" placeholder
+    // (at most one per kind) that a later discovery or registration fills in place.
+    // probe_state = 'authenticated' (last probe: executable runs and login valid; ready/unready then follow
+    // the capability evidence) or the terminal lifecycle that probe produced; NULL = never probed.
+    // runtime_checks and capability_evidence are append-only (RM-007, RM-003/004): newer rows supersede, never edit.
+    sql: `
+CREATE TABLE runtimes (
+  runtime_id           TEXT PRIMARY KEY,
+  kind                 TEXT NOT NULL CHECK (kind IN ('claude-code', 'gemini-cli', 'antigravity-cli')),
+  name                 TEXT NOT NULL,
+  executable_path      TEXT NULL,
+  path_key             TEXT NULL,
+  installed_version    TEXT NULL,
+  lifecycle            TEXT NOT NULL CHECK (lifecycle IN
+                         ('unregistered', 'registered', 'discovered', 'ready', 'unready', 'not_installed',
+                          'authentication_required', 'unknown', 'error', 'disabled')),
+  source               TEXT NOT NULL CHECK (source IN ('discovered', 'manual')),
+  authentication_state TEXT NOT NULL DEFAULT 'unknown' CHECK (authentication_state IN
+                         ('valid', 'required', 'expired', 'unknown')),
+  probe_state          TEXT NULL,
+  reason_code          TEXT NULL,
+  reason_message       TEXT NULL,
+  reason_next_action   TEXT NULL,
+  evidence_json        TEXT NOT NULL,
+  checked_at           TEXT NOT NULL,
+  created_at           TEXT NOT NULL,
+  CHECK ((executable_path IS NULL) = (path_key IS NULL))
+);
+CREATE UNIQUE INDEX idx_runtimes_kind_path ON runtimes (kind, path_key) WHERE path_key IS NOT NULL;
+CREATE UNIQUE INDEX idx_runtimes_kind_placeholder ON runtimes (kind) WHERE path_key IS NULL;
+
+CREATE TRIGGER runtimes_no_delete BEFORE DELETE ON runtimes
+BEGIN
+  SELECT RAISE(ABORT, 'runtimes are never physically deleted: DELETE rejected');
+END;
+
+CREATE TABLE runtime_checks (
+  check_id             TEXT PRIMARY KEY,
+  runtime_id           TEXT NOT NULL REFERENCES runtimes (runtime_id) ON DELETE RESTRICT,
+  check_type           TEXT NOT NULL CHECK (check_type IN ('discover', 'register', 'probe', 'capability', 'restart')),
+  from_lifecycle       TEXT NULL,
+  to_lifecycle         TEXT NOT NULL,
+  reason_code          TEXT NULL,
+  reason_message       TEXT NULL,
+  installed_version    TEXT NULL,
+  authentication_state TEXT NULL,
+  event_id             TEXT NOT NULL,
+  correlation_id       TEXT NOT NULL,
+  checked_at           TEXT NOT NULL
+);
+CREATE INDEX idx_runtime_checks_runtime ON runtime_checks (runtime_id, checked_at);
+
+CREATE TRIGGER runtime_checks_no_update BEFORE UPDATE ON runtime_checks
+BEGIN
+  SELECT RAISE(ABORT, 'runtime_checks is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER runtime_checks_no_delete BEFORE DELETE ON runtime_checks
+BEGIN
+  SELECT RAISE(ABORT, 'runtime_checks is append-only: DELETE rejected');
+END;
+
+CREATE TABLE capability_evidence (
+  evidence_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+  runtime_id     TEXT NOT NULL REFERENCES runtimes (runtime_id) ON DELETE RESTRICT,
+  capability     TEXT NOT NULL CHECK (capability IN ('start', 'output', 'stop')),
+  state          TEXT NOT NULL CHECK (state IN ('supported', 'unsupported', 'unknown')),
+  evidence_json  TEXT NOT NULL,
+  note           TEXT NULL,
+  observed_at    TEXT NOT NULL,
+  event_id       TEXT NOT NULL,
+  correlation_id TEXT NOT NULL
+);
+CREATE INDEX idx_capability_evidence_latest ON capability_evidence (runtime_id, capability, observed_at, evidence_id);
+
+CREATE TRIGGER capability_evidence_no_update BEFORE UPDATE ON capability_evidence
+BEGIN
+  SELECT RAISE(ABORT, 'capability_evidence is append-only: UPDATE rejected');
+END;
+CREATE TRIGGER capability_evidence_no_delete BEFORE DELETE ON capability_evidence
+BEGIN
+  SELECT RAISE(ABORT, 'capability_evidence is append-only: DELETE rejected');
+END;
+`,
+  },
 ];

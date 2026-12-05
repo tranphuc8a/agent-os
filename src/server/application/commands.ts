@@ -9,6 +9,7 @@ import {
 } from "../../shared/contracts/index.js";
 import { payloadHashOf } from "./canonicalJson.js";
 import { findCommand, saveCommand } from "../infrastructure/sqlite/commandRepository.js";
+import type { Db } from "../infrastructure/sqlite/database.js";
 import type { StoredEvent } from "../infrastructure/sqlite/eventJournal.js";
 import { withTransaction, type Tx, type UnitOfWorkDeps } from "./unitOfWork.js";
 
@@ -37,7 +38,14 @@ export type CommandSuccess<D> = { ok?: true; data: D; evidence?: EvidenceRef[] }
 
 export type CommandOutcome<D> = CommandSuccess<D> | CommandFailure;
 
-export type CommandDefinition<P extends z.ZodType, D> = {
+/** What `prepare` may use: read access to committed state and the request identity. */
+export type PrepareContext = {
+  readonly db: Db;
+  readonly commandId: string;
+  readonly correlationId: string;
+};
+
+export type CommandDefinition<P extends z.ZodType, D, Pre = undefined> = {
   /** `<area>.<verb>`, matches OPERATION_NAME_PATTERN. */
   name: string;
   /** Use z.strictObject: unknown payload fields are rejected, not ignored. */
@@ -46,25 +54,39 @@ export type CommandDefinition<P extends z.ZodType, D> = {
    * Runs inside the unit of work. Must be synchronous and may only change state through `tx`
    * (events via `tx.appendEvent`). Throwing rolls everything back and nothing is stored.
    */
-  handler: (tx: Tx, payload: z.infer<P>, ctx: CommandContext) => CommandOutcome<D>;
+  handler: (tx: Tx, payload: z.infer<P>, ctx: CommandContext, prepared: Pre) => CommandOutcome<D>;
+  /**
+   * Optional asynchronous observation made BEFORE the unit of work (for example running a fixed
+   * local CLI check), because handlers are synchronous. It must not change state; it never runs for
+   * a replayed commandId; its result is handed to `handler`. Failures it can expect must be encoded
+   * in its result; a throw is answered as INTERNAL_ERROR with nothing stored.
+   */
+  prepare?: (payload: z.infer<P>, context: PrepareContext) => Promise<Pre>;
 };
 
 /** Type-erased registry entry. `handle` receives a payload already validated by `payloadSchema`. */
 export type Command = {
   readonly name: string;
   readonly payloadSchema: z.ZodType;
-  handle(tx: Tx, validatedPayload: unknown, ctx: CommandContext): CommandOutcome<unknown>;
+  handle(tx: Tx, validatedPayload: unknown, ctx: CommandContext, prepared?: unknown): CommandOutcome<unknown>;
+  prepare?(validatedPayload: unknown, context: PrepareContext): Promise<unknown>;
 };
 
-export function defineCommand<P extends z.ZodType, D>(definition: CommandDefinition<P, D>): Command {
+export function defineCommand<P extends z.ZodType, D, Pre = undefined>(
+  definition: CommandDefinition<P, D, Pre>,
+): Command {
   if (!OPERATION_NAME_PATTERN.test(definition.name)) {
     throw new Error(`invalid command name: ${definition.name}`);
   }
+  const { prepare } = definition;
   return {
     name: definition.name,
     payloadSchema: definition.payloadSchema,
     // Safe: the executor only calls handle() with data that parsed under payloadSchema.
-    handle: (tx, payload, ctx) => definition.handler(tx, payload as z.infer<P>, ctx),
+    handle: (tx, payload, ctx, prepared) => definition.handler(tx, payload as z.infer<P>, ctx, prepared as Pre),
+    ...(prepare === undefined
+      ? {}
+      : { prepare: (payload: unknown, context: PrepareContext) => prepare(payload as z.infer<P>, context) }),
   };
 }
 
@@ -93,6 +115,8 @@ export type CommandRequest = {
   correlationId: string;
   /** Already validated against the command's payloadSchema. */
   payload: unknown;
+  /** Result of the command's `prepare` (absent when it has none or the commandId is a replay). */
+  prepared?: unknown;
 };
 
 export type ExecutionOutcome = {
@@ -182,12 +206,12 @@ export function executeCommand(
       },
     };
     const now = () => new Date(clock()).toISOString();
-    const outcome = command.handle(recordingTx, request.payload, {
-      operation: command.name,
-      commandId,
-      correlationId,
-      now,
-    });
+    const outcome = command.handle(
+      recordingTx,
+      request.payload,
+      { operation: command.name, commandId, correlationId, now },
+      request.prepared,
+    );
 
     let result: ApiResult<unknown>;
     if (outcome.ok === false) {
