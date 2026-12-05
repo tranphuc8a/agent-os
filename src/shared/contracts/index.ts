@@ -2,3 +2,4 @@ export * from "./envelope.js";
 export * from "./events.js";
 export * from "./health.js";
 export * from "./session.js";
+export * from "./commands.js";

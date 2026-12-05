@@ -44,6 +44,16 @@ describe("app shell render", () => {
     expect(html).toContain("Phase 0");
   });
 
+  it("renders the diagnostics card with the ping buttons and no inline styles", () => {
+    const html = render("/");
+    expect(html).toContain("Chẩn đoán");
+    expect(html).toContain("Gửi ping");
+    expect(html).toContain("Gửi lại cùng mã lệnh");
+    expect(html).not.toMatch(/\sstyle=/);
+    // The replay button is disabled until a first command id exists.
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Gửi lại cùng mã lệnh/);
+  });
+
   it("lists every placeholder page with the not-implemented badge on the overview", () => {
     const html = render("/");
     const placeholders = PAGES.filter((page) => page.placeholder);

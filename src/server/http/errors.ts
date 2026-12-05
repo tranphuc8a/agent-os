@@ -1,7 +1,33 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { fail, type ApiResult } from "../../shared/contracts/index.js";
+import { fail, type ApiResult, type ErrorEnvelope } from "../../shared/contracts/index.js";
 
 const SOURCE = "http";
+
+/**
+ * The single ErrorEnvelope.code -> HTTP status table. Codes that are not listed are typed domain
+ * failures returned by a command handler; they map to DOMAIN_FAILURE_STATUS (deterministic, so a
+ * stored failure replays with the same status).
+ */
+export const HTTP_STATUS_BY_CODE: Readonly<Record<string, number>> = {
+  BAD_REQUEST: 400,
+  VALIDATION_FAILED: 400,
+  SESSION_REQUIRED: 401,
+  CSRF_REQUIRED: 403,
+  ORIGIN_NOT_ALLOWED: 403,
+  HOST_NOT_ALLOWED: 403,
+  NOT_FOUND: 404,
+  UNKNOWN_OPERATION: 404,
+  COMMAND_ID_REUSED: 409,
+  PAYLOAD_TOO_LARGE: 413,
+  UNSUPPORTED_MEDIA_TYPE: 415,
+  INTERNAL_ERROR: 500,
+};
+
+export const DOMAIN_FAILURE_STATUS = 422;
+
+export function statusForCode(code: string): number {
+  return HTTP_STATUS_BY_CODE[code] ?? DOMAIN_FAILURE_STATUS;
+}
 
 export function sendError(
   request: FastifyRequest,
@@ -10,13 +36,20 @@ export function sendError(
   code: string,
   message: string,
   retryable = false,
+  /** Defaults to the server-generated request id; commands echo the client's correlationId. */
+  correlationId: string = request.id,
 ): FastifyReply {
   const body: ApiResult<never> = fail({
     code,
     message,
     source: SOURCE,
     retryable,
-    correlationId: request.id,
+    correlationId,
   });
   return reply.code(status).send(body);
+}
+
+/** Sends an already built ErrorEnvelope with the status from HTTP_STATUS_BY_CODE. */
+export function sendEnvelope(reply: FastifyReply, error: ErrorEnvelope): FastifyReply {
+  return reply.code(statusForCode(error.code)).send(fail(error));
 }
