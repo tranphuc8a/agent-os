@@ -40,7 +40,7 @@ Plan: docs/superpowers/plans/2026-12-05-agent-os-mvp-implementation.md
 - Task không có tiêu chí bắt buộc: hiện bị từ chối `completed` (theo "hoàn tất chỉ khi có bằng chứng đã xác minh").
 
 ### Bàn giao kỹ thuật cho phiên sau
-- Số migration đã dùng: 1–8 (9 là số kế tiếp; 6=runtime, 7=session, 8=approval). Quy ước worktree: `.claude/worktrees/<tên>` (đã exclude cục bộ, ESLint bỏ qua), mỗi agent một worktree + một nhánh, PM cherry-pick vào nhánh slice sau khi verify độc lập.
+- Số migration đã dùng: 1–9 (10 là số kế tiếp; 6=runtime, 7=session, 8=approval, 9=sửa MOD-09 theo review C2: `grant_id`, thu hồi approval, dựng lại `approval_audit`). Quy ước worktree: `.claude/worktrees/<tên>` (đã exclude cục bộ, ESLint bỏ qua), mỗi agent một worktree + một nhánh, PM cherry-pick vào nhánh slice sau khi verify độc lập.
 - Máy tải cao ⇒ test tích hợp có thể timeout 5s ở test đầu mỗi file; chạy lại với `--testTimeout=60000` để phân biệt tải với lỗi thật.
 - Khoảng trống contract: `ErrorEnvelope` chưa có `details` có cấu trúc (client tự tính đường chu trình); `ApiClientError` không mang message server; chưa có sửa/xóa tiêu chí và dependency; `EvidenceRef` không có ghi chú văn bản.
 - Hợp đồng cho MOD-05/07/14 khi gọi guard: dùng đúng `canonicalPath`, mở với `O_NOFOLLOW` và kiểm lại sau khi mở (TOCTOU); `defaultProjectId` của agent đã được kiểm tra với MOD-03.
@@ -55,7 +55,8 @@ Plan: docs/superpowers/plans/2026-12-05-agent-os-mvp-implementation.md
 - [x] B3b adapter Claude Code thật + lệnh `runtime.verifyCapabilities` (ADR 0013); đã chạy thật 2 phiên haiku, tổng ≈ 0,03 USD; `safe-mode` cô lập hook/MCP/skill của `~/.claude`, đăng nhập vẫn dùng được
 - [x] C1 MOD-09 phê duyệt/quyền server (ADR 0012, migration 8): binding sha256, hết hạn, dùng một lần, audit append-only; `RunPolicyPort` chờ MOD-07
 - [ ] Đang chạy: UI-R1 (restyle Projects+Agents), UI-R2 (Tasks+Runtime+nút kiểm chứng), UI-S (trang Sessions, D2), review an ninh độc lập MOD-09 và adapter/process
-- [ ] Tiếp: sửa theo review → MOD-06 → MOD-07 (tuần tự) → UI Slice D/E
+- [x] P2-C2 sửa review an ninh MOD-09 (nhánh `phase2/c2-approval-fixes`, ADR 0012 đã cập nhật): M1 approval bind `grantId` (A→B→A không sống lại, dòng cũ NULL fail-closed); M2 denial dính (`APPROVAL_DENIED` cho `enforce`/`request`, chỉ `reAsk: true` của người dùng mới hỏi lại); M3 `session.start` qua `enforce` (audit `permission_granted` gắn session/project/agent; `session.continue` là khoảng trống ghi trong ADR); M4 audit `permission_change` cùng transaction với đổi grant + `GET /api/audit` (lọc project/category, cursor `seq`); L1 quét hết approval quá hạn; L4 `approval.cancel` thu hồi approval approved chưa dùng (`approval_revocations`); L6 test kiến trúc `guardUsage` (chỉ guard + `authorization.ts` được gọi guard thô). Nợ ghi ADR: L2, L3, L5, `permissions.check`
+- [ ] Tiếp: MOD-06 → MOD-07 (tuần tự) → UI Slice D/E
 - Kiểm tra bản gộp (đến C1): lint 0 warning, typecheck, build, 1590 test xanh 2 lần
 - Chưa kiểm chứng: Windows (chỉ giả lập; chờ CI), `--safe-mode` với tài khoản đã đăng nhập, định dạng `claude auth status` thật, Gemini/agy
 - Khoảng trống ghi nhận: env policy cho `ANTHROPIC_API_KEY`; `runFixedCommand` (B1) chỉ kill tiến trình con, nên thay bằng lớp process B2a khi nối; chưa có API đọc lịch sử `runtime_checks`; tiến trình `detached` còn sống nếu backend crash (MOD-16 xử lý)
