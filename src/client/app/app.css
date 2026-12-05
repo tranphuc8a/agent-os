@@ -415,3 +415,7 @@ main:focus {
     animation: none !important;
   }
 }
+
+.session-banner {
+  margin: 0 0 1rem;
+}

@@ -99,6 +99,7 @@ export function registerSessionSecurity(app: FastifyInstance, options: SessionSe
     if (session === null) {
       // A stale cookie (expired/restarted server) is cleared so the browser stops sending it.
       if (cookieId !== undefined) reply.header("set-cookie", clearedSessionCookie());
+      request.log.warn({ reason: cookieId === undefined ? "no_cookie" : "stale_cookie" }, "request rejected: no valid session");
       void sendError(request, reply, 401, "SESSION_REQUIRED", SESSION_HINT);
       return;
     }
