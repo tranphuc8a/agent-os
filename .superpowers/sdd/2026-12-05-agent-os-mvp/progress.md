@@ -11,7 +11,7 @@ Plan: docs/superpowers/plans/2026-12-05-agent-os-mvp-implementation.md
 - [x] Khung UI + điều hướng UI-001 + chỉ báo kết nối (D0) — PR #7
 - [x] CLAUDE.md dự án
 
-## Phase 1 — Walking skeleton (nhánh `phase1/foundation`, chờ PR)
+## Phase 1 — Walking skeleton (xong, PR #8 đã merge)
 - [x] T1 SQLite + migration có checksum + journal append-only + publish-sau-commit
 - [x] T3 bảo mật: bootstrap token một lần, cookie phiên, CSRF, redact log (ADR 0004)
 - [x] T2 pipeline lệnh idempotent (`POST /api/commands/:operation`, `system.ping`) + thẻ chẩn đoán Overview
@@ -25,12 +25,34 @@ Plan: docs/superpowers/plans/2026-12-05-agent-os-mvp-implementation.md
 - SSE: `Last-Event-ID` thắng `?after`; không có cả hai → chỉ live; `resync` (overflow | cursor_ahead) → client nạp lại từ API rồi nối lại với `after` tường minh
 - Stream đóng ở hạn tuyệt đối của phiên; idle-timeout chỉ áp lúc kết nối
 
+## Phase 2 / Slice A — nhánh `phase2/slice-a` (PR chờ owner)
+- [x] MOD-03 server: project, workspace guard (canonical path, symlink, approval_required), revalidate khi khởi động — migration 3
+- [x] MOD-02 server: agent registry, snapshot bất biến, compatibility mặc định `unknown` — migration 4
+- [x] MOD-04 server: task, dependency DAG, acceptance evidence, lịch sử trạng thái append-only — migration 5
+- [x] Review an ninh độc lập MOD-03 → 9 sửa (guard allow-list, `WorkspaceGrantChanged`, deny-list home/hệ thống/dataDir, grant không cấp lại khi symlink đổi đích, `recursive_triggers`, archive thu hồi grant, search chịu hàng hỏng)
+- [x] UI: trang Projects, Agents, Tasks (BÁM nhau về a11y, stream chung, thông báo tiếng Việt cố định)
+- [x] Sửa phiên: launcher in link khi mở trình duyệt thất bại + `--no-browser`; header "Phiên: …" + banner khi chưa có phiên
+- Kiểm tra: lint 0 warning, typecheck, 1030 test, build — xanh trên nhánh
+- Chưa kiểm chứng: trình duyệt thật (focus, dialog, làm mới theo sự kiện), CI Windows cho test symlink/path, `./start.sh` thật
+
+### Quyết định sản phẩm đang chờ owner (không chặn)
+- Xác nhận tiêu chí nghiệm thu thủ công: PM đề nghị để P1; MVP chỉ chấp nhận bằng chứng `verified` do hệ thống ghi (MOD-07/14). Hệ quả D1: task chưa thể `completed` từ UI.
+- Task không có tiêu chí bắt buộc: hiện bị từ chối `completed` (theo "hoàn tất chỉ khi có bằng chứng đã xác minh").
+
+### Bàn giao kỹ thuật cho phiên sau
+- Số migration đã dùng: 1–5 (6 là số kế tiếp). Quy ước worktree: `.claude/worktrees/<tên>` (đã exclude cục bộ, ESLint bỏ qua), mỗi agent một worktree + một nhánh, PM cherry-pick vào nhánh slice sau khi verify độc lập.
+- Máy tải cao ⇒ test tích hợp có thể timeout 5s ở test đầu mỗi file; chạy lại với `--testTimeout=60000` để phân biệt tải với lỗi thật.
+- Khoảng trống contract: `ErrorEnvelope` chưa có `details` có cấu trúc (client tự tính đường chu trình); `ApiClientError` không mang message server; chưa có sửa/xóa tiêu chí và dependency; `EvidenceRef` không có ghi chú văn bản.
+- Hợp đồng cho MOD-05/07/14 khi gọi guard: dùng đúng `canonicalPath`, mở với `O_NOFOLLOW` và kiểm lại sau khi mở (TOCTOU); `defaultProjectId` của agent đã được kiểm tra với MOD-03.
+
 ## Backlog ghi nhận từ review
 - Test điều kiện `process.platform` cho Windows (spawn/kill) ở Slice B
+- MOD-03 (review an ninh, hoãn): so sánh Kelvin sign/tên 8.3 trên win32; fs đồng bộ chạy trong transaction `BEGIN IMMEDIATE` (NFS/FUSE treo); `writable` trên Windows là bằng chứng yếu (`accessSync` không xét ACL)
+- UI: route `/agents/:id`, phân trang danh sách project >200, map lỗi 400 theo ô, test tương tác (jsdom/Playwright)
 - Cô lập user hooks/MCP khi chạy Claude Code headless (Slice B)
 - Quyết định chờ owner: Gemini CLI vs Antigravity (FR-003); code owner thứ hai để approve thật
 - Dependabot PR #4, #5 (actions bump): đã approve, owner bảo tạm để đó
 
 ## Tiếp theo
-- Mở PR Phase 1, owner review/merge → demo D1 (ping → sự kiện live)
-- Phase 2 Slice A (MOD-03/04/02), B (MOD-01/05), C, D, E
+- Owner review/merge PR Slice A → demo D1 (Projects, Agents, Tasks)
+- Slice B (MOD-01/05; ADR 0009 cho Gemini CLI + Antigravity trước khi code adapter Antigravity), rồi C, D, E
