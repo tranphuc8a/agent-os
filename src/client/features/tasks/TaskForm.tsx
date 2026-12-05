@@ -1,4 +1,5 @@
-import type { FormEvent, ReactNode } from "react";
+import { Button, Checkbox, Col, Form, Input, Row, Select, Space } from "antd";
+import type { ReactNode } from "react";
 import {
   CRITERION_DESCRIPTION_MAX_LENGTH,
   TASK_DESCRIPTION_MAX_LENGTH,
@@ -6,6 +7,7 @@ import {
   TASK_TITLE_MAX_LENGTH,
   type AgentConfig,
 } from "../../../shared/contracts/index.js";
+import { LiveMessage, type LiveTone } from "../../ui/LiveMessage.js";
 import {
   agentOptions,
   criterionErrorKey,
@@ -14,8 +16,6 @@ import {
   type FieldErrors,
   type TaskFormValues,
 } from "./tasksView.js";
-import "../agents/agents.css";
-import "./tasks.css";
 
 export const FORM_MESSAGE_ID = "task-form-message";
 export const fieldDomId = (key: string): string => `task-field-${key}`;
@@ -24,11 +24,9 @@ const hintId = (key: string): string => `${fieldDomId(key)}-hint`;
 
 export type FormMessage = { tone: "ok" | "error" | "info"; text: string };
 
-function messageClass(message: FormMessage | null): string {
-  if (message === null) return "visually-hidden";
-  if (message.tone === "error") return "result result--error";
-  return message.tone === "ok" ? "result result--ok" : "notice";
-}
+const MESSAGE_TONES: Readonly<Record<FormMessage["tone"], LiveTone>> = { ok: "success", error: "error", info: "info" };
+
+export const PRIORITY_OPTIONS = PRIORITIES.map((priority) => ({ value: priority, label: PRIORITY_LABELS[priority] }));
 
 type Props = {
   mode: "create" | "edit";
@@ -55,11 +53,13 @@ function FieldError({ name, errors }: { name: string; errors: FieldErrors }) {
   const text = errors[name];
   if (text === undefined) return null;
   return (
-    <p className="form-field__error" id={errorId(name)}>
+    <div className="task-field-error" id={errorId(name)}>
       <span aria-hidden="true">✕ </span>Lỗi: {text}
-    </p>
+    </div>
   );
 }
+
+const status = (key: string, errors: FieldErrors): "error" | undefined => (errors[key] === undefined ? undefined : "error");
 
 type AgentCheckProps = {
   field: "contributorAgentIds" | "reviewerAgentIds";
@@ -77,18 +77,18 @@ function AgentChecklist({ field, legend, hint, values, errors, agents, busy, onC
   const options = agentOptions(agents, selected);
   return (
     <fieldset
-      className="form-field task-fieldset"
+      className="task-fieldset"
       id={fieldDomId(field)}
       tabIndex={-1}
       aria-describedby={describedBy(field, errors, true)}
     >
       <legend>{legend}</legend>
-      <p className="form-field__hint" id={hintId(field)}>{hint}</p>
-      {options.length === 0 ? <p className="muted">Chưa có agent nào để chọn.</p> : null}
-      {options.map((option) => (
-        <label key={option.agentId} className="form-choice">
-          <input
-            type="checkbox"
+      <p className="ui-muted task-fieldset__hint" id={hintId(field)}>{hint}</p>
+      {options.length === 0 ? <p className="ui-muted">Chưa có agent nào để chọn.</p> : null}
+      <Space orientation="vertical" size={4}>
+        {options.map((option) => (
+          <Checkbox
+            key={option.agentId}
             checked={selected.includes(option.agentId)}
             disabled={busy || option.disabled}
             onChange={(event) => {
@@ -99,11 +99,16 @@ function AgentChecklist({ field, legend, hint, values, errors, agents, busy, onC
                   : selected.filter((id) => id !== option.agentId),
               });
             }}
-          />
-          {option.label}
-        </label>
-      ))}
-      <FieldError name={field} errors={errors} />
+          >
+            {option.label}
+          </Checkbox>
+        ))}
+      </Space>
+      {errors[field] === undefined ? null : (
+        <div className="task-fieldset__error" role="alert">
+          <FieldError name={field} errors={errors} />
+        </div>
+      )}
     </fieldset>
   );
 }
@@ -111,152 +116,164 @@ function AgentChecklist({ field, legend, hint, values, errors, agents, busy, onC
 export function TaskForm(props: Props) {
   const { mode, values, errors, agents, agentsNote, busy, message, submitLabel, onChange, onSubmit, onCancel } = props;
 
-  function submit(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
-    onSubmit();
-  }
-
   const ownerOptions = agentOptions(agents, values.ownerAgentId === "" ? [] : [values.ownerAgentId]);
   const nextKey = values.criteria.reduce((max, row) => Math.max(max, row.key + 1), 0);
 
   return (
-    <form className="task-form" onSubmit={submit} noValidate aria-busy={busy}>
-      <p id={FORM_MESSAGE_ID} tabIndex={-1} className={messageClass(message)} role={message?.tone === "error" ? "alert" : "status"}>
-        {message?.text ?? ""}
-      </p>
+    <Form
+      className="task-form"
+      layout="vertical"
+      disabled={busy}
+      aria-busy={busy}
+      onFinish={onSubmit}
+    >
+      <LiveMessage id={FORM_MESSAGE_ID} focusable tone={message === null ? null : MESSAGE_TONES[message.tone]} text={message?.text} />
 
-      <div className="form-field">
-        <label htmlFor={fieldDomId("title")}>
-          Tiêu đề<span className="form-field__required"> (bắt buộc)</span>
-        </label>
-        <input
+      <Form.Item
+        label={<>Tiêu đề<span className="task-required-note"> (bắt buộc)</span></>}
+        htmlFor={fieldDomId("title")}
+      >
+        <Input
           id={fieldDomId("title")}
-          type="text"
           value={values.title}
           maxLength={TASK_TITLE_MAX_LENGTH}
           required
           aria-required
           aria-invalid={errors["title"] !== undefined}
+          status={status("title", errors)}
           aria-describedby={describedBy("title", errors, false)}
-          disabled={busy}
           onChange={(event) => { onChange({ ...values, title: event.target.value }); }}
         />
         <FieldError name="title" errors={errors} />
-      </div>
+      </Form.Item>
 
-      <div className="form-field">
-        <label htmlFor={fieldDomId("description")}>Mô tả (tùy chọn)</label>
-        <textarea
+      <Form.Item
+        label="Mô tả (tùy chọn)"
+        htmlFor={fieldDomId("description")}
+      >
+        <Input.TextArea
           id={fieldDomId("description")}
-          rows={5}
+          rows={4}
           value={values.description}
           maxLength={TASK_DESCRIPTION_MAX_LENGTH}
           aria-invalid={errors["description"] !== undefined}
+          status={status("description", errors)}
           aria-describedby={describedBy("description", errors, false)}
-          disabled={busy}
           onChange={(event) => { onChange({ ...values, description: event.target.value }); }}
         />
         <FieldError name="description" errors={errors} />
-      </div>
+      </Form.Item>
 
-      <div className="form-field">
-        <label htmlFor={fieldDomId("priority")}>Ưu tiên</label>
-        <select
-          id={fieldDomId("priority")}
-          value={values.priority}
-          aria-invalid={errors["priority"] !== undefined}
-          aria-describedby={describedBy("priority", errors, false)}
-          disabled={busy}
-          onChange={(event) => {
-            const picked = PRIORITIES.find((priority) => priority === event.target.value);
-            if (picked !== undefined) onChange({ ...values, priority: picked });
-          }}
-        >
-          {PRIORITIES.map((priority) => (
-            <option key={priority} value={priority}>{PRIORITY_LABELS[priority]}</option>
-          ))}
-        </select>
-        <FieldError name="priority" errors={errors} />
-      </div>
+      <Row gutter={16}>
+        <Col xs={24} md={8}>
+          <Form.Item
+            label="Ưu tiên"
+            htmlFor={fieldDomId("priority")}
+          >
+            <Select
+              id={fieldDomId("priority")}
+              value={values.priority}
+              options={PRIORITY_OPTIONS}
+              aria-invalid={errors["priority"] !== undefined}
+              status={status("priority", errors)}
+              aria-describedby={describedBy("priority", errors, false)}
+              onChange={(value: string) => {
+                const picked = PRIORITIES.find((priority) => priority === value);
+                if (picked !== undefined) onChange({ ...values, priority: picked });
+              }}
+            />
+            <FieldError name="priority" errors={errors} />
+          </Form.Item>
+        </Col>
+        <Col xs={24} md={16}>
+          <Form.Item
+            label="Owner (tùy chọn, tối đa một agent)"
+            htmlFor={fieldDomId("ownerAgentId")}
+            extra={agentsNote === undefined ? undefined : <span id={hintId("ownerAgentId")}>{agentsNote}</span>}
+          >
+            <Select
+              id={fieldDomId("ownerAgentId")}
+              value={values.ownerAgentId === "" ? undefined : values.ownerAgentId}
+              placeholder="(Chưa đặt owner)"
+              allowClear
+              options={ownerOptions.map((option) => ({ value: option.agentId, label: option.label, disabled: option.disabled }))}
+              aria-invalid={errors["ownerAgentId"] !== undefined}
+              status={status("ownerAgentId", errors)}
+              aria-describedby={describedBy("ownerAgentId", errors, agentsNote !== undefined)}
+              onChange={(value: string | undefined) => { onChange({ ...values, ownerAgentId: value ?? "" }); }}
+            />
+            <FieldError name="ownerAgentId" errors={errors} />
+          </Form.Item>
+        </Col>
+      </Row>
 
-      <div className="form-field">
-        <label htmlFor={fieldDomId("ownerAgentId")}>Owner (tùy chọn, tối đa một agent)</label>
-        {agentsNote === undefined ? null : <p className="form-field__hint" id={hintId("ownerAgentId")}>{agentsNote}</p>}
-        <select
-          id={fieldDomId("ownerAgentId")}
-          value={values.ownerAgentId}
-          aria-invalid={errors["ownerAgentId"] !== undefined}
-          aria-describedby={describedBy("ownerAgentId", errors, agentsNote !== undefined)}
-          disabled={busy}
-          onChange={(event) => { onChange({ ...values, ownerAgentId: event.target.value }); }}
-        >
-          <option value="">(Chưa đặt owner)</option>
-          {ownerOptions.map((option) => (
-            <option key={option.agentId} value={option.agentId} disabled={option.disabled}>{option.label}</option>
-          ))}
-        </select>
-        <FieldError name="ownerAgentId" errors={errors} />
-      </div>
-
-      <AgentChecklist
-        field="contributorAgentIds"
-        legend="Contributor (tùy chọn)"
-        hint="Các agent cùng thực hiện task. Owner không được chọn ở đây."
-        values={values}
-        errors={errors}
-        agents={agents}
-        busy={busy}
-        onChange={onChange}
-      />
-      <AgentChecklist
-        field="reviewerAgentIds"
-        legend="Reviewer (tùy chọn)"
-        hint="Các agent rà soát kết quả. Owner không được chọn ở đây."
-        values={values}
-        errors={errors}
-        agents={agents}
-        busy={busy}
-        onChange={onChange}
-      />
+      <Row gutter={16}>
+        <Col xs={24} md={12}>
+          <AgentChecklist
+            field="contributorAgentIds"
+            legend="Contributor (tùy chọn)"
+            hint="Các agent cùng thực hiện task. Owner không được chọn ở đây."
+            values={values}
+            errors={errors}
+            agents={agents}
+            busy={busy}
+            onChange={onChange}
+          />
+        </Col>
+        <Col xs={24} md={12}>
+          <AgentChecklist
+            field="reviewerAgentIds"
+            legend="Reviewer (tùy chọn)"
+            hint="Các agent rà soát kết quả. Owner không được chọn ở đây."
+            values={values}
+            errors={errors}
+            agents={agents}
+            busy={busy}
+            onChange={onChange}
+          />
+        </Col>
+      </Row>
 
       {mode === "create" ? (
         <fieldset
-          className="form-field task-fieldset"
+          className="task-fieldset"
           id={fieldDomId("acceptanceCriteria")}
           tabIndex={-1}
           aria-describedby={describedBy("acceptanceCriteria", errors, true)}
         >
           <legend>Tiêu chí nghiệm thu (tùy chọn)</legend>
-          <p className="form-field__hint" id={hintId("acceptanceCriteria")}>
+          <p className="ui-muted task-fieldset__hint" id={hintId("acceptanceCriteria")}>
             Tối đa {String(TASK_MAX_CRITERIA)} tiêu chí. Tiêu chí bắt buộc phải có bằng chứng đã xác minh do hệ thống ghi nhận thì task mới hoàn tất; không sửa được sau khi tạo.
           </p>
           {values.criteria.map((row, index) => {
             const key = criterionErrorKey(index);
             return (
-              <div key={row.key} className="task-criterion-row">
-                <label htmlFor={fieldDomId(key)}>Tiêu chí {String(index + 1)}</label>
-                <input
-                  id={fieldDomId(key)}
-                  type="text"
-                  value={row.description}
-                  maxLength={CRITERION_DESCRIPTION_MAX_LENGTH}
-                  aria-invalid={errors[key] !== undefined}
-                  aria-describedby={describedBy(key, errors, false)}
-                  disabled={busy}
-                  onChange={(event) => {
-                    onChange({
-                      ...values,
-                      criteria: values.criteria.map((candidate) =>
-                        candidate.key === row.key ? { ...candidate, description: event.target.value } : candidate,
-                      ),
-                    });
-                  }}
-                />
-                <label className="form-choice">
-                  <input
-                    type="checkbox"
+              <Form.Item
+                key={row.key}
+                className="task-criterion-row"
+                label={`Tiêu chí ${String(index + 1)}`}
+                htmlFor={fieldDomId(key)}
+              >
+                <div className="task-criterion-row__controls">
+                  <Input
+                    id={fieldDomId(key)}
+                    className="task-criterion-row__input"
+                    value={row.description}
+                    maxLength={CRITERION_DESCRIPTION_MAX_LENGTH}
+                    aria-invalid={errors[key] !== undefined}
+                    status={status(key, errors)}
+                    aria-describedby={describedBy(key, errors, false)}
+                    onChange={(event) => {
+                      onChange({
+                        ...values,
+                        criteria: values.criteria.map((candidate) =>
+                          candidate.key === row.key ? { ...candidate, description: event.target.value } : candidate,
+                        ),
+                      });
+                    }}
+                  />
+                  <Checkbox
                     checked={row.required}
-                    disabled={busy}
                     onChange={(event) => {
                       onChange({
                         ...values,
@@ -265,44 +282,42 @@ export function TaskForm(props: Props) {
                         ),
                       });
                     }}
-                  />
-                  Bắt buộc
-                </label>
-                <button
-                  type="button"
-                  className="btn btn--secondary btn--small"
-                  disabled={busy}
-                  aria-label={`Xóa tiêu chí ${String(index + 1)}`}
-                  onClick={() => { onChange({ ...values, criteria: values.criteria.filter((candidate) => candidate.key !== row.key) }); }}
-                >
-                  Xóa
-                </button>
+                  >
+                    Bắt buộc
+                  </Checkbox>
+                  <Button
+                    aria-label={`Xóa tiêu chí ${String(index + 1)}`}
+                    onClick={() => { onChange({ ...values, criteria: values.criteria.filter((candidate) => candidate.key !== row.key) }); }}
+                  >
+                    Xóa
+                  </Button>
+                </div>
                 <FieldError name={key} errors={errors} />
-              </div>
+              </Form.Item>
             );
           })}
-          <FieldError name="acceptanceCriteria" errors={errors} />
-          <button
-            type="button"
-            className="btn btn--secondary btn--small"
+          {errors["acceptanceCriteria"] === undefined ? null : (
+            <div className="task-fieldset__error" role="alert">
+              <FieldError name="acceptanceCriteria" errors={errors} />
+            </div>
+          )}
+          <Button
             disabled={busy || values.criteria.length >= TASK_MAX_CRITERIA}
             onClick={() => {
               onChange({ ...values, criteria: [...values.criteria, { key: nextKey, description: "", required: true }] });
             }}
           >
             Thêm tiêu chí
-          </button>
+          </Button>
         </fieldset>
       ) : (
-        <p className="muted">Tiêu chí nghiệm thu không sửa được sau khi tạo task. Lifecycle chỉ đổi ở mục Trạng thái.</p>
+        <p className="ui-muted">Tiêu chí nghiệm thu không sửa được sau khi tạo task. Lifecycle chỉ đổi ở mục Trạng thái.</p>
       )}
 
-      <div className="btn-row">
-        <button type="submit" className="btn" disabled={busy}>{busy ? "Đang lưu…" : submitLabel}</button>
-        {onCancel === undefined ? null : (
-          <button type="button" className="btn btn--secondary" disabled={busy} onClick={onCancel}>Hủy</button>
-        )}
-      </div>
-    </form>
+      <Space wrap className="task-form__actions">
+        <Button type="primary" htmlType="submit" loading={busy}>{busy ? "Đang lưu…" : submitLabel}</Button>
+        {onCancel === undefined ? null : <Button disabled={busy} onClick={onCancel}>Hủy</Button>}
+      </Space>
+    </Form>
   );
 }
