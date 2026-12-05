@@ -1,6 +1,7 @@
 // Launcher dùng chung cho start.sh / start.bat: cài dependency, build khi cần, chạy service,
 // mở trình duyệt khi service sẵn sàng. Log của service hiển thị ngay trong cửa sổ này.
 import { spawn, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -28,6 +29,17 @@ function resolvePort(raw) {
 
 const port = resolvePort(process.env.AGENT_OS_PORT);
 const url = `http://127.0.0.1:${port}`;
+// Token bootstrap dùng một lần (ADR 0004): mỗi lần khởi động một token 256-bit mới, chỉ truyền cho
+// service qua biến môi trường của tiến trình con và cho trình duyệt qua URL; không ghi ra terminal
+// (trừ khi AGENT_OS_NO_BROWSER=1 hoặc không mở được trình duyệt, khi người dùng cần URL để mở tay).
+const bootstrapToken = randomBytes(32).toString('base64url');
+const bootstrapUrl = `${url}/?bootstrap=${bootstrapToken}`;
+let bootstrapUrlPrinted = false;
+function printBootstrapUrl(reason) {
+  if (bootstrapUrlPrinted) return;
+  bootstrapUrlPrinted = true;
+  log(`${reason} Mở URL này trong trình duyệt (chỉ dùng được một lần, không chia sẻ): ${bootstrapUrl}`);
+}
 const stamp = join(root, 'dist', '.build-stamp');
 const serverEntry = join(root, 'dist', 'server', 'server', 'bootstrap', 'main.js');
 
@@ -64,10 +76,10 @@ function ensureBuild() {
 
 function openBrowser() {
   const [cmd, args] = isWin
-    ? ['cmd', ['/c', 'start', '', url]]
-    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+    ? ['cmd', ['/c', 'start', '', bootstrapUrl]]
+    : process.platform === 'darwin' ? ['open', [bootstrapUrl]] : ['xdg-open', [bootstrapUrl]];
   const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
-  child.on('error', () => log(`Không tự mở được trình duyệt. Mở thủ công: ${url}`));
+  child.on('error', () => printBootstrapUrl('Không tự mở được trình duyệt.'));
   child.unref();
 }
 
@@ -88,13 +100,21 @@ if (!existsSync(serverEntry)) fail(`Không thấy ${serverEntry} sau khi build.`
 
 log(`Khởi động service tại ${url} (Ctrl+C để dừng)`);
 // Chạy node trực tiếp (không qua npm/shell) để tín hiệu dừng tới đúng tiến trình service.
-const server = spawn(process.execPath, [serverEntry], { stdio: 'inherit', env: process.env });
+const server = spawn(process.execPath, [serverEntry], {
+  stdio: 'inherit',
+  env: { ...process.env, AGENT_OS_BOOTSTRAP_TOKEN: bootstrapToken },
+});
 server.on('error', (err) => fail(`Không khởi động được service: ${err.message}`));
 
 waitReady().then((ok) => {
   if (ok) {
     log(`Sẵn sàng: ${url}`);
-    if (process.env.AGENT_OS_NO_BROWSER !== '1') openBrowser();
+    if (process.env.AGENT_OS_NO_BROWSER === '1') {
+      printBootstrapUrl('AGENT_OS_NO_BROWSER=1 nên trình duyệt không tự mở.');
+    } else {
+      log('Trình duyệt sẽ tự mở (URL khởi động chứa token dùng một lần nên không in ra đây).');
+      openBrowser();
+    }
   } else {
     log('Service chưa phản hồi /api/health sau 30 giây; xem log phía trên.');
   }

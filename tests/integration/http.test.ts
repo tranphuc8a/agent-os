@@ -144,11 +144,11 @@ describe("Origin guard", () => {
     }
   });
 
-  it("lets same-origin and origin-less state-changing requests reach routing", async () => {
+  it("lets same-origin and origin-less state-changing requests past the Origin guard (then session is required)", async () => {
     for (const headers of [{ host: HOST, origin: `http://${HOST}` }, { host: HOST }]) {
       const res = await app.inject({ method: "POST", url: "/api/health", headers });
-      expect(res.statusCode).toBe(404);
-      expect(errorOf(res.body).code).toBe("NOT_FOUND");
+      expect(res.statusCode).toBe(401);
+      expect(errorOf(res.body).code).toBe("SESSION_REQUIRED");
     }
   });
 
@@ -182,7 +182,7 @@ describe("CORS", () => {
 
 describe("error handling", () => {
   it("returns a NOT_FOUND ErrorEnvelope for unknown routes", async () => {
-    const res = await app.inject({ method: "GET", url: "/api/unknown", headers: { host: HOST } });
+    const res = await app.inject({ method: "GET", url: "/nope", headers: { host: HOST } });
     expect(res.statusCode).toBe(404);
     expect(errorOf(res.body).code).toBe("NOT_FOUND");
   });
