@@ -24,6 +24,7 @@ import { sendError } from "./errors.js";
 import { registerEventRoutes, type EventStreamOptions } from "./events.js";
 import { registerGuards } from "./guards.js";
 import { registerHealthRoute } from "./health.js";
+import { registerOrchestrationRoutes } from "./orchestration.js";
 import { renderIndex, STATIC_CSP } from "./indexPage.js";
 import { registerProjectRoutes } from "./projects.js";
 import { registerRuntimeRoutes } from "./runtimes.js";
@@ -166,6 +167,7 @@ export function buildApp({
     registerRuntimeRoutes(app, { db: container.db, clock });
     registerSessionRoutes(app, { db: container.db });
     registerCollaborationRoutes(app, { db: container.db });
+    registerOrchestrationRoutes(app, { db: container.db });
     if (container.approvals !== undefined) {
       registerApprovalRoutes(app, {
         uow: { db: container.db, journal: container.journal, bus: container.bus },

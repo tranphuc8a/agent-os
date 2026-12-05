@@ -8,6 +8,7 @@ import {
 import { agentCommands } from "./agents/agentCommands.js";
 import { createCollaborationCommands, type CollaborationCommandDeps } from "./collaboration/collaborationCommands.js";
 import { CommandRegistry, defineCommand } from "./commands.js";
+import { createOrchestrationCommands } from "./orchestration/orchestrationCommands.js";
 import { createApprovalCommands, type ApprovalCommandDeps } from "./permissions/approvalCommands.js";
 import { createDefaultProjectDeps } from "./projects/defaults.js";
 import type { ProjectModuleDeps } from "./projects/ports.js";
@@ -67,5 +68,6 @@ export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {
     ...(options.sessions === undefined ? [] : createSessionCommands(options.sessions)),
     ...(options.approvals === undefined ? [] : createApprovalCommands(options.approvals)),
     ...(options.collaboration === undefined ? [] : createCollaborationCommands(options.collaboration)),
+    ...createOrchestrationCommands(),
   ]);
 }

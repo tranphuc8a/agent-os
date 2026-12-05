@@ -1,5 +1,16 @@
 import { randomUUID } from "node:crypto";
-import type { EvidenceRef, NodeState, RunState } from "../../../src/shared/contracts/index.js";
+import {
+  apiResultSchema,
+  planPreviewSchema,
+  workflowDetailSchema,
+  type ApiResult,
+  type EvidenceRef,
+  type NodeState,
+  type PlanPreview,
+  type PlanRequest,
+  type RunState,
+  type WorkflowDetail,
+} from "../../../src/shared/contracts/index.js";
 import {
   insertNodeStateRecord,
   insertRun,
@@ -13,8 +24,9 @@ import {
   type NewSnapshot,
 } from "../../../src/server/infrastructure/sqlite/orchestrationRepository.js";
 import { createTask, seedProject } from "./tasksKit.js";
-import { createAgent, snapshotNow } from "./agentsKit.js";
-import { startHarness, type Auth, type Harness, type HarnessOptions } from "./harness.js";
+import { command, createAgent, snapshotNow } from "./agentsKit.js";
+import { HOST_HEADER, startHarness, type Auth, type Harness, type HarnessOptions } from "./harness.js";
+import { seedRuntime } from "./sessionsKit.js";
 
 export const STAMP = "2026-12-06T09:00:00.000Z";
 export const HASH = "a".repeat(64);
@@ -33,6 +45,8 @@ export type OrchEnv = {
   auth: Auth;
   projectId: string;
   otherProjectId: string;
+  /** A registered `ready` runtime with verified start/output/stop; both agents use it. */
+  runtimeId: string;
   agentA: string;
   agentB: string;
   snapshotA: string;
@@ -48,8 +62,9 @@ export async function setupOrchestration(options: HarnessOptions = {}): Promise<
   const auth = await h.login();
   const projectId = seedProject(h);
   const otherProjectId = seedProject(h);
-  const agentA = (await createAgent(h, auth, { name: "Agent A" })).agentId;
-  const agentB = (await createAgent(h, auth, { name: "Agent B" })).agentId;
+  const runtimeId = seedRuntime(h);
+  const agentA = (await createAgent(h, auth, { name: "Agent A", runtimeId })).agentId;
+  const agentB = (await createAgent(h, auth, { name: "Agent B", runtimeId })).agentId;
   const snapshotA = snapshotNow(h, agentA);
   const snapshotB = snapshotNow(h, agentB);
   if (!snapshotA.ok || !snapshotB.ok) throw new Error("snapshot failed");
@@ -61,6 +76,7 @@ export async function setupOrchestration(options: HarnessOptions = {}): Promise<
     auth,
     projectId,
     otherProjectId,
+    runtimeId,
     agentA,
     agentB,
     snapshotA: snapshotA.data.snapshotId,
@@ -243,4 +259,84 @@ export function nextNodeState(
     correlationId: randomUUID(),
     occurredAt: STAMP,
   });
+}
+
+export type WorkflowInput = {
+  projectId: string;
+  name: string;
+  description?: string;
+  goal: string;
+  nodes: { key: string; title: string; taskId: string; agentId: string; agentRole: "owner" | "contributor" | "reviewer"; required: boolean }[];
+  edges: { from: string; to: string }[];
+};
+
+/** build -> review: two required nodes, one edge, one agent each. */
+export function definition(env: OrchEnv, overrides: Partial<WorkflowInput> = {}): WorkflowInput {
+  return {
+    projectId: env.projectId,
+    name: "Release flow",
+    goal: "Ship the release",
+    nodes: [
+      { key: "build", title: "Build", taskId: env.taskA, agentId: env.agentA, agentRole: "owner", required: true },
+      { key: "review", title: "Review", taskId: env.taskB, agentId: env.agentB, agentRole: "owner", required: true },
+    ],
+    edges: [{ from: "build", to: "review" }],
+    ...overrides,
+  };
+}
+
+export async function createWorkflow(env: OrchEnv, overrides: Partial<WorkflowInput> = {}): Promise<WorkflowDetail> {
+  const res = await command(env.h, env.auth, "workflow.create", definition(env, overrides));
+  const parsed = workflowDetailResult.parse(res.body);
+  if (!parsed.ok) throw new Error(`workflow.create failed: ${parsed.error.code} ${parsed.error.message}`);
+  return parsed.data;
+}
+
+const workflowDetailResult = apiResultSchema(workflowDetailSchema);
+
+export function planRequestOf(env: OrchEnv, detail: WorkflowDetail, overrides: Partial<PlanRequest> = {}): PlanRequest {
+  return {
+    workflowId: detail.workflow.workflowId,
+    version: detail.latest.version,
+    projectId: env.projectId,
+    goal: "Run it for real",
+    agentIds: [env.agentA, env.agentB],
+    concurrencyLimit: 2,
+    retryPolicy: { maxRetriesPerNode: 1 },
+    ...overrides,
+  };
+}
+
+export type PostOptions = { auth?: Auth | null; headers?: Record<string, string> };
+
+export async function postPlan(env: OrchEnv, body: unknown, options: PostOptions = {}) {
+  const auth = options.auth === undefined ? env.auth : options.auth;
+  const res = await env.h.app.inject({
+    method: "POST",
+    url: "/api/workflow-plans",
+    headers: {
+      host: HOST_HEADER,
+      "content-type": "application/json",
+      ...(auth === null ? {} : { cookie: auth.cookie, "x-csrf-token": auth.csrf }),
+      ...options.headers,
+    },
+    payload: JSON.stringify(body),
+  });
+  return { status: res.statusCode, body: res.json<ApiResult<PlanPreview>>(), raw: res.body };
+}
+
+export async function previewOf(env: OrchEnv, request: PlanRequest): Promise<PlanPreview> {
+  const res = await postPlan(env, request);
+  if (!res.body.ok) throw new Error(`plan failed: ${res.body.error.code} ${res.body.error.message}`);
+  return planPreviewSchema.parse(res.body.data);
+}
+
+export function startPayload(request: PlanRequest, planHash: string, overrides: Record<string, unknown> = {}) {
+  return { ...request, planHash, confirmed: true, ...overrides };
+}
+
+export function omit<T extends Record<string, unknown>, K extends keyof T>(value: T, ...keys: K[]): Omit<T, K> {
+  const copy: Record<string, unknown> = { ...value };
+  for (const key of keys) delete copy[key as string];
+  return copy as Omit<T, K>;
 }
