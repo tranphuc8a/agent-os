@@ -4,9 +4,12 @@
  */
 export type RunPolicyStatus = "confirmed" | "not_confirmed" | "unknown";
 
+/** What MOD-09 knows about the action it is gating; the run must belong to this project to count as confirmed. */
+export type RunPolicyContext = { projectId: string };
+
 export type RunPolicyPort = {
-  statusOf(runId: string): RunPolicyStatus;
+  statusOf(runId: string, context: RunPolicyContext): RunPolicyStatus;
 };
 
-/** Until MOD-07 exists nothing is confirmed, so no run-bound action is ever dispatched (deny by default). */
+/** Fallback when no run source is wired: nothing is confirmed, so no run-bound action is ever dispatched (deny by default). */
 export const unconfirmedRunPolicy: RunPolicyPort = { statusOf: () => "unknown" };

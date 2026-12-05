@@ -10,4 +10,4 @@ export {
   type EnforceOutcome,
 } from "./authorization.js";
 export { createApprovalModule, type ApprovalModule, type ApprovalModuleOptions } from "./module.js";
-export { unconfirmedRunPolicy, type RunPolicyPort, type RunPolicyStatus } from "./ports.js";
+export { unconfirmedRunPolicy, type RunPolicyContext, type RunPolicyPort, type RunPolicyStatus } from "./ports.js";

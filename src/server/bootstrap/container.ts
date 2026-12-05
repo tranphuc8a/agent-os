@@ -1,6 +1,7 @@
 import os from "node:os";
 import { createCollaborationModule, type CollaborationModule, type CollaborationModuleOptions } from "../application/collaboration/index.js";
 import { EventBus } from "../application/eventBus.js";
+import { createRunLookupPort, createRunPolicyPort } from "../application/orchestration/index.js";
 import { createApprovalModule, type ApprovalModule, type ApprovalModuleOptions } from "../application/permissions/index.js";
 import { createDefaultProjectDeps } from "../application/projects/defaults.js";
 import type { ProjectModuleDeps } from "../application/projects/ports.js";
@@ -57,9 +58,9 @@ export type ContainerOptions = {
   runtime?: RuntimeModuleDeps;
   /** MOD-05 runtime port and supervisor tuning; defaults to the real per-kind port (Claude Code driver). Tests inject a fake. */
   sessions?: SessionModuleOptions;
-  /** MOD-09 clock and run-policy port. Tests only; there is no option that disables or weakens approval. */
+  /** MOD-09 clock and run-policy port (default: the stored runs of MOD-07). Tests only; there is no option that disables or weakens approval. */
   approvals?: ApprovalModuleOptions;
-  /** MOD-06 run lookup, transport and timeout. By default there is no run lookup and no transport. Tests only. */
+  /** MOD-06 run lookup (default: the stored runs of MOD-07), transport and timeout. By default there is no transport. Tests only. */
   collaboration?: CollaborationModuleOptions;
 };
 
@@ -80,7 +81,11 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       createDefaultProjectDeps(process.platform, { dataDir: config.dataDir, homedir: os.homedir() });
     // MOD-09 first: every guard built from here on (projects, sessions) consults the real persisted gate.
     // The gate is always the real one: a gate supplied through `options.projects` is replaced, never kept.
-    const approvals = createApprovalModule({ db, journal, bus }, baseProjectDeps, options.approvals);
+    // The run policy and the run lookup come from MOD-07's stored runs unless a test injects its own.
+    const approvals = createApprovalModule({ db, journal, bus }, baseProjectDeps, {
+      ...options.approvals,
+      runPolicy: options.approvals?.runPolicy ?? createRunPolicyPort(db),
+    });
     const projectDeps: ProjectModuleDeps = { ...baseProjectDeps, approvalGate: approvals.gate };
     // Before the server accepts work: a failing project is counted, never fatal.
     const projectRevalidation = revalidateProjects({ db, journal, bus }, projectDeps);
@@ -91,7 +96,10 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       ...options.sessions,
       port: options.sessions?.port ?? createDefaultSessionPort({ db, runtime: runtimeDeps }),
     });
-    const collaboration = createCollaborationModule({ db, journal, bus }, options.collaboration);
+    const collaboration = createCollaborationModule(
+      { db, journal, bus },
+      { ...options.collaboration, runLookup: options.collaboration?.runLookup ?? createRunLookupPort(db) },
+    );
     // The port and the verifier are stopped at the same time as the supervisor (not after it): a session that is still
     // waiting for its init must be cancelled too, and the supervisor waits for such a start to finish.
     const stopProcesses = async (): Promise<void> => {

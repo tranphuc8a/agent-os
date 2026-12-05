@@ -327,7 +327,7 @@ describe("agent path of the service (not reachable from the browser)", () => {
     expect(errorOf(send({ senderAgentId: env.outsider, taskId: env.taskId }) as never).code).toBe("COLLABORATION_SENDER_INVALID");
     expect(errorOf(send({ senderAgentId: env.reviewer, sessionId: env.sessionId }) as never).code).toBe("COLLABORATION_CONTEXT_MISMATCH");
     expect(errorOf(send({ senderAgentId: env.owner, recipientId: env.owner }) as never).code).toBe("COLLABORATION_RECIPIENT_INVALID");
-    expect(errorOf(send({ senderAgentId: env.contributor, runId: randomUUID() }) as never).code).toBe("RUN_CONTEXT_UNAVAILABLE");
+    expect(errorOf(send({ senderAgentId: env.contributor, runId: randomUUID() }) as never).code).toBe("COLLABORATION_RUN_NOT_FOUND");
     expect(count("SELECT COUNT(*) AS n FROM messages")).toBe(0);
   });
 
