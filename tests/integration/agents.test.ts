@@ -17,6 +17,7 @@ import {
   envelope,
   get,
   snapshotListResult,
+  seedProject,
   snapshotNow,
   validInput,
 } from "./helpers/agentsKit.js";
@@ -124,7 +125,7 @@ describe("agent.create (AG-001, AG-002)", () => {
   it("keeps agent names unique among non-deleted agents, case-insensitively", async () => {
     await createAgent(h, auth, { name: "Đạo diễn" });
     const clash = await command(h, auth, "agent.create", validInput({ name: "  đẠO DIỄN " }));
-    expect(clash.status).toBe(422);
+    expect(clash.status).toBe(409);
     expect(errorOf(clash.body).code).toBe("AGENT_NAME_TAKEN");
     expect(agentEvents()).toHaveLength(1);
   });
@@ -175,7 +176,7 @@ describe("agent.create (AG-001, AG-002)", () => {
     const commandId = randomUUID();
     const first = await command(h, auth, "agent.create", validInput(), commandId);
     const second = await command(h, auth, "agent.create", validInput(), commandId);
-    expect(first.status).toBe(422);
+    expect(first.status).toBe(409);
     expect(second.body).toEqual(first.body);
   });
 });
@@ -219,7 +220,7 @@ describe("agent.update (AG-001, AG-003)", () => {
       expectedUpdatedAt: agent.updatedAt,
       changes: { name: "Second edit" },
     });
-    expect(stale.status).toBe(422);
+    expect(stale.status).toBe(409);
     expect(errorOf(stale.body)).toMatchObject({ code: "AGENT_UPDATE_CONFLICT", entityId: agent.agentId });
     expect(published).toHaveLength(before);
     const current = agentResult.parse((await get(h, auth, `/api/agents/${agent.agentId}`)).body);
@@ -306,11 +307,49 @@ describe("agent.update (AG-001, AG-003)", () => {
   });
 });
 
+describe("default project (MOD-03 integration)", () => {
+  it("rejects a default project that does not exist or is archived, on create and update", async () => {
+    const missing = await command(h, auth, "agent.create", validInput({ defaultProjectId: randomUUID() }));
+    expect(errorOf(missing.body).code).toBe("AGENT_PROJECT_UNAVAILABLE");
+    const archived = await command(h, auth, "agent.create", validInput({ defaultProjectId: seedProject(h, "archived") }));
+    expect(errorOf(archived.body).code).toBe("AGENT_PROJECT_UNAVAILABLE");
+
+    const agent = await createAgent(h, auth);
+    const bad = await command(h, auth, "agent.update", {
+      agentId: agent.agentId,
+      expectedUpdatedAt: agent.updatedAt,
+      changes: { defaultProjectId: randomUUID() },
+    });
+    expect(errorOf(bad.body).code).toBe("AGENT_PROJECT_UNAVAILABLE");
+    const stored = agentResult.parse((await get(h, auth, `/api/agents/${agent.agentId}`)).body);
+    expect(stored.ok && stored.data.defaultProjectId).toBeUndefined();
+
+    const good = await command(h, auth, "agent.update", {
+      agentId: agent.agentId,
+      expectedUpdatedAt: agent.updatedAt,
+      changes: { defaultProjectId: seedProject(h) },
+    });
+    expect(agentResult.parse(good.body).ok).toBe(true);
+  });
+
+  it("does not re-check the project when an unrelated field changes", async () => {
+    const projectId = seedProject(h);
+    const agent = await createAgent(h, auth, { defaultProjectId: projectId });
+    h.container.db.prepare("UPDATE projects SET lifecycle = 'archived' WHERE project_id = ?").run(projectId);
+    const res = await command(h, auth, "agent.update", {
+      agentId: agent.agentId,
+      expectedUpdatedAt: agent.updatedAt,
+      changes: { model: "m-2" },
+    });
+    expect(agentResult.parse(res.body).ok).toBe(true);
+  });
+});
+
 describe("agent.copy (AG-001)", () => {
   it("creates an independent draft with a new id, copied config and no snapshot history", async () => {
     const source = await createAgent(h, auth, {
       model: "m-1",
-      defaultProjectId: randomUUID(),
+      defaultProjectId: seedProject(h),
       limits: { outputFormat: "markdown" },
     });
     snapshotNow(h, source.agentId);

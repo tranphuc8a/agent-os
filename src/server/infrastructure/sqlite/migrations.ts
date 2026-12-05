@@ -98,7 +98,7 @@ CREATE UNIQUE INDEX idx_workspace_grants_live ON workspace_grants (project_id)
     name: "agents_and_snapshots",
     // name_key = NFC + lower-cased name; unique among agents that are not deleted. Agents are
     // never physically deleted (logical delete keeps snapshots). agent_snapshots is immutable.
-    // default_project_id has no foreign key: MOD-03 (projects) is integrated separately.
+    // default_project_id has no foreign key: the application checks it exists and is not archived.
     sql: `
 CREATE TABLE agents (
   agent_id           TEXT PRIMARY KEY,

@@ -24,6 +24,8 @@ import {
   type AgentLifecycleAction,
 } from "../../domain/agents/agentRules.js";
 import { findAgent, insertAgent, isNameTaken, saveAgent } from "../../infrastructure/sqlite/agentRepository.js";
+import type { Db } from "../../infrastructure/sqlite/database.js";
+import { getProject } from "../../infrastructure/sqlite/projectRepository.js";
 import { defineCommand, type Command, type CommandOutcome } from "../commands.js";
 import type { Tx } from "../unitOfWork.js";
 import { agentFailure, appendAgentEvent, type AgentEventContext } from "./agentSupport.js";
@@ -34,6 +36,19 @@ const notFound = (agentId: string) =>
 const nameTaken = (name: string) =>
   agentFailure(AGENT_ERROR_CODES.nameTaken, `An agent named "${name}" already exists`);
 
+/** A default project must exist and not be archived; checked only when the user sets it. */
+function checkDefaultProject(db: Db, projectId: string | undefined) {
+  if (projectId === undefined) return undefined;
+  const project = getProject(db, projectId);
+  if (project === undefined) {
+    return agentFailure(AGENT_ERROR_CODES.projectUnavailable, "The default project does not exist", projectId);
+  }
+  if (project.lifecycle === "archived") {
+    return agentFailure(AGENT_ERROR_CODES.projectUnavailable, "The default project is archived", projectId);
+  }
+  return undefined;
+}
+
 export const createAgentCommand = defineCommand({
   name: AGENT_CREATE,
   payloadSchema: createAgentInputSchema,
@@ -43,6 +58,8 @@ export const createAgentCommand = defineCommand({
       if (incomplete !== undefined) return agentFailure(incomplete.code, incomplete.message);
     }
     if (isNameTaken(tx.db, input.name)) return nameTaken(input.name);
+    const projectProblem = checkDefaultProject(tx.db, input.defaultProjectId);
+    if (projectProblem !== undefined) return projectProblem;
     const now = ctx.now();
     const agent: AgentConfig = {
       agentId: randomUUID(),
@@ -95,6 +112,10 @@ export const updateAgentCommand = defineCommand({
     }
     if (changedFields.includes("name") && isNameTaken(tx.db, config.name, current.agentId)) {
       return nameTaken(config.name);
+    }
+    if (changedFields.includes("defaultProjectId")) {
+      const projectProblem = checkDefaultProject(tx.db, config.defaultProjectId);
+      if (projectProblem !== undefined) return projectProblem;
     }
     saveAgent(tx.db, config);
     appendAgentEvent(tx, ctx, "agent", config.agentId, AGENT_EVENT_TYPES.updated, {
