@@ -146,7 +146,7 @@ export const CAPABILITIES_ALL_VERIFIED_TEXT = "Cả ba khả năng đã được
 export const CAPABILITIES_UNAVAILABLE_TEXT =
   "Không tải được báo cáo khả năng của runtime này, nên coi như chưa xác minh. " + CAPABILITY_BLOCKS_START_TEXT;
 export const REAL_SESSION_VERIFY_NOTE =
-  "Việc kiểm chứng khả năng bằng một phiên thật (có thể tốn chi phí sử dụng) chưa có ở trang này; khi có, nó sẽ yêu cầu bạn xác nhận riêng.";
+  "Với Claude Code, nút «Kiểm chứng khả năng» trên thẻ runtime chạy một phiên thật tối thiểu (có thể tốn chi phí nhỏ; luôn hỏi xác nhận trước). Gemini CLI và Antigravity CLI chưa có cách kiểm chứng.";
 
 export type CapabilitySummary = { allSupported: boolean; text: string };
 
@@ -169,7 +169,7 @@ export function summarizeCapabilities(report: CapabilityReport): CapabilitySumma
 export type ReasonText = { message: string; nextAction: string };
 
 const CAPABILITY_NEXT =
-  "Khả năng chỉ được biết sau khi có bằng chứng từ một lần chạy đã xác minh; trang này chưa tạo được bằng chứng đó.";
+  "Khả năng chỉ được biết sau khi có bằng chứng từ một lần chạy đã xác minh. Với Claude Code, bấm «Kiểm chứng khả năng»; các runtime khác chưa có cách kiểm chứng.";
 
 const REASON_TEXTS: Readonly<Record<string, ReasonText>> = {
   [RUNTIME_ERROR_CODES.notInstalled]: {
@@ -244,6 +244,10 @@ const joinText = (text: ReasonText): string => `${text.message} ${text.nextActio
 export const RUNTIME_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   ...Object.fromEntries(Object.entries(REASON_TEXTS).map(([code, text]) => [code, joinText(text)])),
   [RUNTIME_ERROR_CODES.notFound]: "Không tìm thấy runtime này; có thể nó không còn được ghi nhận. Hãy tải lại danh sách.",
+  [RUNTIME_ERROR_CODES.verificationInProgress]:
+    "Một phiên kiểm chứng của runtime này đang chạy (có thể do lần bấm trước hoặc ở cửa sổ khác). Hãy chờ khoảng một phút rồi tải lại danh sách.",
+  [RUNTIME_ERROR_CODES.verificationFailed]:
+    "Phiên kiểm chứng đã chạy nhưng không quan sát được khả năng nào; các khả năng giữ nguyên trạng thái cũ. Phiên có thể đã tốn một khoản nhỏ. Hãy kiểm tra đăng nhập của Claude Code rồi thử lại sau.",
   [RUNTIME_ERROR_CODES.eventConflict]: "Runtime vừa thay đổi trong lúc đang kiểm tra. Hãy bấm «Kiểm tra» lại.",
   VALIDATION_FAILED: "Dữ liệu gửi lên không hợp lệ. Hãy kiểm tra lại rồi thử lại.",
   COMMAND_ID_REUSED: "Mã lệnh này đã được dùng cho nội dung khác. Hãy thử lại thao tác.",

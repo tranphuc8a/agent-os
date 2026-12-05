@@ -40,11 +40,11 @@ describe("command runner", () => {
     const gate = deferred<CommandOutcome<string>>();
     const pending = runner.run(spec(() => gate.promise));
     expect(runner.getSnapshot().busy.has("probe:1")).toBe(true);
-    expect(runner.getSnapshot().announcement).toEqual({ tone: "progress", text: "Đang kiểm tra…" });
+    expect(runner.getSnapshot().announcement).toEqual({ tone: "progress", text: "Đang kiểm tra…", key: "probe:1" });
     gate.resolve({ commandId: "c", correlationId: "r", result: { ok: true, data: "A", evidence: [] } });
     await pending;
     expect(runner.getSnapshot().busy.size).toBe(0);
-    expect(runner.getSnapshot().announcement).toEqual({ tone: "ok", text: "Xong A" });
+    expect(runner.getSnapshot().announcement).toEqual({ tone: "ok", text: "Xong A", key: "probe:1" });
   });
 
   it("ignores a second identical run while the first is in flight (double click)", async () => {
@@ -116,7 +116,7 @@ describe("command runner", () => {
     };
     const result = await runner.run(spec(refuse));
     expect(result?.ok).toBe(false);
-    expect(runner.getSnapshot().announcement).toEqual({ tone: "error", text: "Không thể kiểm tra: Thông điệp cố định" });
+    expect(runner.getSnapshot().announcement).toEqual({ tone: "error", text: "Không thể kiểm tra: Thông điệp cố định", key: "probe:1" });
     await runner.run(spec(refuse));
     expect(seen).toEqual(["command-1", "command-2"]);
   });
@@ -134,7 +134,7 @@ describe("command runner", () => {
         describeFailure: (error) => (error.code === "RUNTIME_PATH_NOT_ALLOWED" ? "Xem ô nhập" : undefined),
       }),
     );
-    expect(runner.getSnapshot().announcement).toEqual({ tone: "error", text: "Xem ô nhập" });
+    expect(runner.getSnapshot().announcement).toEqual({ tone: "error", text: "Xem ô nhập", key: "probe:1" });
   });
 
   it("treats a thrown call as an unknown outcome and releases the busy flag", async () => {
