@@ -8,6 +8,7 @@ import { CommandRegistry } from "../application/commands.js";
 import type { ProjectModuleDeps } from "../application/projects/ports.js";
 import { createDbCapabilityReader } from "../application/runtime/capabilityReader.js";
 import type { RuntimeModuleDeps } from "../application/runtime/ports.js";
+import type { SessionModule } from "../application/sessions/module.js";
 import { createDefaultCommandRegistry } from "../application/systemCommands.js";
 import type { UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { BOOTSTRAP_ENV, resolveBootstrapToken } from "../security/bootstrap.js";
@@ -21,6 +22,7 @@ import { registerGuards } from "./guards.js";
 import { registerHealthRoute } from "./health.js";
 import { registerProjectRoutes } from "./projects.js";
 import { registerRuntimeRoutes } from "./runtimes.js";
+import { registerSessionRoutes } from "./sessions.js";
 import { registerSessionSecurity } from "./session.js";
 import { registerTaskRoutes } from "./tasks.js";
 
@@ -50,7 +52,11 @@ export type AppOptions = {
    * Persistence (db + journal + bus). When present, POST /api/commands/:operation and the event routes (GET /api/events, /api/events/stream) are served; when
    * absent the app is API-only (health/session) and that route does not exist.
    */
-  container?: UnitOfWorkDeps & { projectDeps?: ProjectModuleDeps; runtimeDeps?: RuntimeModuleDeps };
+  container?: UnitOfWorkDeps & {
+    projectDeps?: ProjectModuleDeps;
+    runtimeDeps?: RuntimeModuleDeps;
+    sessions?: SessionModule;
+  };
   /** Command allow-list. Defaults to the built-in registry; tests inject their own. */
   commands?: CommandRegistry;
   /** Event stream tuning (heartbeat interval, per-client buffer cap, replay batch); tests only. */
@@ -137,6 +143,7 @@ export function buildApp({
         createDefaultCommandRegistry({
           ...(container.projectDeps === undefined ? {} : { projects: container.projectDeps }),
           ...(container.runtimeDeps === undefined ? {} : { runtime: container.runtimeDeps }),
+          ...(container.sessions === undefined ? {} : { sessions: container.sessions.commandDeps }),
         }),
       clock,
     });
@@ -149,6 +156,7 @@ export function buildApp({
     });
     registerTaskRoutes(app, { db: container.db });
     registerRuntimeRoutes(app, { db: container.db, clock });
+    registerSessionRoutes(app, { db: container.db });
     registerAgentRoutes(app, {
       db: container.db,
       clock,
