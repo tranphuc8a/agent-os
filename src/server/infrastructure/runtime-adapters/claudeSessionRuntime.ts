@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import {
+  RUNTIME_ERROR_CODES,
   SESSION_ERROR_CODES,
   type EvidenceRef,
   type RuntimeOutputEvent,
@@ -8,7 +9,7 @@ import {
   type RuntimeStopResult,
   type StopSessionInput,
 } from "../../../shared/contracts/index.js";
-import { validateExecutable } from "../../application/runtime/pathCheck.js";
+import { validateExecutable, validatePinnedExecutable } from "../../application/runtime/pathCheck.js";
 import {
   SessionPortError,
   type SessionRuntimePort,
@@ -31,9 +32,11 @@ import {
   type NormalizedRuntimeEvent,
   type OutputLine,
   type ProcessHandle,
+  type StopCoverage,
   type StopEvidence,
   type StopOptions,
   type StopReason,
+  type TreeControl,
 } from "../process/index.js";
 import { AsyncQueue } from "./asyncQueue.js";
 import {
@@ -47,6 +50,15 @@ import {
 export const MAX_CONCURRENT_CLAUDE_SESSIONS = 4;
 export const CLAUDE_INIT_TIMEOUT_MS = 30_000;
 
+/**
+ * stream-json lines are small (one event; text is capped at 64 KiB when read). A longer line is cut and read
+ * as `line_truncated`: 256 KiB keeps one hostile line from costing the event loop a megabyte of parsing and still
+ * fits any real assistant message.
+ */
+export const CLAUDE_MAX_LINE_BYTES = 256 * 1024;
+/** CPU slice after which line processing hands the event loop back (`setImmediate`). */
+const MAX_SLICE_MS = 20;
+
 const MAX_BUFFERED_PRE_INIT_EVENTS = 50;
 const MAX_REMEMBERED_STOPS = 200;
 const EXIT_WAIT_AFTER_CLOSED_STREAMS_MS = 5000;
@@ -56,7 +68,14 @@ export const CLAUDE_SPAWN_EVIDENCE_SOURCE = "runtime.claude-code.spawn";
 export const CLAUDE_INIT_EVIDENCE_SOURCE = "runtime.claude-code.init";
 export const CLAUDE_STOP_EVIDENCE_SOURCE = "runtime.claude-code.stop";
 
-export type ResolvedClaudeRuntime = { executablePath: string };
+export type ResolvedClaudeRuntime = {
+  executablePath: string;
+  /**
+   * `dev:ino:size:mtimeNs` the file must have (the pin of the stored runtime). `null`: the runtime was never
+   * pinned, so nothing is run until it is probed. Omitted: the caller already vouches for the file (tests).
+   */
+  identity?: string | null;
+};
 
 /** Structured facts the adapter observed, for callers (the capability verifier) that need more than the output stream. */
 export type ClaudeSessionObserver = {
@@ -64,8 +83,14 @@ export type ClaudeSessionObserver = {
   onResult?(sessionId: string, info: ResultObservation): void;
   /** One call per hook event the CLI reported (the user's own hooks ran): a count signal only, the hook output is never read. */
   onHookEvent?(sessionId: string): void;
-  /** `alreadyGone`: the process tree had already exited when the stop ran, so no signal demonstrated a stop. */
-  onStop?(sessionId: string, info: { alreadyGone: boolean; confirmedDead: boolean }): void;
+  /**
+   * `alreadyGone`: the process tree had already exited when the stop ran, so no signal demonstrated a stop.
+   * `confirmedDead` holds for `coverage` only; `survivors` = descendants found before the signals that are still alive (a count).
+   */
+  onStop?(
+    sessionId: string,
+    info: { alreadyGone: boolean; confirmedDead: boolean; coverage: StopCoverage; survivors: number },
+  ): void;
 };
 
 export type ClaudeSessionRuntimeOptions = {
@@ -84,6 +109,8 @@ export type ClaudeSessionRuntimeOptions = {
   initTimeoutMs?: number;
   stop?: StopOptions;
   shutdownStop?: StopOptions;
+  /** Process-tree control used to stop sessions; tests inject one to simulate survivors. Default: the host's. */
+  treeControl?: TreeControl;
   observer?: ClaudeSessionObserver;
   clock?: () => number;
 };
@@ -109,6 +136,10 @@ type Entry = {
   sequence: number;
   portStop: boolean;
   stopPromise: Promise<RuntimeStopResult> | undefined;
+  /** Spawned but start() has not returned yet: a stop request ends the start instead of leaving a live process. */
+  starting: boolean;
+  cancelStart: () => void;
+  startCancelled: Promise<"cancelled">;
 };
 
 const WORKSPACE_MESSAGES: Readonly<Record<WorkingDirectoryProblem, string>> = {
@@ -155,7 +186,8 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
   private readonly entries = new Map<string, Entry>();
   private readonly finished = new Map<string, RuntimeStopResult>();
   private readonly settling = new Map<string, Promise<RuntimeStopResult>>();
-  private starting = 0;
+  /** Starts that passed the concurrency check but have no process (entry) yet. */
+  private reserved = 0;
   private closing = false;
   private readonly platform: NodeJS.Platform;
   private readonly files: ExecutableFs;
@@ -175,7 +207,7 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
 
   /** Sessions with a live process (including those still starting). */
   get liveCount(): number {
-    return this.entries.size + this.starting;
+    return this.entries.size + this.reserved;
   }
 
   async start(request: SessionStartRequest): Promise<SessionStartResult> {
@@ -188,28 +220,37 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
         `Đã đạt giới hạn ${String(this.maxConcurrent)} phiên Claude Code chạy đồng thời; dừng một phiên rồi thử lại.`,
       );
     }
-    this.starting += 1;
+    this.reserved += 1;
+    let reservationHeld = true;
+    const releaseReservation = (): void => {
+      if (!reservationHeld) return;
+      reservationHeld = false;
+      this.reserved -= 1;
+    };
     try {
-      return await this.startReserved(request);
+      return await this.startReserved(request, releaseReservation);
     } finally {
-      this.starting -= 1;
+      releaseReservation();
     }
   }
 
-  private async startReserved(request: SessionStartRequest): Promise<SessionStartResult> {
+  private async startReserved(request: SessionStartRequest, releaseReservation: () => void): Promise<SessionStartResult> {
     const sessionId = request.session.sessionId;
     const resolved = this.options.resolveRuntime(request.session.runtimeId);
     if (resolved === undefined) {
       throw new SessionPortError(SESSION_ERROR_CODES.runtimeNotReady, "Runtime Claude Code không còn được đăng ký.");
     }
-    const checked = validateExecutable("claude-code", resolved.executablePath, {
-      platform: this.platform,
-      files: this.files,
-    });
+    const fsDeps = { platform: this.platform, files: this.files };
+    const checked =
+      resolved.identity === undefined
+        ? validateExecutable("claude-code", resolved.executablePath, fsDeps)
+        : validatePinnedExecutable("claude-code", resolved.executablePath, resolved.identity, fsDeps);
     if (!checked.ok) {
       throw new SessionPortError(
         SESSION_ERROR_CODES.runtimeNotReady,
-        `Không thể chạy Claude Code: ${checked.reason.message}`,
+        checked.reason.code === RUNTIME_ERROR_CODES.reprobeRequired
+          ? "Tệp thực thi của Claude Code đã thay đổi hoặc chưa được ghim; hãy chạy kiểm tra (probe) lại runtime trước khi bắt đầu phiên."
+          : `Không thể chạy Claude Code: ${checked.reason.message}`,
       );
     }
 
@@ -242,10 +283,13 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
     let proc: ProcessHandle;
     try {
       proc = await spawnProcess({
-        file: checked.normalizedPath,
+        file: checked.realPath,
+        expectedIdentity: checked.identity,
         args,
         cwd: directory.canonicalPath,
         env: buildRuntimeEnv(this.env, { caseInsensitive: this.platform === "win32" }),
+        maxLineBytes: CLAUDE_MAX_LINE_BYTES,
+        ...(this.options.treeControl === undefined ? {} : { treeControl: this.options.treeControl }),
         ...(this.options.stop === undefined ? {} : { stop: this.options.stop }),
       });
     } catch (error) {
@@ -256,6 +300,12 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
     }
 
     const spawnedAt = new Date(this.clock()).toISOString();
+    let cancelStart: () => void = () => undefined;
+    const startCancelled = new Promise<"cancelled">((resolve) => {
+      cancelStart = () => {
+        resolve("cancelled");
+      };
+    });
     const entry: Entry = {
       sessionId,
       handle: {
@@ -277,28 +327,40 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
       sequence: 0,
       portStop: false,
       stopPromise: undefined,
+      starting: true,
+      cancelStart,
+      startCancelled,
     };
     void proc.exit.then(() => {
       entry.exited = true;
     });
 
+    // Visible to shutdown() from the moment the process exists, not only once the start has finished.
+    this.entries.set(entry.handle.nativeHandleId, entry);
+    releaseReservation();
     try {
+      if (this.closing) throw this.shuttingDown();
       this.confirmWorkingDirectory(proc.pid, directory.canonicalPath);
       if (request.initialPrompt !== undefined) {
         await proc.write(encodeUserMessage(request.initialPrompt));
         await this.waitForInit(entry);
       }
+      if (this.closing) throw this.shuttingDown();
     } catch (error) {
+      this.entries.delete(entry.handle.nativeHandleId);
       await this.abortStart(entry);
       throw error;
     }
-
-    this.entries.set(entry.handle.nativeHandleId, entry);
+    entry.starting = false;
     return {
       handle: entry.handle,
       output: this.stream(entry),
       process: { pid: proc.pid, startedAt: proc.startedAt },
     };
+  }
+
+  private shuttingDown(): SessionPortError {
+    return new SessionPortError(SESSION_ERROR_CODES.startFailed, "Backend đang tắt; phiên đang khởi động bị hủy.");
   }
 
   /** Linux: the child's real cwd must be the directory that was verified (a swap between check and spawn is caught here). */
@@ -319,7 +381,8 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
     });
     try {
       for (;;) {
-        const winner = await Promise.race([entry.stdout.next(), timedOut]);
+        const winner = await Promise.race([entry.stdout.next(), timedOut, entry.startCancelled]);
+        if (winner === "cancelled") throw this.shuttingDown();
         if (winner === "timeout") {
           throw new SessionPortError(
             SESSION_ERROR_CODES.startFailed,
@@ -438,9 +501,16 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
       arm("control");
       let stdoutDone = false;
       let stderrDone = false;
+      let sliceStartedAt = performance.now();
 
       while (pending.size > 0) {
         const tagged = await Promise.race(pending.values());
+        if (performance.now() - sliceStartedAt > MAX_SLICE_MS) {
+          await new Promise<void>((resolve) => {
+            setImmediate(resolve);
+          });
+          sliceStartedAt = performance.now();
+        }
         pending.delete(tagged.src);
         if (tagged.result.done === true) {
           if (tagged.src === "stdout") stdoutDone = true;
@@ -553,6 +623,7 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
 
   private async stopEntry(entry: Entry, reason: StopReason): Promise<RuntimeStopResult> {
     if (entry.stopPromise !== undefined) return entry.stopPromise;
+    if (entry.starting) entry.cancelStart();
     entry.portStop = true;
     const options = reason === "shutdown" ? (this.options.shutdownStop ?? DEFAULT_SHUTDOWN_STOP) : this.options.stop;
     const stopping = this.runStop(entry, reason, options);
@@ -579,6 +650,8 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
       this.options.observer?.onStop?.(entry.sessionId, {
         alreadyGone: evidence.alreadyGone,
         confirmedDead: evidence.confirmedDead,
+        coverage: evidence.verification.coverage,
+        survivors: evidence.verification.descendants?.survivors ?? 0,
       }),
     );
     const refs: EvidenceRef[] = [
@@ -596,9 +669,20 @@ export class ClaudeSessionRuntime implements SessionRuntimePort {
     return { handle: entry.handle, lifecycle, stoppedAt: evidence.completedAt, evidence: refs };
   }
 
-  /** Stops every process this port still runs; later starts are refused. Never throws. */
+  /** Stops every process this port still runs, those still starting included; later starts are refused. Never throws. */
   async shutdown(): Promise<void> {
     this.closing = true;
     await Promise.allSettled([...this.entries.values()].map((entry) => this.stopEntry(entry, "shutdown")));
+  }
+
+  /** SIGKILL of every process group still known; synchronous last resort for `process.on("exit")`. Never throws. */
+  killAllSync(): void {
+    for (const entry of this.entries.values()) {
+      try {
+        process.kill(this.platform === "win32" ? entry.proc.pid : -entry.proc.pid, "SIGKILL");
+      } catch {
+        // already gone
+      }
+    }
   }
 }

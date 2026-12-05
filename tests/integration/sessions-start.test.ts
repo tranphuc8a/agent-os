@@ -70,6 +70,8 @@ describe("session.start: accepted", () => {
     expect(env.fake.calls.start).toHaveLength(1);
     const request = env.fake.requestOf(created.sessionId);
     expect(request.cwd).toBe(fs.realpathSync(env.workspace));
+    // The adapter re-verifies the directory against this root right before it spawns; without it the check is void.
+    expect(request.workspaceRoot).toBe(fs.realpathSync(env.workspace));
     expect(request.initialPrompt).toBe("Hello");
     expect(request.session).toMatchObject({ sessionId: created.sessionId, projectId: env.projectId });
     expect(request.agent).toBeUndefined();

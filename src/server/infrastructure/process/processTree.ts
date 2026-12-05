@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
+import { descendantsOf, listProcInfo, readProcInfo } from "./procScan.js";
 
 export type StopReason = "user" | "timeout" | "shutdown" | "error";
 
@@ -11,7 +12,25 @@ export type SignalRecord = {
   readonly signal: TreeSignal | "taskkill";
   readonly sentAt: string;
   readonly outcome: SignalOutcome;
+  /** Default `process_group`; `descendants` = processes found below the root that are outside its group. */
+  readonly scope?: "process_group" | "descendants";
   readonly detail?: string;
+};
+
+/**
+ * What the verdict looks at. `process_group`: only the process group of the root (a descendant that left the
+ * group, for example with `setsid`, is not seen). `process_group_and_descendants`: the group plus every
+ * descendant found by scanning the process table before the signals (Linux `/proc`); a process that left the
+ * tree before the scan, or whose parent died before it, can still be missed.
+ */
+export type StopCoverage = "process_group" | "process_group_and_descendants";
+
+/** A process found below the root, identified by pid AND start time so a recycled pid is never mistaken for it. */
+export type DescendantRef = {
+  readonly pid: number;
+  readonly startTime: string;
+  /** It shares the root's process group, so the group signal already reaches it. */
+  readonly inGroup: boolean;
 };
 
 export type StopEvidence = {
@@ -26,10 +45,14 @@ export type StopEvidence = {
   /** Result of the real liveness probe made after the last signal; never inferred from signals. */
   readonly verification: {
     readonly method: "process_group_probe" | "pid_probe";
+    /** What the probe covers; see `StopCoverage`. A "dead" verdict holds for that coverage only. */
+    readonly coverage: StopCoverage;
     readonly treeAlive: boolean;
+    /** Descendants found before signalling and how many of them were still alive at the end (counts only). */
+    readonly descendants?: { readonly tracked: number; readonly survivors: number };
     readonly checkedAt: string;
   };
-  /** True only when the post-stop probe found no surviving process of the tree. */
+  /** True only when the post-stop probe found no surviving process within `verification.coverage`. */
   readonly confirmedDead: boolean;
 };
 
@@ -47,6 +70,13 @@ export interface TreeControl {
   signalTree(pid: number, signal: TreeSignal): SignalOutcome;
   /** Windows: terminate the whole tree forcibly (taskkill /T /F). */
   killTreeForcibly(pid: number): Promise<KillTreeResult>;
+  /**
+   * POSIX where the process table can be read: the processes below `rootPid` right now. Undefined = not
+   * supported or not readable, and the stop then covers the process group only.
+   */
+  snapshotDescendants?(rootPid: number): DescendantRef[] | undefined;
+  isDescendantAlive?(ref: DescendantRef): boolean;
+  signalDescendant?(ref: DescendantRef, signal: TreeSignal): SignalOutcome;
   sleep(milliseconds: number): Promise<void>;
   now(): number;
 }
@@ -88,8 +118,38 @@ const realSleep = (milliseconds: number): Promise<void> =>
     setTimeout(resolve, milliseconds);
   });
 
+function linuxDescendantControl(): Pick<TreeControl, "snapshotDescendants" | "isDescendantAlive" | "signalDescendant"> {
+  const alive = (ref: DescendantRef): boolean => {
+    const info = readProcInfo(ref.pid);
+    return info !== undefined && info.startTime === ref.startTime && info.state !== "Z" && info.state !== "X";
+  };
+  return {
+    snapshotDescendants(rootPid) {
+      const all = listProcInfo();
+      if (all === undefined) return undefined;
+      const root = all.find((info) => info.pid === rootPid);
+      return descendantsOf(rootPid, all).map((info) => ({
+        pid: info.pid,
+        startTime: info.startTime,
+        inGroup: root !== undefined && info.pgrp === root.pgrp,
+      }));
+    },
+    isDescendantAlive: alive,
+    signalDescendant(ref, signal) {
+      if (!alive(ref)) return "no_such_process";
+      try {
+        process.kill(ref.pid, signal);
+        return "sent";
+      } catch (error) {
+        return errnoCode(error) === "ESRCH" ? "no_such_process" : "failed";
+      }
+    },
+  };
+}
+
 export function createPosixTreeControl(): TreeControl {
   return {
+    ...(process.platform === "linux" ? linuxDescendantControl() : {}),
     platform: "posix",
     probeMethod: "process_group_probe",
     isTreeAlive: (pid) => probe(-pid),
@@ -172,15 +232,15 @@ export function createTreeControl(systemRoot?: string): TreeControl {
   return createWindowsTreeControl({ systemRoot: root });
 }
 
-async function waitUntilDead(
+async function waitUntil(
   control: TreeControl,
-  pid: number,
+  isGone: () => boolean,
   timeoutMs: number,
   pollIntervalMs: number,
 ): Promise<boolean> {
   const deadline = control.now() + timeoutMs;
   for (;;) {
-    if (!control.isTreeAlive(pid)) return true;
+    if (isGone()) return true;
     const remaining = deadline - control.now();
     if (remaining <= 0) return false;
     await control.sleep(Math.min(pollIntervalMs, remaining));
@@ -189,7 +249,10 @@ async function waitUntilDead(
 
 /**
  * Stops the process tree rooted at `pid` and reports what really happened: the verdict comes from
- * probing the tree after signalling, never from the fact that a signal was sent.
+ * probing after signalling, never from the fact that a signal was sent. The probe covers the process
+ * group and, where the process table can be read, every descendant found before the first signal
+ * (`verification.coverage` says which). Those descendants are signalled too: a session that is stopped
+ * must not leave behind a process of its own that merely changed its group (setsid).
  */
 export async function stopProcessTree(
   pid: number,
@@ -207,9 +270,44 @@ export async function stopProcessTree(
   const requestedAt = iso();
   const signals: SignalRecord[] = [];
 
-  const record = (signal: SignalRecord["signal"], outcome: SignalOutcome, detail?: string): void => {
-    signals.push({ signal, sentAt: iso(), outcome, ...(detail === undefined ? {} : { detail }) });
+  const record = (
+    signal: SignalRecord["signal"],
+    outcome: SignalOutcome,
+    extra: { scope?: SignalRecord["scope"]; detail?: string } = {},
+  ): void => {
+    signals.push({
+      signal,
+      sentAt: iso(),
+      outcome,
+      ...(extra.scope === undefined ? {} : { scope: extra.scope }),
+      ...(extra.detail === undefined ? {} : { detail: extra.detail }),
+    });
   };
+
+  const tracked = new Map<number, DescendantRef>();
+  let scanned = false;
+  const scan = (): void => {
+    const found = control.snapshotDescendants?.(pid);
+    if (found === undefined) return;
+    scanned = true;
+    for (const ref of found) {
+      const known = tracked.get(ref.pid);
+      if (known === undefined || known.startTime !== ref.startTime) tracked.set(ref.pid, ref);
+    }
+  };
+  const aliveDescendants = (): DescendantRef[] =>
+    control.isDescendantAlive === undefined ? [] : [...tracked.values()].filter((ref) => control.isDescendantAlive?.(ref) === true);
+  const signalDescendants = (signal: TreeSignal): void => {
+    const outside = aliveDescendants().filter((ref) => !ref.inGroup);
+    if (outside.length === 0 || control.signalDescendant === undefined) return;
+    const outcomes = outside.map((ref) => control.signalDescendant?.(ref, signal) ?? "failed");
+    const failed = outcomes.filter((outcome) => outcome === "failed").length;
+    record(signal, failed > 0 ? "failed" : "sent", {
+      scope: "descendants",
+      detail: `${String(outside.length)} outside the group${failed > 0 ? `, ${String(failed)} could not be signalled` : ""}`,
+    });
+  };
+  const everythingGone = (): boolean => !control.isTreeAlive(pid) && aliveDescendants().length === 0;
 
   const finish = (alreadyGone: boolean, treeAlive: boolean): StopEvidence => ({
     pid,
@@ -219,7 +317,13 @@ export async function stopProcessTree(
     completedAt: iso(),
     alreadyGone,
     signals,
-    verification: { method: control.probeMethod, treeAlive, checkedAt: iso() },
+    verification: {
+      method: control.probeMethod,
+      coverage: scanned ? "process_group_and_descendants" : "process_group",
+      treeAlive,
+      ...(scanned ? { descendants: { tracked: tracked.size, survivors: aliveDescendants().length } } : {}),
+      checkedAt: iso(),
+    },
     confirmedDead: !treeAlive,
   });
 
@@ -227,15 +331,19 @@ export async function stopProcessTree(
 
   if (control.platform === "win32") {
     const result = await control.killTreeForcibly(pid);
-    record("taskkill", result.outcome, result.detail);
-    const dead = await waitUntilDead(control, pid, verifyTimeoutMs, pollIntervalMs);
+    record("taskkill", result.outcome, result.detail === undefined ? {} : { detail: result.detail });
+    const dead = await waitUntil(control, () => !control.isTreeAlive(pid), verifyTimeoutMs, pollIntervalMs);
     return finish(false, !dead);
   }
 
+  scan();
   record("SIGTERM", control.signalTree(pid, "SIGTERM"));
-  if (await waitUntilDead(control, pid, graceMs, pollIntervalMs)) return finish(false, false);
+  signalDescendants("SIGTERM");
+  if (await waitUntil(control, everythingGone, graceMs, pollIntervalMs)) return finish(false, false);
 
+  scan();
   record("SIGKILL", control.signalTree(pid, "SIGKILL"));
-  const dead = await waitUntilDead(control, pid, verifyTimeoutMs, pollIntervalMs);
+  signalDescendants("SIGKILL");
+  const dead = await waitUntil(control, everythingGone, verifyTimeoutMs, pollIntervalMs);
   return finish(false, !dead);
 }

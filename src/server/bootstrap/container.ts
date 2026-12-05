@@ -7,6 +7,7 @@ import { createDefaultRuntimeDeps, type RuntimeModuleDeps } from "../application
 import { demoteReadyRuntimesAfterRestart } from "../application/runtime/restartRecovery.js";
 import { createSessionModule, type SessionModule, type SessionModuleOptions } from "../application/sessions/index.js";
 import { createDefaultSessionPort } from "../infrastructure/runtime-adapters/defaultSessionPort.js";
+import { killRunningFixedCommandsSync } from "../infrastructure/runtime-adapters/runFixedCommand.js";
 import { revalidateProjects, type RevalidationSummary } from "../application/projects/revalidate.js";
 import type { DomainEventBus, UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { openDatabase, type Db } from "../infrastructure/sqlite/database.js";
@@ -31,7 +32,15 @@ export type Container = UnitOfWorkDeps & {
   sessions: SessionModule;
   /** MOD-09: the approval gate wired into `projectDeps`, the authorization service and the approval commands. */
   approvals: ApprovalModule;
-  /** Stops live sessions (reason `shutdown`, bounded wait), then closes the database. Prefer it to close(). */
+  /**
+   * Stops every process the backend started (live sessions with reason `shutdown`, sessions still starting, a
+   * running verification, running version/auth probes), concurrently, with bounded waits. The database stays open
+   * so requests that are still in flight can finish; call it in parallel with `app.close()`, then `close()`.
+   */
+  stopProcesses(): Promise<void>;
+  /** Last resort for `process.on("exit")`: SIGKILL the process group of everything still running. Synchronous; never throws. */
+  killAllSync(): void;
+  /** `stopProcesses()` then closes the database. Prefer it to a bare close() when nothing else is in flight. */
   shutdown(): Promise<void>;
   /** Closes the database. Call only after in-flight work has finished (after app.close()). */
   close(): void;
@@ -77,6 +86,29 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       ...options.sessions,
       port: options.sessions?.port ?? createDefaultSessionPort({ db, runtime: runtimeDeps }),
     });
+    // The port and the verifier are stopped at the same time as the supervisor (not after it): a session that is still
+    // waiting for its init must be cancelled too, and the supervisor waits for such a start to finish.
+    const stopProcesses = async (): Promise<void> => {
+      killRunningFixedCommandsSync();
+      await Promise.allSettled([
+        sessions.supervisor.shutdown(),
+        sessions.port.shutdown?.(),
+        runtimeDeps.verifier?.shutdown?.(),
+      ]);
+    };
+    const killAllSync = (): void => {
+      for (const kill of [
+        () => sessions.port.killAllSync?.(),
+        () => runtimeDeps.verifier?.killAllSync?.(),
+        killRunningFixedCommandsSync,
+      ]) {
+        try {
+          kill();
+        } catch {
+          // best effort inside an exit handler
+        }
+      }
+    };
     const closeDatabase = (): void => {
       sessions.detach();
       if (db.open) db.close();
@@ -93,9 +125,10 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       runtimesNeedingReprobe,
       sessions,
       approvals,
+      stopProcesses,
+      killAllSync,
       shutdown: async () => {
-        await sessions.supervisor.shutdown();
-        await Promise.allSettled([sessions.port.shutdown?.(), runtimeDeps.verifier?.shutdown?.()]);
+        await stopProcesses();
         closeDatabase();
       },
       close: closeDatabase,

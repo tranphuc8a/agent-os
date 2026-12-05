@@ -8,6 +8,10 @@ export type OutputLine = {
 
 export const DEFAULT_MAX_LINE_BYTES = 1024 * 1024;
 
+/** Chunks shorter than this are gathered and merged in runs, so a child writing one byte at a time cannot pile up millions of Buffer objects. */
+const TINY_CHUNK_BYTES = 256;
+const TINY_RUN_LENGTH = 128;
+
 const NEWLINE = 0x0a;
 const CARRIAGE_RETURN = 0x0d;
 
@@ -41,6 +45,7 @@ export function trimIncompleteUtf8(bytes: Buffer): Buffer {
 export class LineSplitter {
   private readonly maxLineBytes: number;
   private parts: Buffer[] = [];
+  private tiny: Buffer[] = [];
   private keptBytes = 0;
   private totalBytes = 0;
   private truncated = false;
@@ -83,11 +88,29 @@ export class LineSplitter {
     }
     const kept = segment.length > room ? segment.subarray(0, room) : segment;
     if (segment.length > room) this.truncated = true;
-    this.parts.push(Buffer.from(kept));
+    if (kept.length < TINY_CHUNK_BYTES) {
+      this.tiny.push(Buffer.from(kept));
+      if (this.tiny.length >= TINY_RUN_LENGTH) this.flushTiny();
+    } else {
+      this.flushTiny();
+      this.parts.push(Buffer.from(kept));
+    }
     this.keptBytes += kept.length;
   }
 
+  private flushTiny(): void {
+    if (this.tiny.length === 0) return;
+    this.parts.push(Buffer.concat(this.tiny));
+    this.tiny = [];
+  }
+
+  /** Buffer objects held for the line being read (diagnostics and tests). */
+  get pendingBufferCount(): number {
+    return this.parts.length + this.tiny.length;
+  }
+
   private finishLine(): OutputLine {
+    this.flushTiny();
     let bytes: Buffer = Buffer.concat(this.parts, this.keptBytes);
     const truncated = this.truncated;
     const total = this.totalBytes;

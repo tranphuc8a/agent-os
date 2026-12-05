@@ -77,3 +77,29 @@ describe("trimIncompleteUtf8", () => {
     expect(trimIncompleteUtf8(bytes("abc")).toString()).toBe("abc");
   });
 });
+
+describe("LineSplitter with many tiny chunks", () => {
+  it("merges them in runs instead of holding one Buffer per chunk", () => {
+    const splitter = new LineSplitter(1024 * 1024);
+    const one = Buffer.from("a");
+    for (let index = 0; index < 100_000; index += 1) splitter.push(one);
+    expect(splitter.pendingBufferCount).toBeLessThan(1000);
+    const [line] = splitter.push(Buffer.from("\n"));
+    expect(line?.bytes).toBe(100_000);
+    expect(line?.text).toBe("a".repeat(100_000));
+    expect(splitter.pendingBufferCount).toBe(0);
+  });
+
+  it("keeps the order of tiny and large chunks and still honours the limit", () => {
+    const splitter = new LineSplitter(1000);
+    splitter.push(Buffer.from("ab"));
+    splitter.push(Buffer.from("c".repeat(500)));
+    splitter.push(Buffer.from("d"));
+    splitter.push(Buffer.from("e".repeat(600)));
+    const [line] = splitter.push(Buffer.from("\n"));
+    expect(line?.truncated).toBe(true);
+    expect(line?.text).toBe(`abc${"c".repeat(499)}d${"e".repeat(499)}`.slice(0, 1000));
+    expect(line?.bytes).toBe(2 + 500 + 1 + 600);
+  });
+});
+

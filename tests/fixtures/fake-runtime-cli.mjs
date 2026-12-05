@@ -22,10 +22,12 @@ const keepAlive = () => setInterval(() => undefined, 1000);
 const ignoreSigterm = () => process.on("SIGTERM", () => undefined);
 const fixture = (name) => readFileSync(path.join(here, name), "utf8").split("\n").filter(Boolean);
 
-function spawnStubbornChild() {
+// `detached: true` makes the child its own session and process group (setsid): it escapes a group kill.
+function spawnStubbornChild(detached = false) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--mode=stubborn-leaf"], {
       stdio: ["ignore", "pipe", "ignore"],
+      detached,
     });
     child.stdout.once("data", () => {
       child.stdout.destroy();
@@ -85,6 +87,11 @@ async function runClaudeSession() {
     );
   }
   if (scenario === "ignore-term") ignoreSigterm();
+  if (scenario === "escaped-child") {
+    const childPid = await spawnStubbornChild(true);
+    const childRecord = options.get("child-record");
+    if (childRecord) writeFileSync(childRecord, String(childPid));
+  }
   if (scenario === "stderr-noise") process.stderr.write("fake stderr line\n");
   keepAlive();
   let turns = 0;
@@ -127,6 +134,13 @@ async function runClaudeSession() {
       case "budget-exceeded":
         emitJson(fakeResult({ subtype: "error_max_budget_usd", is_error: true, terminal_reason: "budget" }));
         return;
+      case "flood-deep": {
+        const deep = `${"[".repeat(100_000)}${"]".repeat(100_000)}\n`;
+        for (let line = 0; line < numberOption("flood-lines", 40); line += 1) {
+          if (!process.stdout.write(deep)) await new Promise((resolve) => process.stdout.once("drain", resolve));
+        }
+        break;
+      }
       case "silent-turn":
         emitJson(fakeResult());
         return;

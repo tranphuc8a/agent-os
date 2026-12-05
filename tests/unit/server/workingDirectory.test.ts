@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { verifyWorkingDirectory } from "../../../src/server/infrastructure/filesystem/workingDirectory.js";
+import { verifyWorkingDirectory, type WorkingDirectoryFs } from "../../../src/server/infrastructure/filesystem/workingDirectory.js";
 import { isWindows, linkDirectory, makeTempDir, symlinksSupported, type TempDir } from "../../helpers/fsKit.js";
 
 let dir: TempDir;
@@ -59,3 +59,42 @@ describe("verifyWorkingDirectory", () => {
     expect(verdict.ok).toBe(false);
   });
 });
+
+describe.skipIf(isWindows)("verifyWorkingDirectory: the opened directory must be the one the path names (device and inode)", () => {
+  /** The real filesystem, except that the final `statSync` of the canonical path is made to answer with `named`. */
+  function withNamedStat(project: string, named: (real: fs.Stats) => { dev: number; ino: number }): WorkingDirectoryFs {
+    return {
+      openSync: fs.openSync,
+      fstatSync: fs.fstatSync,
+      closeSync: fs.closeSync,
+      realpathSync: fs.realpathSync,
+      lstatSync: fs.lstatSync,
+      statSync: ((target: fs.PathLike) => {
+        const stat = fs.statSync(target);
+        return target === project ? Object.assign(Object.create(stat) as fs.Stats, named(stat)) : stat;
+      }) as typeof fs.statSync,
+    };
+  }
+
+  it("is replaced when the inode differs", () => {
+    const project = path.join(root, "project");
+    fs.mkdirSync(project);
+    const swapped = withNamedStat(project, (real) => ({ dev: real.dev, ino: real.ino + 1 }));
+    expect(verifyWorkingDirectory(project, { fs: swapped })).toEqual({ ok: false, problem: "replaced" });
+  });
+
+  it("is replaced when the device differs", () => {
+    const project = path.join(root, "project");
+    fs.mkdirSync(project);
+    const swapped = withNamedStat(project, (real) => ({ dev: real.dev + 1, ino: real.ino }));
+    expect(verifyWorkingDirectory(project, { fs: swapped })).toEqual({ ok: false, problem: "replaced" });
+  });
+
+  it("is accepted when both match", () => {
+    const project = path.join(root, "project");
+    fs.mkdirSync(project);
+    const same = withNamedStat(project, (real) => ({ dev: real.dev, ino: real.ino }));
+    expect(verifyWorkingDirectory(project, { fs: same })).toEqual({ ok: true, canonicalPath: project });
+  });
+});
+

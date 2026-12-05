@@ -179,6 +179,31 @@ describe("authentication failure", () => {
   });
 });
 
+describe("authentication failure label belongs to one turn", () => {
+  const authFailure = '{"type":"assistant","error":"authentication_failed","message":{"content":[]}}';
+  const apiErrorResult = '{"type":"result","is_error":true,"terminal_reason":"api_error","result":"boom"}';
+
+  it("relabels the result of the same turn", () => {
+    const parser = createClaudeStreamParser();
+    parser.parseLine(authFailure);
+    expect(parser.parseLine(apiErrorResult)).toMatchObject([{ kind: "result", errorCode: "authentication_failed" }]);
+  });
+
+  it("does not relabel a later, unrelated api_error result", () => {
+    const parser = createClaudeStreamParser();
+    parser.parseLine(authFailure);
+    parser.parseLine(apiErrorResult);
+    expect(parser.parseLine(apiErrorResult)).toMatchObject([{ kind: "result", errorCode: "api_error" }]);
+  });
+
+  it("a successful result also ends the turn", () => {
+    const parser = createClaudeStreamParser();
+    parser.parseLine(authFailure);
+    parser.parseLine('{"type":"result","is_error":false}');
+    expect(parser.parseLine(apiErrorResult)).toMatchObject([{ kind: "result", errorCode: "api_error" }]);
+  });
+});
+
 describe("robustness", () => {
   it("ignores blank lines", () => {
     expect(parseClaudeStreamLine("")).toEqual([]);
@@ -197,6 +222,26 @@ describe("robustness", () => {
     ]);
     expect(parseClaudeStreamLine("42")).toMatchObject([{ kind: "invalid", reason: "not_an_object" }]);
     expect(parseClaudeStreamLine("null")).toMatchObject([{ kind: "invalid", reason: "not_an_object" }]);
+  });
+
+  it("refuses a deeply nested line before parsing it, whatever its brackets are", () => {
+    const hostile = [
+      `${"[".repeat(100_000)}${"]".repeat(100_000)}`,
+      `${'{"a":'.repeat(40_000)}1${"}".repeat(40_000)}`,
+      `{"type":"result","x":${"[".repeat(100_000)}${"]".repeat(100_000)}}`,
+    ];
+    for (const line of hostile) {
+      const started = performance.now();
+      expect(parseClaudeStreamLine(line)).toMatchObject([{ kind: "invalid", reason: "too_deeply_nested" }]);
+      expect(performance.now() - started).toBeLessThan(25);
+    }
+  });
+
+  it("does not count brackets inside strings as nesting, and still reads a big flat event", () => {
+    const text = `${"[{(".repeat(2000)}\\"${"]".repeat(2000)}`;
+    const line = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text }] } });
+    expect(line.length).toBeGreaterThan(2048);
+    expect(parseClaudeStreamLine(line)).toMatchObject([{ kind: "assistant_message" }]);
   });
 
   it("flags a line the reader truncated without trying to parse it", () => {

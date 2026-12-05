@@ -107,6 +107,26 @@ describe.skipIf(isWindows)("sessions through the real Claude Code port (fake CLI
     expect(fs.existsSync(fake.recordPath)).toBe(false);
   });
 
+  it("a runtime whose executable changed since it was pinned fails the start with RUNTIME_NOT_READY and runs nothing", async () => {
+    const fake = makeFakeClaude(dir.root);
+    const runtimeId = seedRuntime(h, { executablePath: fake.file });
+    fs.appendFileSync(fake.file, "# replaced after the pin\n");
+    const created = expectSession((await runCommand(env, "session.start", { runtimeId, projectId })).body);
+    const failed = await waitForLifecycle(env, created.sessionId, "failed");
+    expect(failed.failureCode).toBe("SESSION_RUNTIME_NOT_READY");
+    expect(fs.existsSync(fake.recordPath)).toBe(false);
+  });
+
+  it("a runtime row that was never pinned (written before the pin existed) fails the start until it is probed", async () => {
+    const fake = makeFakeClaude(dir.root);
+    const runtimeId = seedRuntime(h, { executablePath: fake.file });
+    h.container.db.prepare("UPDATE runtimes SET executable_identity = NULL WHERE runtime_id = ?").run(runtimeId);
+    const created = expectSession((await runCommand(env, "session.start", { runtimeId, projectId })).body);
+    const failed = await waitForLifecycle(env, created.sessionId, "failed");
+    expect(failed.failureCode).toBe("SESSION_RUNTIME_NOT_READY");
+    expect(fs.existsSync(fake.recordPath)).toBe(false);
+  });
+
   it("Gemini and Antigravity have no driver: the session fails with RUNTIME_NOT_READY and nothing is spawned", async () => {
     for (const kind of ["gemini-cli", "antigravity-cli"] as const) {
       const fake = makeFakeClaude(dir.root);
