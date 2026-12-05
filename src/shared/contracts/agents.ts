@@ -32,6 +32,7 @@ export const AGENT_ERROR_CODES = {
   instructionsRequired: "AGENT_INSTRUCTIONS_REQUIRED",
   inUseConfirmationRequired: "AGENT_IN_USE_CONFIRMATION_REQUIRED",
   notRunnable: "AGENT_NOT_RUNNABLE",
+  projectUnavailable: "AGENT_PROJECT_UNAVAILABLE",
 } as const;
 
 export const AGENT_EVENT_TYPES = {
