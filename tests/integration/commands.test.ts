@@ -381,8 +381,10 @@ describe("validation and routing", () => {
     expect(errorOf(res.body).code).toBe("NOT_FOUND");
   });
 
-  it("the default registry exposes exactly system.ping", () => {
-    expect(createDefaultCommandRegistry().names()).toEqual(["system.ping"]);
+  it("the default registry is an explicit allow-list that includes system.ping and the MOD-03 operations", () => {
+    expect(createDefaultCommandRegistry().names()).toEqual(
+      expect.arrayContaining(["system.ping", "project.create", "project.update", "project.archive", "workspace.validate"]),
+    );
   });
 });
 

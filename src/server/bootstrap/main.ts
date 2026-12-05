@@ -24,6 +24,7 @@ try {
 const app = buildApp({ port, logger: true, container });
 logListenerError = (error) => { app.log.error({ err: error }, "event listener failed"); };
 app.log.info({ dataDir: config.dataDir, schemaVersion: container.schemaVersion }, "persistence ready");
+app.log.info(container.projectRevalidation, "project workspaces revalidated");
 
 let closing = false;
 function shutdown(): void {
