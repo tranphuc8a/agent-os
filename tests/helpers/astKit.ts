@@ -39,6 +39,38 @@ export function staticString(node: ts.Node): string | undefined {
     }
     return text;
   }
+  if (ts.isCallExpression(node)) return staticCall(node);
+  return undefined;
+}
+
+const staticNumber = (node: ts.Node): number | undefined => (ts.isNumericLiteral(node) ? Number(node.text) : undefined);
+
+/** `"a".concat("b")`, `["a", "b"].join("")`, `"A".toLowerCase()`, `String.fromCharCode(99, 100)`: calls whose result is known without running them. */
+function staticCall(node: ts.CallExpression): string | undefined {
+  const callee = node.expression;
+  if (!ts.isPropertyAccessExpression(callee)) return undefined;
+  const method = callee.name.text;
+  const receiver = callee.expression;
+  if (ts.isIdentifier(receiver) && receiver.text === "String" && (method === "fromCharCode" || method === "fromCodePoint")) {
+    const codes = node.arguments.map(staticNumber);
+    if (codes.some((code) => code === undefined || !Number.isInteger(code) || code < 0 || code > 0x10ffff)) return undefined;
+    return String.fromCodePoint(...(codes as number[]));
+  }
+  if (method === "join" && ts.isArrayLiteralExpression(receiver)) {
+    const parts = receiver.elements.map(staticString);
+    const separator = node.arguments[0] === undefined ? "," : staticString(node.arguments[0]);
+    if (separator === undefined || parts.some((part) => part === undefined)) return undefined;
+    return (parts as string[]).join(separator);
+  }
+  const text = staticString(receiver);
+  if (text === undefined) return undefined;
+  if (method === "toLowerCase" || method === "toUpperCase" || method === "trim") {
+    return node.arguments.length === 0 ? (method === "trim" ? text.trim() : method === "toLowerCase" ? text.toLowerCase() : text.toUpperCase()) : undefined;
+  }
+  if (method === "concat") {
+    const rest = node.arguments.map(staticString);
+    return rest.some((part) => part === undefined) ? undefined : text + (rest as string[]).join("");
+  }
   return undefined;
 }
 
@@ -70,7 +102,13 @@ export function textsOf(file: ts.SourceFile): string[] {
   return texts;
 }
 
-export type Module = { specifier: string | undefined; kind: "import" | "export" | "dynamic" | "require" | "builtin"; names: string[] | "all" };
+export type Module = {
+  specifier: string | undefined;
+  kind: "import" | "export" | "dynamic" | "require" | "builtin";
+  names: string[] | "all";
+  /** `import type ...` / `export type ...` / every named import marked `type`: erased at compile time, it loads nothing. */
+  typeOnly: boolean;
+};
 
 const nameOf = (specifier: ts.ImportSpecifier | ts.ExportSpecifier): string => (specifier.propertyName ?? specifier.name).text;
 
@@ -93,24 +131,27 @@ export function modulesOf(source: string): Module[] {
             : clause.namedBindings !== undefined && ts.isNamedImports(clause.namedBindings)
               ? clause.namedBindings.elements.map(nameOf)
               : [];
-      found.push({ specifier: staticString(node.moduleSpecifier), kind: "import", names });
+      const named = clause?.namedBindings !== undefined && ts.isNamedImports(clause.namedBindings) ? clause.namedBindings.elements : [];
+      const typeOnly =
+        clause !== undefined && (clause.isTypeOnly || (clause.name === undefined && named.length > 0 && named.every((element) => element.isTypeOnly)));
+      found.push({ specifier: staticString(node.moduleSpecifier), kind: "import", names, typeOnly });
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined) {
       const names: string[] | "all" =
         node.exportClause !== undefined && ts.isNamedExports(node.exportClause) ? node.exportClause.elements.map(nameOf) : "all";
-      found.push({ specifier: staticString(node.moduleSpecifier), kind: "export", names });
+      found.push({ specifier: staticString(node.moduleSpecifier), kind: "export", names, typeOnly: node.isTypeOnly });
     } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      found.push({ specifier: staticString(node.moduleReference.expression), kind: "require", names: "all" });
+      found.push({ specifier: staticString(node.moduleReference.expression), kind: "require", names: "all", typeOnly: false });
     } else if (ts.isCallExpression(node)) {
       const callee = node.expression;
       const argument = node.arguments[0];
       const specifier = argument === undefined ? undefined : staticString(argument);
-      if (callee.kind === ts.SyntaxKind.ImportKeyword) found.push({ specifier, kind: "dynamic", names: "all" });
-      else if (ts.isIdentifier(callee) && callee.text === "require") found.push({ specifier, kind: "require", names: "all" });
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) found.push({ specifier, kind: "dynamic", names: "all", typeOnly: false });
+      else if (ts.isIdentifier(callee) && callee.text === "require") found.push({ specifier, kind: "require", names: "all", typeOnly: false });
       else if (
         (ts.isPropertyAccessExpression(callee) && callee.name.text === "getBuiltinModule") ||
         (ts.isElementAccessExpression(callee) && staticString(callee.argumentExpression) === "getBuiltinModule")
       ) {
-        found.push({ specifier, kind: "builtin", names: "all" });
+        found.push({ specifier, kind: "builtin", names: "all", typeOnly: false });
       }
     }
     ts.forEachChild(node, visit);
@@ -140,21 +181,59 @@ export function sqlCalls(file: ts.SourceFile): ts.CallExpression[] {
   return calls;
 }
 
-export const normalizeSql = (text: string): string => text.replace(/["`[\]]/g, "").replace(/\s+/g, " ").trim();
-const WRITE =
-  /\b(?:(INSERT(?: OR \w+)? INTO) ([\w?]+)(?= ?(?:\(|VALUES\b|SELECT\b|DEFAULT\b|$))|(REPLACE INTO) ([\w?]+)(?= ?(?:\(|VALUES\b|SELECT\b|DEFAULT\b|$))|(UPDATE(?: OR \w+)?) ([\w?]+)(?= SET\b)|(DELETE FROM) ([\w?]+)(?= ?(?:WHERE\b|RETURNING\b|;|$)))/gi;
-
-/** The tables a piece of SQL text writes to, with the statement kind. Quotes, line breaks and case do not hide them. */
-export function writesIn(text: string): { kind: string; table: string }[] {
-  const writes: { kind: string; table: string }[] = [];
-  for (const match of normalizeSql(text).matchAll(WRITE)) {
-    const groups = [match.slice(1, 3), match.slice(3, 5), match.slice(5, 7), match.slice(7, 9)];
-    const [kind, table] = groups.find((group) => group[0] !== undefined) ?? [];
-    writes.push({ kind: (kind ?? "").toUpperCase().replace(/\s+/g, " "), table: (table ?? "").toLowerCase() });
-  }
-  return writes;
+/** `db.prepare` (or `{ prepare } = db`, `db["prepare"]`) used as anything but the callee of a direct call: `.bind`, `.call`, an alias, a callback. */
+export function sqlReferences(file: ts.SourceFile): string[] {
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    let name: string | undefined;
+    if (ts.isPropertyAccessExpression(node)) name = node.name.text;
+    else if (ts.isElementAccessExpression(node)) name = staticString(node.argumentExpression);
+    else if (ts.isBindingElement(node)) {
+      const key = node.propertyName ?? node.name;
+      name = ts.isIdentifier(key) || ts.isStringLiteralLike(key) ? key.text : undefined;
+    }
+    if (name !== undefined && SQL_CALLS.has(name)) {
+      const direct = (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) && ts.isCallExpression(node.parent) && node.parent.expression === node;
+      if (!direct) found.push(name);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
 }
 
+export const normalizeSql = (text: string): string => text.replace(/["`[\]]/g, "").replace(/\s+/g, " ").trim();
+const TABLE = String.raw`((?:\w+\.)?[\w?]+)`;
+const ALIAS = String.raw`(?: (?:AS )?\w+)?`;
+const WRITE = new RegExp(
+  [
+    String.raw`(INSERT(?: OR \w+)?) INTO ${TABLE}(?=${ALIAS} ?(?:\(|VALUES\b|SELECT\b|DEFAULT\b|WITH\b|$))`,
+    String.raw`(REPLACE) INTO ${TABLE}(?=${ALIAS} ?(?:\(|VALUES\b|SELECT\b|DEFAULT\b|WITH\b|$))`,
+    String.raw`(UPDATE(?: OR \w+)?) ${TABLE}(?=${ALIAS} SET\b)`,
+    String.raw`(DELETE) FROM ${TABLE}(?=${ALIAS} ?(?:WHERE\b|RETURNING\b|ORDER\b|LIMIT\b|;|$))`,
+    String.raw`(DROP|ALTER|CREATE(?: (?:TEMP|TEMPORARY|UNIQUE|VIRTUAL))?) (?:TABLE|TRIGGER|INDEX|VIEW)(?: IF (?:NOT )?EXISTS)? ${TABLE}`,
+  ].join("|"),
+  "gi",
+);
+
+/**
+ * The tables a piece of SQL text writes to, with the statement kind. Quotes, line breaks, case, a schema prefix
+ * (`main.tasks`) and an alias (`tasks AS t`) do not hide them. An upsert (`ON CONFLICT ... DO UPDATE`) is reported as
+ * a write of its own, since it changes a row the insert did not create.
+ */
+export function writesIn(text: string): { kind: string; table: string }[] {
+  const writes: { kind: string; table: string }[] = [];
+  const sql = normalizeSql(text);
+  for (const match of sql.matchAll(WRITE)) {
+    const at = match.findIndex((group, index) => index > 0 && group !== undefined);
+    const kind = (match[at] ?? "").toUpperCase().replace(/\s+/g, " ");
+    const table = (match[at + 1] ?? "").toLowerCase().split(".").pop() ?? "";
+    writes.push({ kind: at === 9 ? `${kind} DDL` : at === 1 ? `${kind} INTO` : at === 3 ? "REPLACE INTO" : at === 7 ? "DELETE FROM" : kind, table });
+  }
+  if (/\bON CONFLICT\b.*\bDO UPDATE\b/i.test(sql)) writes.push({ kind: "UPSERT", table: "(on conflict do update)" });
+  if (/\bATTACH(?: DATABASE)? \S+ AS \w+/i.test(sql)) writes.push({ kind: "ATTACH", table: "(database)" });
+  return writes;
+}
 
 /**
  * SQL rules. A file outside the repository may not run SQL at all. The repository may only INSERT INTO its own tables
@@ -164,6 +243,7 @@ export function writesIn(text: string): { kind: string; table: string }[] {
 export function sqlViolations(source: string, isRepository: boolean, ownTables: ReadonlySet<string>): string[] {
   const file = parse(source);
   const violations: string[] = [];
+  for (const name of sqlReferences(file)) violations.push(`SQL function used other than as a direct call: ${name}`);
   if (!isRepository) for (const call of sqlCalls(file)) violations.push(`SQL call outside the repository: ${call.expression.getText(file)}`);
   for (const text of textsOf(file)) {
     for (const write of writesIn(text)) {
@@ -199,6 +279,23 @@ export function sqlViolations(source: string, isRepository: boolean, ownTables: 
     }
   }
   return violations;
+}
+
+/**
+ * Every name in the source that `pattern` (anchored by the caller) matches: identifiers, property and binding names, and
+ * every piece of text the code builds or contains, including a key made by `+`, a template, `.join`, `.concat`,
+ * `.toLowerCase` or `String.fromCharCode`. Comments do not count.
+ */
+export function namedUses(source: string, pattern: RegExp): string[] {
+  const file = parse(source);
+  const found: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node) && pattern.test(node.text)) found.push(node.text);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  for (const text of textsOf(file)) if (pattern.test(text)) found.push(text);
+  return found;
 }
 
 /** Whether the source names something in `pattern` as identifier, string, or property (comments do not count). */

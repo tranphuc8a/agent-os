@@ -8,6 +8,7 @@ import {
   files,
   inputFieldNames,
   modulesOf,
+  namedUses,
   namesAny,
   parse,
   read,
@@ -15,12 +16,17 @@ import {
   routeMethods,
   sqlViolations as scanSql,
   staticString,
+  textsOf,
+  writesIn,
 } from "../../helpers/astKit.js";
 
 /**
- * Architecture rules of MOD-07 step 7a (ADR 0015): a run is born queued from a confirmed, hashed plan and nothing
- * more. The module never starts a session, never dispatches, never decides a permission, never moves a task and never
- * writes a state other than the initial `queued`/`pending`. Every rule works on the syntax tree (see astKit).
+ * Architecture rules of MOD-07 step 7a (ADR 0015, section P2-C6): a run is born queued from a confirmed, hashed plan
+ * and may be cancelled while it is still queued, nothing more. The module never starts a session, never dispatches,
+ * never decides a permission, never moves a task and never writes a state other than `queued`/`pending`/`cancelled`.
+ * Every rule works on the syntax tree (see astKit). Imports are an ALLOWLIST per layer: whatever is not named below
+ * is refused, so a new path to anywhere (a nested directory, a `.ts` specifier, the container, the HTTP layer) fails
+ * until someone decides on purpose that it is allowed.
  */
 const orchestrationFiles = [
   ...files(path.join(SRC, "application/orchestration")),
@@ -40,42 +46,125 @@ const OWN_TABLES = new Set([
   "run_state_history",
   "run_node_state_history",
 ]);
+/** `active_run_tasks` is kept by triggers only: no code of the module writes it, and no other module may either. */
+const ORCHESTRATION_TABLES = new Set([...OWN_TABLES, "active_run_tasks"]);
 const sqlViolations = (source: string, isRepository: boolean): string[] => scanSql(source, isRepository, OWN_TABLES);
 
-const FORBIDDEN_MODULE = /^(node:)?(child_process|fs|fs\/promises|net|http|https|http2|tls|dgram|cluster|worker_threads|vm|dns|readline|repl|inspector|module|timers|timers\/promises)$/;
-const FORBIDDEN_INFRASTRUCTURE = /infrastructure\/(process|filesystem|runtime-adapters)/;
-/** The only files of another module's application layer the orchestration may reach, and why. */
-const ALLOWED_USE_CASE_FILES = new Set([
-  "agents/agentSnapshots", // capture of the agent configuration at start
-  "tasks/taskViews", // MOD-04's own evaluation of a dependency (read)
-  "collaboration/ports", // the RunLookupPort type
-  "permissions/ports", // the RunPolicyPort type
-]);
+type Layer = "domain" | "application" | "http" | "repository";
+type Policy = {
+  /** Directories whose files may be imported as a whole. */
+  prefixes: readonly string[];
+  /** Single files (path from the repository root, no extension) that may be imported. */
+  targets: ReadonlySet<string>;
+  /** Files that may be imported for their types only. */
+  typeOnlyTargets: ReadonlySet<string>;
+  packages: ReadonlySet<string>;
+  typeOnlyPackages: ReadonlySet<string>;
+};
+
+const S = "src/server";
+const CONTRACTS = "src/shared/contracts/index";
+const READ_ONLY_REPOSITORIES = new Set(["agentRepository", "taskRepository", "projectRepository", "runtimeRepository"].map((name) => `${S}/infrastructure/sqlite/${name}`));
 const READ_ONLY_FUNCTION = /^(find|get|list|latest)[A-Z]/;
-const OTHER_REPOSITORY = /\/(task|project|agent|runtime|session|approval|collaboration|command|event)[A-Za-z]*Repository(\.js)?$/;
+const set = (...values: string[]): ReadonlySet<string> => new Set(values);
 
-const MODULE_DIRS = "tasks|sessions|agents|projects|runtime|permissions|collaboration";
-const DOMAIN_ALLOWED_FILES = new Set(["permissions/actions"]); // classOf: the permission class of a workspace action
+const POLICIES: Record<Layer, Policy> = {
+  domain: {
+    prefixes: [`${S}/domain/orchestration/`],
+    targets: set(`${S}/domain/permissions/actions`, CONTRACTS), // classOf: the permission class of a workspace action
+    typeOnlyTargets: set(),
+    packages: set(),
+    typeOnlyPackages: set(),
+  },
+  application: {
+    prefixes: [`${S}/application/orchestration/`, `${S}/domain/orchestration/`],
+    targets: set(
+      CONTRACTS,
+      `${S}/application/commands`,
+      `${S}/application/unitOfWork`,
+      `${S}/application/canonicalJson`,
+      `${S}/application/agents/agentSnapshots`, // capture of the agent configuration at start
+      `${S}/application/tasks/taskViews`, // MOD-04's own evaluation of a dependency (read)
+      `${S}/application/collaboration/ports`, // the RunLookupPort type
+      `${S}/application/permissions/ports`, // the RunPolicyPort type
+      `${S}/infrastructure/sqlite/orchestrationRepository`,
+      ...READ_ONLY_REPOSITORIES,
+    ),
+    typeOnlyTargets: set(`${S}/infrastructure/sqlite/database`, `${S}/infrastructure/sqlite/eventJournal`),
+    packages: set("node:crypto", "zod"),
+    typeOnlyPackages: set(),
+  },
+  http: {
+    prefixes: [],
+    targets: set(
+      CONTRACTS,
+      `${S}/application/orchestration/index`,
+      `${S}/application/orchestration/orchestrationSupport`,
+      `${S}/http/errors`,
+      `${S}/infrastructure/sqlite/orchestrationRepository`,
+    ),
+    typeOnlyTargets: set(`${S}/infrastructure/sqlite/database`),
+    packages: set("zod"),
+    typeOnlyPackages: set("fastify"),
+  },
+  repository: {
+    prefixes: [],
+    targets: set(CONTRACTS, `${S}/domain/orchestration/stateMachine`),
+    typeOnlyTargets: set(`${S}/infrastructure/sqlite/database`),
+    packages: set("zod"),
+    typeOnlyPackages: set(),
+  },
+};
 
-/** Violations of the import rules in one source text; the domain is stricter than the application layer. */
-function importViolations(source: string, isDomain = false): string[] {
+const layerOf = (relative: string): Layer => {
+  if (relative.startsWith(`${S}/domain/orchestration/`)) return "domain";
+  if (relative.startsWith(`${S}/application/orchestration/`)) return "application";
+  if (relative === `${S}/http/orchestration.ts`) return "http";
+  if (relative === `${S}/infrastructure/sqlite/orchestrationRepository.ts`) return "repository";
+  throw new Error(`not a MOD-07 file: ${relative}`);
+};
+
+const SAMPLE_FILES: Record<Layer, string> = {
+  domain: path.join(SRC, "domain/orchestration/plan.ts"),
+  application: path.join(SRC, "application/orchestration/runCommands.ts"),
+  http: path.join(SRC, "http/orchestration.ts"),
+  repository: REPOSITORY_FILE,
+};
+
+const SOURCE_EXTENSION = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+
+/** The file a relative specifier points at, as a path from the repository root without extension; undefined for a package or anything not relative. */
+function importTarget(fromFile: string, specifier: string): string | undefined {
+  if (!specifier.startsWith("./") && !specifier.startsWith("../")) return undefined;
+  return rel(path.resolve(path.dirname(fromFile), specifier)).replace(SOURCE_EXTENSION, "");
+}
+
+/** Violations of the import allowlist of the layer `file` belongs to. */
+function importViolations(source: string, layer: Layer = "application"): string[] {
+  const file = SAMPLE_FILES[layer];
+  const policy = POLICIES[layer];
   const violations: string[] = [];
   for (const module of modulesOf(source)) {
     const { specifier } = module;
+    if (module.kind === "dynamic" || module.kind === "require" || module.kind === "builtin") {
+      violations.push(`${module.kind} ${specifier ?? "(not a literal)"}`);
+      continue;
+    }
     if (specifier === undefined) {
       violations.push(`${module.kind} of a module that cannot be read statically`);
       continue;
     }
-    if (FORBIDDEN_MODULE.test(specifier)) violations.push(`${module.kind} of ${specifier}`);
-    if (FORBIDDEN_INFRASTRUCTURE.test(specifier)) violations.push(`${module.kind} of ${specifier}`);
-    if (isDomain && /(^|\/)(infrastructure|application|http|bootstrap)\//.test(specifier)) violations.push(`domain reaches ${specifier}`);
-    const other = new RegExp(`^(?:\\.\\.?/)+(?:(?:application|domain)/)?(${MODULE_DIRS})/([A-Za-z]+)(?:\\.js)?$`).exec(specifier);
-    if (other !== null) {
-      const key = `${other[1]}/${other[2]}`;
-      const allowed = isDomain ? DOMAIN_ALLOWED_FILES : ALLOWED_USE_CASE_FILES;
-      if (!allowed.has(key) && !/\/Repository$/.test(key)) violations.push(`${module.kind} of ${specifier}`);
+    const target = importTarget(file, specifier);
+    if (target === undefined) {
+      if (!policy.packages.has(specifier) && !(module.typeOnly && policy.typeOnlyPackages.has(specifier))) violations.push(`${module.kind} of ${specifier}`);
+      continue;
     }
-    if (OTHER_REPOSITORY.test(specifier)) {
+    const whole = policy.prefixes.some((prefix) => target.startsWith(prefix)) || policy.targets.has(target);
+    if (!whole && !(module.typeOnly && policy.typeOnlyTargets.has(target))) {
+      violations.push(`${module.kind} of ${specifier} (${target})`);
+      continue;
+    }
+    if (READ_ONLY_REPOSITORIES.has(target) && !module.typeOnly) {
       if (module.names === "all") violations.push(`${module.kind} of all of ${specifier}`);
       else for (const name of module.names) if (!READ_ONLY_FUNCTION.test(name)) violations.push(`${module.kind} of ${specifier}: ${name}`);
     }
@@ -83,50 +172,44 @@ function importViolations(source: string, isDomain = false): string[] {
   return violations;
 }
 
-const FORBIDDEN_IDENTIFIERS = new Set([
-  "spawn",
-  "spawnSync",
-  "exec",
-  "execSync",
-  "execFile",
-  "execFileSync",
-  "fork",
-  "setTimeout",
-  "setInterval",
-  "setImmediate",
-  "queueMicrotask",
-  "authorization",
-  "approvalGate",
-  "workspaceGuard",
-  "checkWorkspaceAccess",
-  "createWorkspaceGuard",
-  "enforce",
-  "supervisor",
-  "registerPendingStart",
-  "createSessionModule",
-  "changeTaskStatus",
-  "recordFromAgent",
-  "recordHandoffFromAgent",
-]);
+/**
+ * Names that mean a way out of the module: processes, timers, other modules' decisions, the global object, dynamic
+ * code, ways to build or reach a property by a name made at run time, and the host's own back doors.
+ */
+const FORBIDDEN_NAMES = new RegExp(
+  `^(?:${[
+    "spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork",
+    "setTimeout", "setInterval", "setImmediate", "queueMicrotask", "nextTick",
+    "authorization", "approvalGate", "workspaceGuard", "checkWorkspaceAccess", "createWorkspaceGuard", "enforce",
+    "supervisor", "registerPendingStart", "createSessionModule", "changeTaskStatus", "recordFromAgent", "recordHandoffFromAgent",
+    "container", "sessions", "systemCommands",
+    "getBuiltinModule", "require", "module", "process", "globalThis", "global", "eval", "Function", "constructor", "__proto__",
+    "Reflect", "Proxy", "getPrototypeOf", "setPrototypeOf", "getOwnPropertyDescriptor", "getOwnPropertyDescriptors",
+    "binding", "_linkedBinding", "dlopen", "kill", "reallyExit", "Atomics", "SharedArrayBuffer", "AbortSignal", "WebAssembly", "Worker",
+    "fromCharCode", "fromCodePoint", "atob", "btoa", "Buffer", "fetch", "WebSocket",
+  ].join("|")})$`,
+  "i",
+);
 
-/** Names the code uses (identifiers, property names, element-access keys it can read) that 7a must not contain. */
+/** Forbidden names (see FORBIDDEN_NAMES, also when built with `+`, a template, `.join`, `.toLowerCase`, ...) and `import.meta`. */
 function identifierViolations(source: string): string[] {
-  const violations: string[] = [];
+  const violations = namedUses(source, FORBIDDEN_NAMES);
   const visit = (node: ts.Node): void => {
-    if (ts.isIdentifier(node) && FORBIDDEN_IDENTIFIERS.has(node.text)) violations.push(node.text);
-    if (ts.isElementAccessExpression(node)) {
-      const key = staticString(node.argumentExpression);
-      if (key !== undefined && FORBIDDEN_IDENTIFIERS.has(key)) violations.push(key);
-    }
+    if (ts.isMetaProperty(node)) violations.push("import.meta");
     ts.forEachChild(node, visit);
   };
   visit(parse(source));
   return violations;
 }
 
+/** Any way to write the state `completed`: as a name or as text, in any case, however it was put together. */
+const completedUses = (source: string): string[] => namedUses(source, /^completed$/i);
+
+const TRANSITION_WRITERS = new Set(["appendRunTransition", "appendNodeTransition"]);
+
 /**
- * The state a `insertRunStateRecord(...)` / `insertNodeStateRecord(...)` call writes: the literal of its `to`
- * property, or "?" when it is not a literal (a computed target is as forbidden as a wrong one).
+ * The state a `appendRunTransition(...)` / `appendNodeTransition(...)` call writes: the literal of the `to` property
+ * of its third argument, or "?" when it is not a literal (a computed target is as forbidden as a wrong one).
  */
 function writtenStates(source: string): { call: string; to: string }[] {
   const found: { call: string; to: string }[] = [];
@@ -135,7 +218,7 @@ function writtenStates(source: string): { call: string; to: string }[] {
     if (ts.isCallExpression(node)) {
       const callee = node.expression;
       const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
-      if (name === "insertRunStateRecord" || name === "insertNodeStateRecord") {
+      if (name !== undefined && TRANSITION_WRITERS.has(name)) {
         const record = node.arguments[2];
         let to = "?";
         if (record !== undefined && ts.isObjectLiteralExpression(record)) {
@@ -154,51 +237,78 @@ function writtenStates(source: string): { call: string; to: string }[] {
   return found;
 }
 
-const STATE_WRITERS = /^(insertRunStateRecord|insertNodeStateRecord|insertRun|insertRunNode|insertRunSnapshot)$/;
+/** Writes to a table of the module in source that is not part of the module. */
+function foreignWrites(source: string): string[] {
+  const found: string[] = [];
+  for (const text of textsOf(parse(source))) for (const write of writesIn(text)) if (ORCHESTRATION_TABLES.has(write.table)) found.push(`${write.kind} ${write.table}`);
+  return found;
+}
+
+const STATE_WRITERS = /^(appendRunTransition|appendNodeTransition|insertRun|insertRunNode|insertRunSnapshot)$/;
 const BROWSER_FORBIDDEN_FIELD = /^(runId|snapshotId|agentSnapshotId|agentSnapshotIds|state|status|lifecycle|confirmedAt|createdAt|updatedAt|archivedAt|evidence|source|eventId|correlationId|attempt|attempts|sessionId|sessionIds)$/;
 
 describe("the checkers find every rewrite of what they forbid", () => {
-  const importSamples: Record<string, string> = {
-    "child_process": 'import { spawn } from "node:child_process";',
-    "fs": 'import fs from "fs";',
-    "timers": 'import { setTimeout } from "node:timers/promises";',
-    "dynamic import of fs": 'const fs = await import("node:fs");',
-    "require": 'const cp = require("child_process");',
-    "process.getBuiltinModule": 'const cp = process.getBuiltinModule("node:child_process");',
-    "a computed module": "const m = await import(name);",
-    "the session use cases": 'import { startSession } from "../sessions/sessionCommands.js";',
-    "the session use cases by the full path": 'import { startSession } from "../../application/sessions/sessionCommands.js";',
-    "the session supervisor": 'import { SessionSupervisor } from "../sessions/sessionSupervisor.js";',
-    "the permission service": 'import { createAuthorizationService } from "../permissions/authorization.js";',
-    "the approval gate": 'import { createApprovalGate } from "../permissions/approvalGate.js";',
-    "the task commands": 'import { changeTaskStatus } from "../tasks/taskStatus.js";',
-    "the runtime adapters": 'import { x } from "../../infrastructure/runtime-adapters/claude.js";',
-    "a write function of another repository": 'import { insertTask } from "../../infrastructure/sqlite/taskRepository.js";',
-    "a save function of another repository": 'import { saveAgent } from "../../infrastructure/sqlite/agentRepository.js";',
-    "a namespace import of another repository": 'import * as tasks from "../../infrastructure/sqlite/taskRepository.js";',
-    "a re-export of another repository": 'export * from "../../infrastructure/sqlite/sessionRepository.js";',
-    "a default import of another repository": 'import repo from "../../infrastructure/sqlite/projectRepository";',
-    "the task domain": 'import { x } from "../../domain/tasks/taskRules.js";',
-    "another file of the permission domain": 'import { x } from "../permissions/policy.js";',
+  const importSamples: Record<string, [string, Layer?]> = {
+    "child_process": ['import { spawn } from "node:child_process";'],
+    "fs": ['import fs from "fs";'],
+    "timers": ['import { setTimeout } from "node:timers/promises";'],
+    "dynamic import of fs": ['const fs = await import("node:fs");'],
+    "require": ['const cp = require("child_process");'],
+    "import equals require": ['import cp = require("child_process");'],
+    "process.getBuiltinModule": ['const cp = process.getBuiltinModule("node:child_process");'],
+    "a computed module": ["const m = await import(name);"],
+    "the DI container": ['import { createContainer } from "../../bootstrap/container.js";'],
+    "the DI container by a longer path": ['import { createContainer } from "../../../server/bootstrap/container.js";'],
+    "the system commands": ['import { runSystemCommand } from "../systemCommands.js";'],
+    "the HTTP error mapping, from the application layer": ['import { sendError } from "../../http/errors.js";'],
+    "the infrastructure database as a value": ['import { openDatabase } from "../../infrastructure/sqlite/database.js";'],
+    "the infrastructure database by a nested path": ['import { x } from "../../infrastructure/sqlite/sub/database.js";'],
+    "the session use cases": ['import { startSession } from "../sessions/sessionCommands.js";'],
+    "the session use cases by the full path": ['import { startSession } from "../../application/sessions/sessionCommands.js";'],
+    "a nested directory of another module": ['import { x } from "../sessions/sub/x.js";'],
+    "a nested directory deeper than the module": ['import { x } from "../../application/sessions/deep/er/x.js";'],
+    "a .ts specifier of another module": ['import { startSession } from "../sessions/sessionCommands.ts";'],
+    "an extensionless specifier of another module": ['import { startSession } from "../sessions/sessionCommands";'],
+    "an upper-case extension": ['import { x } from "../sessions/sessionCommands.JS";'],
+    "a query suffix": ['import { x } from "../sessions/sessionCommands.js?x=1";'],
+    "an absolute path": ['import { x } from "/etc/x.js";'],
+    "a file: URL": ['import { x } from "file:///x.js";'],
+    "a package": ['import { x } from "left-pad";'],
+    "the session supervisor": ['import { SessionSupervisor } from "../sessions/sessionSupervisor.js";'],
+    "the permission service": ['import { createAuthorizationService } from "../permissions/authorization.js";'],
+    "the approval gate": ['import { createApprovalGate } from "../permissions/approvalGate.js";'],
+    "the task commands": ['import { changeTaskStatus } from "../tasks/taskStatus.js";'],
+    "the runtime adapters": ['import { x } from "../../infrastructure/runtime-adapters/claude.js";'],
+    "the process infrastructure": ['import { x } from "../../infrastructure/process/supervisor.js";'],
+    "the filesystem infrastructure": ['import { x } from "../../infrastructure/filesystem/files.js";'],
+    "a write function of another repository": ['import { insertTask } from "../../infrastructure/sqlite/taskRepository.js";'],
+    "a save function of another repository": ['import { saveAgent } from "../../infrastructure/sqlite/agentRepository.js";'],
+    "a namespace import of another repository": ['import * as tasks from "../../infrastructure/sqlite/taskRepository.js";'],
+    "a re-export of another repository": ['export * from "../../infrastructure/sqlite/sessionRepository.js";'],
+    "a default import of another repository": ['import repo from "../../infrastructure/sqlite/projectRepository";'],
+    "a repository that is not on the list": ['import { findSession } from "../../infrastructure/sqlite/sessionRepository.js";'],
+    "the task domain": ['import { x } from "../../domain/tasks/taskRules.js";'],
+    "another file of the permission domain": ['import { x } from "../permissions/policy.js";'],
+    "the application layer from the domain": ['import { x } from "../../application/commands.js";', "domain"],
+    "the infrastructure from the domain": ['import { y } from "../../infrastructure/sqlite/database.js";', "domain"],
+    "the HTTP layer from the domain": ['import { z } from "../../http/errors.js";', "domain"],
+    "node:crypto from the domain": ['import { randomUUID } from "node:crypto";', "domain"],
+    "fastify as a value": ['import fastify from "fastify";', "http"],
+    "the repository's write functions from the HTTP layer are reachable only through the one repository file, not its neighbours": ['import { x } from "../infrastructure/sqlite/taskRepository.js";', "http"],
+    "the application commands from the HTTP layer": ['import { x } from "../application/orchestration/runCommands.js";', "http"],
+    "the DI container from the HTTP layer": ['import { x } from "../bootstrap/container.js";', "http"],
+    "the event journal from the repository": ['import { x } from "./eventJournal.js";', "repository"],
+    "the task repository from the repository": ['import { x } from "./taskRepository.js";', "repository"],
+    "the use cases from the repository": ['import { x } from "../../application/orchestration/runCommands.js";', "repository"],
+    "node:fs from the repository": ['import fs from "node:fs";', "repository"],
   };
-  for (const [name, source] of Object.entries(importSamples)) {
+  for (const [name, [source, layer]] of Object.entries(importSamples)) {
     it(`import rules find: ${name}`, () => {
-      expect(importViolations(source).length).toBeGreaterThan(0);
+      expect(importViolations(source, layer).length).toBeGreaterThan(0);
     });
   }
 
-  it("the domain may not reach the application, infrastructure or http layers", () => {
-    for (const source of [
-      'import { x } from "../../application/commands.js";',
-      'import { y } from "../../infrastructure/sqlite/database.js";',
-      'import { z } from "../../http/errors.js";',
-    ]) {
-      expect(importViolations(source, true).length, source).toBeGreaterThan(0);
-    }
-    expect(importViolations('import { classOf } from "../permissions/actions.js";\nimport { a } from "./graph.js";', true)).toEqual([]);
-  });
-
-  it("import rules accept what the module legitimately reads", () => {
+  it("import rules accept what each layer legitimately reads, including type-only imports", () => {
     expect(
       importViolations(
         [
@@ -206,44 +316,127 @@ describe("the checkers find every rewrite of what they forbid", () => {
           'import { getProject, getLiveGrant } from "../../infrastructure/sqlite/projectRepository.js";',
           'import { findRuntime, latestCapabilities } from "../../infrastructure/sqlite/runtimeRepository.js";',
           'import { findTasks, listDependencyRows } from "../../infrastructure/sqlite/taskRepository.js";',
+          'import type { AgentConfig } from "../../infrastructure/sqlite/agentRepository.js";',
           'import { createAgentSnapshot } from "../agents/agentSnapshots.js";',
           'import { buildDependencies } from "../tasks/taskViews.js";',
           'import type { RunLookupPort } from "../collaboration/ports.js";',
           'import type { RunPolicyPort } from "../permissions/ports.js";',
-          'import { insertRun } from "../../infrastructure/sqlite/orchestrationRepository.js";',
+          'import { appendRunTransition } from "../../infrastructure/sqlite/orchestrationRepository.js";',
+          'import type { Db } from "../../infrastructure/sqlite/database.js";',
+          'import { type StoredEvent } from "../../infrastructure/sqlite/eventJournal.js";',
+          'import { checkRunTransition } from "../../domain/orchestration/stateMachine.js";',
+          'import { startRun } from "./runCommands.js";',
           'import { randomUUID } from "node:crypto";',
+          'import { z } from "zod";',
         ].join("\n"),
       ),
     ).toEqual([]);
+    expect(importViolations('import { classOf } from "../permissions/actions.js";\nimport { a } from "./graph.js";', "domain")).toEqual([]);
+    expect(
+      importViolations(
+        [
+          'import type { FastifyInstance } from "fastify";',
+          'import { z } from "zod";',
+          'import { sendError } from "./errors.js";',
+          'import { createOrchestrationRoutes } from "../application/orchestration/index.js";',
+          'import type { Db } from "../infrastructure/sqlite/database.js";',
+        ].join("\n"),
+        "http",
+      ),
+    ).toEqual([]);
+    expect(importViolations('import { checkNodeTransition } from "../../domain/orchestration/stateMachine.js";\nimport type { Db } from "./database.js";', "repository")).toEqual([]);
   });
 
-  const identifierSamples: Record<string, string> = {
+  const nameSamples: Record<string, string> = {
     "a spawn": "spawn(cmd);",
     "a timer": "setInterval(tick, 1000);",
     "a timer as element": 'globalThis["setTimeout"](f, 1);',
-    "a concatenated key": 'globalThis["set" + "Timeout"](f, 1);',
+    "a concatenated key": 'x["set" + "Timeout"](f, 1);',
+    "a key built by join": 'x[["get", "BuiltinModule"].join("")]("fs");',
+    "a key built by concat": 'x["get".concat("BuiltinModule")]("fs");',
+    "a key built from char codes": "x[String.fromCharCode(101, 118, 97, 108)](code);",
+    "a key built in a template": "x[`set${'Timeout'}`](f);",
+    "a key in the wrong case fixed by toLowerCase": 'x["GETBUILTINMODULE".toLowerCase()]("fs");',
+    "Reflect.get": 'Reflect.get(host, key)("fs");',
+    "Reflect.apply of getBuiltinModule": 'Reflect.apply(process.getBuiltinModule, process, ["fs"]);',
+    "getBuiltinModule through an alias": 'const g = process.getBuiltinModule;\ng("fs");',
+    "getBuiltinModule through a destructuring": 'const { getBuiltinModule: g } = process;\ng("fs");',
+    "getBuiltinModule through a destructuring that keeps the name": 'const { getBuiltinModule } = x;\ngetBuiltinModule("fs");',
+    "getBuiltinModule as element": 'x["getBuiltinModule"]("fs");',
+    "eval": "eval(code);",
+    "indirect eval": "(0, eval)(code);",
+    "new Function": 'const f = new Function("return 1");',
+    "Function called": 'Function("return 1")();',
+    "the constructor chain": '(() => {}).constructor("return process")();',
+    "__proto__": "x.__proto__.y = 1;",
+    "process.binding": 'process.binding("fs");',
+    "process.kill": "process.kill(pid);",
+    "process as alias": "const p = process;",
+    "globalThis": "const g = globalThis;",
+    "global": "global.x = 1;",
+    "AbortSignal.timeout": "AbortSignal.timeout(1000);",
+    "Atomics.waitAsync": "Atomics.waitAsync(a, 0, 0);",
+    "process.nextTick": "process.nextTick(f);",
+    "nextTick as element": 'x["next" + "Tick"](f);',
+    "queueMicrotask": "queueMicrotask(f);",
+    "the container's sessions": "container.sessions.start(x);",
+    "the container's sessions by element": 'deps["container"]["sessions"].start(x);',
+    "getPrototypeOf": "Object.getPrototypeOf(db);",
+    "Proxy": "new Proxy(a, b);",
+    "Buffer decoding a name": 'Buffer.from("ZXZhbA==", "base64");',
+    "atob": 'atob("ZXZhbA==");',
+    "fetch": 'fetch("http://x");',
+    "import.meta": "const url = import.meta.url;",
     "the supervisor": "deps.supervisor.registerPendingStart(x);",
     "enforce": "authorization.enforce(x);",
     "a task status change": "changeTaskStatus(tx, ctx, req);",
     "the agent message path": "service.recordFromAgent(tx, ctx, m);",
     "a destructuring": "const { execFile } = cp;",
   };
-  for (const [name, source] of Object.entries(identifierSamples)) {
-    it(`identifier rules find: ${name}`, () => {
+  for (const [name, source] of Object.entries(nameSamples)) {
+    it(`name rules find: ${name}`, () => {
       expect(identifierViolations(source).length).toBeGreaterThan(0);
     });
   }
 
-  it("identifier rules ignore comments and prose", () => {
-    expect(identifierViolations('// spawn setTimeout enforce\nconst m = "please enforce this";')).toEqual([]);
+  it("name rules ignore comments, prose and names that only contain a forbidden word", () => {
+    expect(identifierViolations('// spawn setTimeout enforce process eval\nconst m = "please enforce this";')).toEqual([]);
+    expect(identifierViolations("const processed = execution.processNode(node); const moduleName = 1; const sessionIds = [];")).toEqual([]);
+  });
+
+  const completedSamples: Record<string, string> = {
+    "the literal": 'const s = "completed";',
+    "another case": 'const s = "COMPLETED";',
+    "a concatenation": 'const s = "comp" + "leted";',
+    "a template": "const s = `comp${'leted'}`;",
+    "toLowerCase": 'const s = "Completed".toLowerCase();',
+    "join": 'const s = ["comp", "leted"].join("");',
+    "concat": 'const s = "comp".concat("leted");',
+    "char codes": "const s = String.fromCharCode(99, 111, 109, 112, 108, 101, 116, 101, 100);",
+    "an alias of the identifier": "const completed = x;",
+    "a destructuring": "const { completed } = states;",
+    "a destructuring with a rename": "const { completed: done } = states;",
+    "a property access": "states.completed;",
+    "an element access": 'states["compl" + "eted"];',
+  };
+  for (const [name, source] of Object.entries(completedSamples)) {
+    it(`the completed rule finds: ${name}`, () => {
+      expect(completedUses(source).length).toBeGreaterThan(0);
+    });
+  }
+
+  it("the completed rule ignores other states and words that only contain it", () => {
+    expect(completedUses('const s = "cancelled"; const completion = 1; const notCompleted = 2; const m = "the run is completed later";')).toEqual([]);
   });
 
   it("the state a record writes is read from its `to` literal", () => {
-    expect(writtenStates('insertRunStateRecord(tx.db, id, { from: null, to: "queued", step: 1 });')).toEqual([{ call: "insertRunStateRecord", to: "queued" }]);
-    expect(writtenStates('repo.insertNodeStateRecord(db, id, { to: "pending" });')).toEqual([{ call: "insertNodeStateRecord", to: "pending" }]);
-    expect(writtenStates('insertRunStateRecord(db, id, { to: "comp" + "leted" });')).toEqual([{ call: "insertRunStateRecord", to: "completed" }]);
-    expect(writtenStates("insertRunStateRecord(db, id, { to: next });")).toEqual([{ call: "insertRunStateRecord", to: "?" }]);
-    expect(writtenStates("insertRunStateRecord(db, id, record);")).toEqual([{ call: "insertRunStateRecord", to: "?" }]);
+    expect(writtenStates('appendRunTransition(tx.db, id, { to: "queued", source: "user" });')).toEqual([{ call: "appendRunTransition", to: "queued" }]);
+    expect(writtenStates('repo.appendNodeTransition(db, id, { to: "pending" });')).toEqual([{ call: "appendNodeTransition", to: "pending" }]);
+    expect(writtenStates('appendRunTransition(db, id, { to: "comp" + "leted" });')).toEqual([{ call: "appendRunTransition", to: "completed" }]);
+    expect(writtenStates('appendRunTransition(db, id, { to: "COMPLETED".toLowerCase() });')).toEqual([{ call: "appendRunTransition", to: "completed" }]);
+    expect(writtenStates("appendRunTransition(db, id, { to: next });")).toEqual([{ call: "appendRunTransition", to: "?" }]);
+    expect(writtenStates("appendRunTransition(db, id, { ...record });")).toEqual([{ call: "appendRunTransition", to: "?" }]);
+    expect(writtenStates("appendRunTransition(db, id, record);")).toEqual([{ call: "appendRunTransition", to: "?" }]);
     expect(writtenStates("const x = 1;")).toEqual([]);
   });
 
@@ -253,8 +446,22 @@ describe("the checkers find every rewrite of what they forbid", () => {
     "REPLACE INTO": 'db.prepare("REPLACE INTO runs (a) VALUES (1)").run();',
     "INSERT OR REPLACE": 'db.prepare("INSERT OR REPLACE INTO run_state_history (a) VALUES (1)").run();',
     "a write to another module's table": 'db.prepare("UPDATE tasks SET lifecycle = 1").run();',
+    "a schema-qualified INSERT": 'db.prepare("INSERT INTO main.tasks (a) VALUES (1)").run();',
+    "an INSERT with an alias": 'db.prepare("INSERT INTO tasks AS t (a) VALUES (1)").run();',
+    "an UPDATE with an alias": 'db.prepare("UPDATE tasks AS t SET a = 1").run();',
+    "a DELETE with an alias": 'db.prepare("DELETE FROM tasks AS t WHERE 1").run();',
+    "an upsert": 'db.prepare("INSERT INTO tasks (a) VALUES (1) ON CONFLICT (a) DO UPDATE SET a = 2").run();',
+    "a DROP TRIGGER": 'db.exec("DROP TRIGGER run_nodes_frozen");',
+    "an ATTACH": "db.exec(\"ATTACH DATABASE 'x.db' AS other\");",
     "exec": 'db.exec("DELETE FROM runs");',
     "a concatenated verb": 'db.prepare("UPDA" + "TE runs SET x = 1").run();',
+    "a verb made by join": 'db.prepare(["UPDATE", "runs SET x = 1"].join(" ")).run();',
+    "prepare with bind": "const p = db.prepare.bind(db);",
+    "prepare with call on the prototype": "Object.getPrototypeOf(db).prepare.call(db, sql);",
+    "prepare as an alias": "const prepare = db.prepare;",
+    "prepare destructured": "const { prepare } = db;",
+    "prepare by element": 'const p = db["prepare"];',
+    "prepare by a built key": 'db[["pre", "pare"].join("")](sql).run();',
   };
   for (const [name, source] of Object.entries(sqlSamples)) {
     it(`SQL rules find, outside the repository: ${name}`, () => {
@@ -264,10 +471,19 @@ describe("the checkers find every rewrite of what they forbid", () => {
 
   const repositorySamples: Record<string, string> = {
     "an UPDATE of its own table": 'db.prepare("UPDATE runs SET goal = ?").run(x);',
+    "an UPDATE with an alias": 'db.prepare("UPDATE runs AS r SET goal = ?").run(x);',
     "a DELETE of its own table": 'db.prepare("DELETE FROM run_state_history").run();',
     "INSERT OR REPLACE into its own table": 'db.prepare("INSERT OR REPLACE INTO runs (a) VALUES (?)").run(x);',
+    "an upsert into its own table": 'db.prepare("INSERT INTO runs (a) VALUES (?) ON CONFLICT (a) DO UPDATE SET a = 2").run(x);',
     "a write to another module's table": 'db.prepare("INSERT INTO tasks (a) VALUES (?)").run(x);',
+    "a schema-qualified write to another module's table": 'db.prepare("INSERT INTO main.tasks (a) VALUES (?)").run(x);',
+    "an aliased write to another module's table": 'db.prepare("INSERT INTO tasks AS t (a) VALUES (?)").run(x);',
+    "a write to the trigger-kept table": 'db.prepare("INSERT INTO active_run_tasks (task_id) VALUES (?)").run(x);',
     "a dynamic statement": "db.prepare(sql).run();",
+    "prepare with bind": "const p = db.prepare.bind(db);",
+    "prepare with call on the prototype": "Object.getPrototypeOf(db).prepare.call(db, sql);",
+    "prepare destructured": "const { prepare } = db;",
+    "exec": 'db.exec("INSERT INTO runs (a) VALUES (1)");',
   };
   for (const [name, source] of Object.entries(repositorySamples)) {
     it(`SQL rules find, inside the repository: ${name}`, () => {
@@ -286,10 +502,28 @@ describe("the checkers find every rewrite of what they forbid", () => {
   it("SQL rules accept the repository's own inserts and selects", () => {
     expect(
       sqlViolations(
-        ['db.prepare("INSERT INTO runs (a) VALUES (?)").run(x);', "db.prepare(`SELECT * FROM runs ${where}`).all();"].join("\n"),
+        [
+          'db.prepare("INSERT INTO runs (a) VALUES (?)").run(x);',
+          'db.prepare("INSERT INTO run_state_history (a) VALUES (?) ON CONFLICT DO NOTHING").run(x);',
+          "db.prepare(`SELECT * FROM runs ${where}`).all();",
+          'const row = db.prepare("SELECT 1").get();',
+        ].join("\n"),
         true,
       ),
     ).toEqual([]);
+  });
+
+  it("another module's source may not write the module's tables, in any rewrite", () => {
+    for (const source of [
+      'db.prepare("UPDATE runs SET goal = 1").run();',
+      'db.prepare("INSERT INTO main.run_nodes (a) VALUES (1)").run();',
+      'db.prepare("DELETE FROM active_run_tasks AS a WHERE 1").run();',
+      'db.prepare("INSERT OR IGNORE INTO run_state_history (a) VALUES (1)").run();',
+      'db.exec("DROP TABLE runs");',
+    ]) {
+      expect(foreignWrites(source).length, source).toBeGreaterThan(0);
+    }
+    expect(foreignWrites('db.prepare("SELECT * FROM runs").all(); db.prepare("UPDATE tasks SET a = 1").run();')).toEqual([]);
   });
 
   it("route rules find a write method, a route() and a computed key", () => {
@@ -309,6 +543,7 @@ const STRICT_SCHEMAS = new Set([
   "retryPolicySchema",
   "planRequestSchema",
   "startRunInputSchema",
+  "cancelRunInputSchema",
   "listWorkflowsQuerySchema",
   "listRunsQuerySchema",
 ]);
@@ -319,46 +554,75 @@ describe("MOD-07 source scan", () => {
     for (const file of orchestrationFiles) expect(fs.existsSync(file), file).toBe(true);
   });
 
-  it("reaches no shell, filesystem, process or timer; reads other modules only through read functions and a short list of files", () => {
+  it("imports only what its layer's allowlist names: no shell, filesystem, process, timer, container, HTTP layer or other module's use case", () => {
     for (const file of orchestrationFiles) {
-      expect(importViolations(read(file), rel(file).includes("/domain/")), rel(file)).toEqual([]);
+      expect(importViolations(read(file), layerOf(rel(file))), rel(file)).toEqual([]);
     }
   });
 
-  it("names no way to start a session, dispatch, decide a permission, move a task or schedule anything", () => {
+  it("every layer of the module is covered by a policy and the policies name files that exist", () => {
+    expect(new Set(orchestrationFiles.map((file) => layerOf(rel(file))))).toEqual(new Set(["domain", "application", "http", "repository"]));
+    for (const policy of Object.values(POLICIES)) {
+      for (const target of [...policy.targets, ...policy.typeOnlyTargets]) {
+        expect(fs.existsSync(path.join(ROOT, `${target}.ts`)), target).toBe(true);
+      }
+      for (const prefix of policy.prefixes) expect(fs.existsSync(path.join(ROOT, prefix)), prefix).toBe(true);
+    }
+  });
+
+  it("names no way to start a session, dispatch, decide a permission, move a task, schedule anything or reach the host by a computed name", () => {
     for (const file of orchestrationFiles) expect(identifierViolations(read(file)), rel(file)).toEqual([]);
   });
 
-  it("runs SQL only in its repository, which only inserts into its own tables and selects", () => {
+  it("runs SQL only in its repository, which only inserts into its own tables and selects, and uses `prepare` only as a direct call", () => {
     for (const file of orchestrationFiles) expect(sqlViolations(read(file), file === REPOSITORY_FILE), rel(file)).toEqual([]);
   });
 
-  it("writes only the initial states: the single writer of state records writes queued (run) and pending (node), nothing else", () => {
+  it("no source outside the module writes its tables (migrations define them and are the only exception)", () => {
+    const outside = files(SRC).filter((file) => !orchestrationFiles.includes(file) && path.basename(file) !== "migrations.ts");
+    expect(outside.length).toBeGreaterThan(50);
+    for (const file of outside) expect(foreignWrites(read(file)), rel(file)).toEqual([]);
+  });
+
+  it("writes states only through the two repository transition writers, and only queued/pending (start) and cancelled (cancel)", () => {
     const writers = files(SRC).filter((file) => namesAny(read(file), STATE_WRITERS).length > 0);
     expect(writers.map(rel).sort()).toEqual([
       "src/server/application/orchestration/runCommands.ts",
       "src/server/infrastructure/sqlite/orchestrationRepository.ts",
     ]);
     const states = writtenStates(read(path.join(SRC, "application/orchestration/runCommands.ts")));
-    expect(states.sort((a, b) => a.call.localeCompare(b.call))).toEqual([
-      { call: "insertNodeStateRecord", to: "pending" },
-      { call: "insertRunStateRecord", to: "queued" },
+    expect(states.map((state) => `${state.call}:${state.to}`).sort()).toEqual([
+      "appendNodeTransition:cancelled",
+      "appendNodeTransition:pending",
+      "appendRunTransition:cancelled",
+      "appendRunTransition:queued",
     ]);
   });
 
-  it("names the state `completed` nowhere in the code that writes: 7a cannot reach it", () => {
+  it("names the state `completed` nowhere in the code that writes: 7a cannot reach it, however the word is built", () => {
     for (const file of files(path.join(SRC, "application/orchestration")).concat(path.join(SRC, "http/orchestration.ts"))) {
-      expect(namesAny(read(file), /^completed$/), rel(file)).toEqual([]);
+      expect(completedUses(read(file)), rel(file)).toEqual([]);
     }
   });
 
-  it("only the domain state machine defines transitions, and it has no entry that leaves a terminal state", () => {
+  it("the proof of completion is made by the domain state machine and by nothing else", () => {
+    const makers = files(SRC).filter((file) => namesAny(read(file), /^verifyCompletion$/).length > 0);
+    expect(makers.map(rel)).toEqual(["src/server/domain/orchestration/stateMachine.ts"]);
+  });
+
+  it("only the domain state machine defines transitions, and only the repository applies them; no entry leaves a terminal state", () => {
     const machine = read(path.join(SRC, "domain/orchestration/stateMachine.ts"));
     expect(namesAny(machine, /^(RUN_TRANSITIONS|NODE_TRANSITIONS)$/).length).toBeGreaterThan(0);
     for (const file of orchestrationFiles) {
       if (file.endsWith("stateMachine.ts")) continue;
-      expect(namesAny(read(file), /^(RUN_TRANSITIONS|NODE_TRANSITIONS|isAllowedRunTransition|isAllowedNodeTransition|checkRunTransition|checkNodeTransition)$/), rel(file)).toEqual([]);
+      const pattern =
+        file === REPOSITORY_FILE
+          ? /^(RUN_TRANSITIONS|NODE_TRANSITIONS|isAllowedRunTransition|isAllowedNodeTransition)$/
+          : /^(RUN_TRANSITIONS|NODE_TRANSITIONS|isAllowedRunTransition|isAllowedNodeTransition|checkRunTransition|checkNodeTransition)$/;
+      expect(namesAny(read(file), pattern), rel(file)).toEqual([]);
     }
+    expect(namesAny(read(REPOSITORY_FILE), /^checkRunTransition$/).length).toBeGreaterThan(0);
+    expect(namesAny(read(REPOSITORY_FILE), /^checkNodeTransition$/).length).toBeGreaterThan(0);
   });
 
   it("the HTTP file registers reads and the one plan computation; it writes nothing and runs no command", () => {
