@@ -814,4 +814,278 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 12,
+    name: "orchestration_workflows_runs_snapshots",
+    // MOD-07 step 7a. Three objects with their own ids and lifecycles (WO-005): the definition (workflow_definitions +
+    // append-only workflow_versions: an edit is a NEW version, WO-007), the snapshot (run_snapshots, immutable) and the
+    // run (runs, immutable; its nodes in run_nodes). Nothing here has a mutable state column: the state of a run (and
+    // of a node) is the `to_state` of the LAST row of its append-only history, and the database itself enforces the
+    // chain: steps are consecutive, `from_state` equals the previous `to_state`, only the transitions of
+    // docs/design/contracts.md exist (a terminal state has none), every transition has a source and at least one
+    // evidence item, and `completed` needs verified evidence and, for a run, every required node completed with
+    // verified evidence. Every CHECK is written so a NULL cannot make it pass (the columns are NOT NULL, or the test is
+    // an IS [NOT] NULL). Cross-table rules (a task and a run belong to the same project, an agent snapshot belongs to
+    // the node's agent, a run's project equals its workflow's) are triggers. node_attempts is declared but unused in
+    // 7a (no row is written); its state storage belongs to 7b (migration 13). No existing table or row is touched
+    // (messages.run_id and approvals' run ids stay plain text; the application verifies them through the run ports).
+    sql: `
+CREATE TABLE workflow_definitions (
+  seq         INTEGER PRIMARY KEY AUTOINCREMENT,
+  workflow_id TEXT NOT NULL UNIQUE,
+  project_id  TEXT NOT NULL REFERENCES projects (project_id) ON DELETE RESTRICT,
+  created_at  TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??*Z')
+);
+CREATE INDEX idx_workflow_definitions_project ON workflow_definitions (project_id, seq);
+
+CREATE TABLE workflow_versions (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+  workflow_id    TEXT NOT NULL REFERENCES workflow_definitions (workflow_id) ON DELETE RESTRICT,
+  version        INTEGER NOT NULL CHECK (version >= 1),
+  name           TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
+  description    TEXT NULL CHECK (description IS NULL OR length(description) <= 2000),
+  goal           TEXT NOT NULL CHECK (length(goal) BETWEEN 1 AND 2000),
+  content_json   TEXT NOT NULL CHECK (json_valid(content_json) AND json_type(content_json) = 'object'),
+  content_hash   TEXT NOT NULL CHECK (length(content_hash) = 64),
+  correlation_id TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  created_at     TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??*Z'),
+  UNIQUE (workflow_id, version)
+);
+
+CREATE TABLE workflow_archivals (
+  workflow_id    TEXT PRIMARY KEY REFERENCES workflow_definitions (workflow_id) ON DELETE RESTRICT,
+  correlation_id TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  archived_at    TEXT NOT NULL CHECK (archived_at GLOB '????-??-??T??:??:??*Z')
+);
+
+CREATE TRIGGER workflow_versions_next_version BEFORE INSERT ON workflow_versions
+WHEN NEW.version <> COALESCE((SELECT MAX(version) FROM workflow_versions WHERE workflow_id = NEW.workflow_id), 0) + 1
+BEGIN
+  SELECT RAISE(ABORT, 'a workflow version must be the next version');
+END;
+CREATE TRIGGER workflow_versions_not_archived BEFORE INSERT ON workflow_versions
+WHEN EXISTS (SELECT 1 FROM workflow_archivals WHERE workflow_id = NEW.workflow_id)
+BEGIN
+  SELECT RAISE(ABORT, 'an archived workflow gets no new version');
+END;
+
+CREATE TABLE run_snapshots (
+  seq              INTEGER PRIMARY KEY AUTOINCREMENT,
+  snapshot_id      TEXT NOT NULL UNIQUE,
+  workflow_id      TEXT NOT NULL,
+  workflow_version INTEGER NOT NULL,
+  project_id       TEXT NOT NULL REFERENCES projects (project_id) ON DELETE RESTRICT,
+  content_json     TEXT NOT NULL CHECK (json_valid(content_json) AND json_type(content_json) = 'object'),
+  content_hash     TEXT NOT NULL CHECK (length(content_hash) = 64),
+  plan_hash        TEXT NOT NULL CHECK (length(plan_hash) = 64),
+  created_at       TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??*Z'),
+  FOREIGN KEY (workflow_id, workflow_version) REFERENCES workflow_versions (workflow_id, version) ON DELETE RESTRICT
+);
+CREATE TRIGGER run_snapshots_same_project BEFORE INSERT ON run_snapshots
+WHEN (SELECT project_id FROM workflow_definitions WHERE workflow_id = NEW.workflow_id) IS NOT NEW.project_id
+BEGIN
+  SELECT RAISE(ABORT, 'a snapshot belongs to the project of its workflow');
+END;
+
+CREATE TABLE runs (
+  seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id              TEXT NOT NULL UNIQUE,
+  workflow_id         TEXT NOT NULL,
+  workflow_version    INTEGER NOT NULL,
+  project_id          TEXT NOT NULL REFERENCES projects (project_id) ON DELETE RESTRICT,
+  snapshot_id         TEXT NOT NULL UNIQUE REFERENCES run_snapshots (snapshot_id) ON DELETE RESTRICT,
+  goal                TEXT NOT NULL CHECK (length(goal) BETWEEN 1 AND 2000),
+  concurrency_limit   INTEGER NOT NULL CHECK (concurrency_limit BETWEEN 1 AND 64),
+  max_retries_per_node INTEGER NOT NULL CHECK (max_retries_per_node BETWEEN 0 AND 100),
+  time_limit_ms       INTEGER NULL CHECK (time_limit_ms IS NULL OR time_limit_ms >= 1000),
+  confirmed_at        TEXT NOT NULL CHECK (confirmed_at GLOB '????-??-??T??:??:??*Z'),
+  plan_hash           TEXT NOT NULL CHECK (length(plan_hash) = 64),
+  correlation_id      TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  created_at          TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??*Z'),
+  FOREIGN KEY (workflow_id, workflow_version) REFERENCES workflow_versions (workflow_id, version) ON DELETE RESTRICT
+);
+CREATE INDEX idx_runs_project ON runs (project_id, seq);
+CREATE INDEX idx_runs_workflow ON runs (workflow_id, seq);
+CREATE TRIGGER runs_same_project_and_snapshot BEFORE INSERT ON runs
+WHEN (SELECT project_id FROM workflow_definitions WHERE workflow_id = NEW.workflow_id) IS NOT NEW.project_id
+  OR NOT EXISTS (
+    SELECT 1 FROM run_snapshots s
+    WHERE s.snapshot_id = NEW.snapshot_id AND s.workflow_id = NEW.workflow_id AND s.workflow_version = NEW.workflow_version
+      AND s.project_id = NEW.project_id AND s.plan_hash = NEW.plan_hash
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'a run belongs to the project, workflow version and plan of its snapshot');
+END;
+
+CREATE TABLE run_nodes (
+  seq               INTEGER PRIMARY KEY AUTOINCREMENT,
+  node_id           TEXT NOT NULL UNIQUE,
+  run_id            TEXT NOT NULL REFERENCES runs (run_id) ON DELETE RESTRICT,
+  node_key          TEXT NOT NULL CHECK (length(node_key) BETWEEN 1 AND 64),
+  position          INTEGER NOT NULL CHECK (position >= 0),
+  title             TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 200),
+  task_id           TEXT NOT NULL REFERENCES tasks (task_id) ON DELETE RESTRICT,
+  agent_id          TEXT NOT NULL REFERENCES agents (agent_id) ON DELETE RESTRICT,
+  agent_snapshot_id TEXT NOT NULL REFERENCES agent_snapshots (snapshot_id) ON DELETE RESTRICT,
+  agent_role        TEXT NOT NULL CHECK (agent_role IN ('owner', 'contributor', 'reviewer')),
+  required          INTEGER NOT NULL CHECK (required IN (0, 1)),
+  UNIQUE (run_id, node_key),
+  UNIQUE (run_id, position),
+  UNIQUE (run_id, task_id)
+);
+CREATE TRIGGER run_nodes_consistent BEFORE INSERT ON run_nodes
+WHEN (SELECT project_id FROM tasks WHERE task_id = NEW.task_id) IS NOT (SELECT project_id FROM runs WHERE run_id = NEW.run_id)
+  OR (SELECT agent_id FROM agent_snapshots WHERE snapshot_id = NEW.agent_snapshot_id) IS NOT NEW.agent_id
+BEGIN
+  SELECT RAISE(ABORT, 'a run node uses a task of the run project and a snapshot of its own agent');
+END;
+
+CREATE TABLE node_attempts (
+  seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  attempt_id          TEXT NOT NULL UNIQUE,
+  node_id             TEXT NOT NULL REFERENCES run_nodes (node_id) ON DELETE RESTRICT,
+  attempt_number      INTEGER NOT NULL CHECK (attempt_number >= 1),
+  retry_of_attempt_id TEXT NULL REFERENCES node_attempts (attempt_id) ON DELETE RESTRICT,
+  session_id          TEXT NULL REFERENCES sessions (session_id) ON DELETE RESTRICT,
+  created_at          TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??*Z'),
+  UNIQUE (node_id, attempt_number),
+  CHECK ((attempt_number = 1) = (retry_of_attempt_id IS NULL))
+);
+CREATE TRIGGER node_attempts_retry_link BEFORE INSERT ON node_attempts
+WHEN NEW.retry_of_attempt_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM node_attempts p
+  WHERE p.attempt_id = NEW.retry_of_attempt_id AND p.node_id = NEW.node_id AND p.attempt_number = NEW.attempt_number - 1
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a retry links to the previous attempt of the same node');
+END;
+
+CREATE TABLE run_state_history (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id         TEXT NOT NULL REFERENCES runs (run_id) ON DELETE RESTRICT,
+  step           INTEGER NOT NULL CHECK (step >= 1),
+  from_state     TEXT NULL CHECK (from_state IS NULL OR from_state IN
+                   ('queued', 'planning', 'running', 'waiting', 'awaiting_approval', 'blocked', 'paused', 'completed', 'failed', 'cancelled')),
+  to_state       TEXT NOT NULL CHECK (to_state IN
+                   ('queued', 'planning', 'running', 'waiting', 'awaiting_approval', 'blocked', 'paused', 'completed', 'failed', 'cancelled')),
+  source         TEXT NOT NULL CHECK (source IN ('user', 'scheduler', 'approval', 'runtime', 'recovery')),
+  evidence_json  TEXT NOT NULL CHECK (json_valid(evidence_json) AND json_type(evidence_json) = 'array' AND json_array_length(evidence_json) >= 1),
+  reason         TEXT NULL CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 500),
+  event_id       TEXT NOT NULL CHECK (length(event_id) >= 1),
+  correlation_id TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  occurred_at    TEXT NOT NULL CHECK (occurred_at GLOB '????-??-??T??:??:??*Z'),
+  UNIQUE (run_id, step),
+  CHECK ((from_state IS NULL) = (step = 1)),
+  CHECK (step <> 1 OR (to_state = 'queued' AND source = 'user')),
+  CHECK (
+    from_state IS NULL
+    OR (from_state = 'queued' AND to_state IN ('planning', 'running', 'cancelled', 'failed'))
+    OR (from_state = 'planning' AND to_state IN ('queued', 'running', 'awaiting_approval', 'blocked', 'cancelled', 'failed'))
+    OR (from_state = 'running' AND to_state IN ('waiting', 'awaiting_approval', 'blocked', 'paused', 'completed', 'failed', 'cancelled'))
+    OR (from_state IN ('waiting', 'paused', 'blocked', 'awaiting_approval') AND to_state IN ('running', 'cancelled', 'failed', 'completed'))
+  )
+);
+CREATE INDEX idx_run_state_history_state ON run_state_history (to_state, run_id);
+
+CREATE TRIGGER run_state_history_chain BEFORE INSERT ON run_state_history
+WHEN NEW.step <> COALESCE((SELECT MAX(step) FROM run_state_history WHERE run_id = NEW.run_id), 0) + 1
+  OR NEW.from_state IS NOT (SELECT to_state FROM run_state_history WHERE run_id = NEW.run_id AND step = NEW.step - 1)
+BEGIN
+  SELECT RAISE(ABORT, 'a run state change continues the previous state of the same run');
+END;
+CREATE TRIGGER run_state_history_completion BEFORE INSERT ON run_state_history
+WHEN NEW.to_state = 'completed' AND (
+  NOT EXISTS (SELECT 1 FROM run_nodes WHERE run_id = NEW.run_id AND required = 1)
+  OR NOT EXISTS (SELECT 1 FROM json_each(NEW.evidence_json) WHERE json_extract(value, '$.status') = 'verified')
+  OR EXISTS (
+    SELECT 1 FROM run_nodes n
+    WHERE n.run_id = NEW.run_id AND n.required = 1 AND NOT EXISTS (
+      SELECT 1 FROM run_node_state_history h
+      WHERE h.node_id = n.node_id
+        AND h.step = (SELECT MAX(step) FROM run_node_state_history WHERE node_id = n.node_id)
+        AND h.to_state = 'completed'
+    )
+  )
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a run completes only with verified evidence and every required node completed');
+END;
+
+CREATE TABLE run_node_state_history (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+  node_id        TEXT NOT NULL REFERENCES run_nodes (node_id) ON DELETE RESTRICT,
+  step           INTEGER NOT NULL CHECK (step >= 1),
+  from_state     TEXT NULL CHECK (from_state IS NULL OR from_state IN
+                   ('pending', 'queued', 'running', 'awaiting_approval', 'waiting', 'blocked', 'paused', 'completed', 'failed', 'cancelled')),
+  to_state       TEXT NOT NULL CHECK (to_state IN
+                   ('pending', 'queued', 'running', 'awaiting_approval', 'waiting', 'blocked', 'paused', 'completed', 'failed', 'cancelled')),
+  source         TEXT NOT NULL CHECK (source IN ('user', 'scheduler', 'approval', 'runtime', 'recovery')),
+  evidence_json  TEXT NOT NULL CHECK (json_valid(evidence_json) AND json_type(evidence_json) = 'array' AND json_array_length(evidence_json) >= 1),
+  reason         TEXT NULL CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 500),
+  event_id       TEXT NOT NULL CHECK (length(event_id) >= 1),
+  correlation_id TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  occurred_at    TEXT NOT NULL CHECK (occurred_at GLOB '????-??-??T??:??:??*Z'),
+  UNIQUE (node_id, step),
+  CHECK ((from_state IS NULL) = (step = 1)),
+  CHECK (step <> 1 OR (to_state = 'pending' AND source = 'user')),
+  CHECK (
+    from_state IS NULL
+    OR (from_state = 'pending' AND to_state IN ('queued', 'cancelled', 'blocked'))
+    OR (from_state = 'queued' AND to_state IN ('running', 'cancelled', 'blocked'))
+    OR (from_state = 'running' AND to_state IN ('awaiting_approval', 'waiting', 'blocked', 'completed', 'failed', 'cancelled', 'paused'))
+    OR (from_state IN ('awaiting_approval', 'waiting', 'blocked', 'paused') AND to_state IN ('queued', 'running', 'cancelled', 'failed'))
+  )
+);
+
+CREATE TRIGGER run_node_state_history_chain BEFORE INSERT ON run_node_state_history
+WHEN NEW.step <> COALESCE((SELECT MAX(step) FROM run_node_state_history WHERE node_id = NEW.node_id), 0) + 1
+  OR NEW.from_state IS NOT (SELECT to_state FROM run_node_state_history WHERE node_id = NEW.node_id AND step = NEW.step - 1)
+BEGIN
+  SELECT RAISE(ABORT, 'a node state change continues the previous state of the same node');
+END;
+CREATE TRIGGER run_node_state_history_completion BEFORE INSERT ON run_node_state_history
+WHEN NEW.to_state = 'completed'
+  AND NOT EXISTS (SELECT 1 FROM json_each(NEW.evidence_json) WHERE json_extract(value, '$.status') = 'verified')
+BEGIN
+  SELECT RAISE(ABORT, 'a node completes only with verified evidence');
+END;
+
+CREATE TRIGGER workflow_definitions_no_update BEFORE UPDATE ON workflow_definitions
+BEGIN SELECT RAISE(ABORT, 'workflow_definitions is immutable: UPDATE rejected'); END;
+CREATE TRIGGER workflow_definitions_no_delete BEFORE DELETE ON workflow_definitions
+BEGIN SELECT RAISE(ABORT, 'workflow_definitions is immutable: DELETE rejected'); END;
+CREATE TRIGGER workflow_versions_no_update BEFORE UPDATE ON workflow_versions
+BEGIN SELECT RAISE(ABORT, 'workflow_versions is append-only: UPDATE rejected'); END;
+CREATE TRIGGER workflow_versions_no_delete BEFORE DELETE ON workflow_versions
+BEGIN SELECT RAISE(ABORT, 'workflow_versions is append-only: DELETE rejected'); END;
+CREATE TRIGGER workflow_archivals_no_update BEFORE UPDATE ON workflow_archivals
+BEGIN SELECT RAISE(ABORT, 'workflow_archivals is append-only: UPDATE rejected'); END;
+CREATE TRIGGER workflow_archivals_no_delete BEFORE DELETE ON workflow_archivals
+BEGIN SELECT RAISE(ABORT, 'workflow_archivals is append-only: DELETE rejected'); END;
+CREATE TRIGGER run_snapshots_no_update BEFORE UPDATE ON run_snapshots
+BEGIN SELECT RAISE(ABORT, 'run_snapshots is immutable: UPDATE rejected'); END;
+CREATE TRIGGER run_snapshots_no_delete BEFORE DELETE ON run_snapshots
+BEGIN SELECT RAISE(ABORT, 'run_snapshots is immutable: DELETE rejected'); END;
+CREATE TRIGGER runs_no_update BEFORE UPDATE ON runs
+BEGIN SELECT RAISE(ABORT, 'runs is immutable: UPDATE rejected'); END;
+CREATE TRIGGER runs_no_delete BEFORE DELETE ON runs
+BEGIN SELECT RAISE(ABORT, 'runs is immutable: DELETE rejected'); END;
+CREATE TRIGGER run_nodes_no_update BEFORE UPDATE ON run_nodes
+BEGIN SELECT RAISE(ABORT, 'run_nodes is immutable: UPDATE rejected'); END;
+CREATE TRIGGER run_nodes_no_delete BEFORE DELETE ON run_nodes
+BEGIN SELECT RAISE(ABORT, 'run_nodes is immutable: DELETE rejected'); END;
+CREATE TRIGGER node_attempts_no_update BEFORE UPDATE ON node_attempts
+BEGIN SELECT RAISE(ABORT, 'node_attempts is immutable: UPDATE rejected'); END;
+CREATE TRIGGER node_attempts_no_delete BEFORE DELETE ON node_attempts
+BEGIN SELECT RAISE(ABORT, 'node_attempts is immutable: DELETE rejected'); END;
+CREATE TRIGGER run_state_history_no_update BEFORE UPDATE ON run_state_history
+BEGIN SELECT RAISE(ABORT, 'run_state_history is append-only: UPDATE rejected'); END;
+CREATE TRIGGER run_state_history_no_delete BEFORE DELETE ON run_state_history
+BEGIN SELECT RAISE(ABORT, 'run_state_history is append-only: DELETE rejected'); END;
+CREATE TRIGGER run_node_state_history_no_update BEFORE UPDATE ON run_node_state_history
+BEGIN SELECT RAISE(ABORT, 'run_node_state_history is append-only: UPDATE rejected'); END;
+CREATE TRIGGER run_node_state_history_no_delete BEFORE DELETE ON run_node_state_history
+BEGIN SELECT RAISE(ABORT, 'run_node_state_history is append-only: DELETE rejected'); END;
+`,
+  },
 ];
