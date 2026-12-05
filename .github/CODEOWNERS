@@ -1,0 +1,5 @@
+# Mặc định: chủ dự án review mọi thay đổi.
+*                       @tranphuc8a
+/docs/                  @tranphuc8a
+/.github/               @tranphuc8a
+/src/server/            @tranphuc8a
