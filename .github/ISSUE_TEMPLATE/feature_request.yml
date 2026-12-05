@@ -1,0 +1,14 @@
+name: Đề xuất tính năng
+description: Đề xuất hoặc góp ý về tính năng
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes: { label: Nhu cầu / vấn đề, description: Người dùng muốn đạt điều gì? }
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes: { label: Đề xuất }
+  - type: input
+    id: req
+    attributes: { label: FR / MOD liên quan (nếu biết) }

@@ -1,0 +1,18 @@
+name: Báo lỗi
+description: Báo một lỗi trong Agent OS
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes: { label: Mô tả lỗi, description: Điều gì xảy ra so với mong đợi? }
+    validations: { required: true }
+  - type: textarea
+    id: steps
+    attributes: { label: Cách tái hiện }
+    validations: { required: true }
+  - type: input
+    id: env
+    attributes: { label: Môi trường, description: "Hệ điều hành, phiên bản Node.js, runtime CLI (nếu liên quan)" }
+  - type: textarea
+    id: logs
+    attributes: { label: Log liên quan, description: Xóa mọi bí mật/email/đường dẫn cá nhân trước khi dán. }

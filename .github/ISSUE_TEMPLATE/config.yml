@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Báo lỗ hổng bảo mật
+    url: https://github.com/tranphuc8a/agent-os/security/advisories/new
+    about: Không mở issue công khai cho lỗ hổng bảo mật.
