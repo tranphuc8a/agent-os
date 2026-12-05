@@ -5,6 +5,7 @@ import {
   SYSTEM_PING,
   type PingData,
 } from "../../shared/contracts/index.js";
+import { agentCommands } from "./agents/agentCommands.js";
 import { CommandRegistry, defineCommand } from "./commands.js";
 import { createDefaultProjectDeps } from "./projects/defaults.js";
 import type { ProjectModuleDeps } from "./projects/ports.js";
@@ -46,5 +47,6 @@ export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {
   return new CommandRegistry([
     pingCommand,
     ...createProjectCommands(options.projects ?? createDefaultProjectDeps()),
+    ...agentCommands,
   ]);
 }

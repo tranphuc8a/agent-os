@@ -93,4 +93,59 @@ CREATE UNIQUE INDEX idx_workspace_grants_live ON workspace_grants (project_id)
   WHERE lifecycle IN ('pending', 'granted');
 `,
   },
+  {
+    version: 4,
+    name: "agents_and_snapshots",
+    // name_key = NFC + lower-cased name; unique among agents that are not deleted. Agents are
+    // never physically deleted (logical delete keeps snapshots). agent_snapshots is immutable.
+    // default_project_id has no foreign key: MOD-03 (projects) is integrated separately.
+    sql: `
+CREATE TABLE agents (
+  agent_id           TEXT PRIMARY KEY,
+  name               TEXT NOT NULL,
+  name_key           TEXT NOT NULL,
+  role_description   TEXT NOT NULL,
+  instructions       TEXT NOT NULL,
+  runtime_id         TEXT NOT NULL,
+  model              TEXT NULL,
+  default_project_id TEXT NULL,
+  limits_json        TEXT NULL,
+  lifecycle          TEXT NOT NULL CHECK (lifecycle IN ('draft', 'active', 'disabled', 'deleted')),
+  created_at         TEXT NOT NULL,
+  updated_at         TEXT NOT NULL
+);
+CREATE UNIQUE INDEX idx_agents_name_key_live ON agents (name_key) WHERE lifecycle <> 'deleted';
+CREATE INDEX idx_agents_lifecycle ON agents (lifecycle);
+
+CREATE TRIGGER agents_no_delete BEFORE DELETE ON agents
+BEGIN
+  SELECT RAISE(ABORT, 'agents are logically deleted: DELETE rejected');
+END;
+
+CREATE TABLE agent_snapshots (
+  snapshot_id          TEXT PRIMARY KEY,
+  agent_id             TEXT NOT NULL REFERENCES agents (agent_id),
+  created_at           TEXT NOT NULL,
+  lifecycle            TEXT NOT NULL CHECK (lifecycle IN ('created', 'immutable')),
+  name                 TEXT NOT NULL,
+  role_description     TEXT NOT NULL,
+  instructions         TEXT NOT NULL,
+  runtime_id           TEXT NOT NULL,
+  model                TEXT NULL,
+  default_project_id   TEXT NULL,
+  limits_json          TEXT NULL,
+  runtime_evidence_json TEXT NOT NULL
+);
+CREATE INDEX idx_agent_snapshots_agent ON agent_snapshots (agent_id, created_at);
+
+CREATE TRIGGER agent_snapshots_no_update BEFORE UPDATE ON agent_snapshots
+BEGIN
+  SELECT RAISE(ABORT, 'agent_snapshots is immutable: UPDATE rejected');
+END;
+CREATE TRIGGER agent_snapshots_no_delete BEFORE DELETE ON agent_snapshots
+BEGIN
+  SELECT RAISE(ABORT, 'agent_snapshots is immutable: DELETE rejected');
+END;
+`,
+  },
 ];

@@ -3,12 +3,14 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import type { RuntimeCapabilityReader } from "../application/agents/runtimeCapabilityReader.js";
 import { CommandRegistry } from "../application/commands.js";
 import { createDefaultCommandRegistry } from "../application/systemCommands.js";
 import type { UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { BOOTSTRAP_ENV, resolveBootstrapToken } from "../security/bootstrap.js";
 import { buildLoggerOptions } from "../security/redact.js";
 import { SessionStore } from "../security/session.js";
+import { registerAgentRoutes } from "./agents.js";
 import { registerCommandRoutes } from "./commands.js";
 import { sendError } from "./errors.js";
 import { registerEventRoutes, type EventStreamOptions } from "./events.js";
@@ -48,6 +50,8 @@ export type AppOptions = {
   commands?: CommandRegistry;
   /** Event stream tuning (heartbeat interval, per-client buffer cap, replay batch); tests only. */
   eventStream?: EventStreamOptions;
+  /** MOD-01 capability evidence for agent compatibility checks. Defaults to "unknown for everything". */
+  capabilityReader?: RuntimeCapabilityReader;
 };
 
 // dist/server/server/http/app.js -> dist/client
@@ -88,6 +92,7 @@ export function buildApp({
   container,
   commands,
   eventStream,
+  capabilityReader,
 }: AppOptions): FastifyInstance {
   const app = Fastify({
     // The request logger masks the bootstrap token in URLs and never prints cookie/CSRF headers.
@@ -131,6 +136,11 @@ export function buildApp({
       bus: container.bus,
       clock,
       ...(eventStream === undefined ? {} : { stream: eventStream }),
+    });
+    registerAgentRoutes(app, {
+      db: container.db,
+      clock,
+      ...(capabilityReader === undefined ? {} : { capabilityReader }),
     });
   }
   extraRoutes?.(app);
