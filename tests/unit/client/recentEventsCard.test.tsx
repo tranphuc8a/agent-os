@@ -36,7 +36,7 @@ describe("RecentEventsCard", () => {
   it("shows the Vietnamese empty state when the stream is open and nothing arrived", () => {
     const html = card(snapshot("open"));
     expect(html).toContain("Sự kiện gần đây");
-    expect(html).toContain(EMPTY_TEXT.replace('"', "&quot;").replace('"', "&quot;"));
+    expect(html).toContain(EMPTY_TEXT.replaceAll('"', "&quot;"));
     expect(html).not.toContain("<table");
   });
 
