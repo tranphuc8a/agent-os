@@ -18,7 +18,8 @@ Quyết định: `docs/adr/0011-ant-design-ui-library.md`. Mã dùng chung nằm
 - `SectionCard`: khối có tiêu đề `<h2>` và vùng `<section aria-labelledby>`.
 - `StatusTag`: nhận `label` đã dịch + `tone` (success/error/warning/processing/neutral); không tự suy ra trạng thái. Màu và icon chỉ là phụ trợ; chữ luôn hiển thị; `live` bật `role="status"` cho chỉ báo đổi theo thời gian. Cặp màu chữ/nền đã kiểm ≥ 4,5:1 ở cả hai chế độ (`ui.css`).
 - `LoadingBlock` (Skeleton, đọc "Đang tải…", không bao giờ giả vờ đã xong) · `EmptyState` (luôn nói lý do trống) · `ErrorState` (nhận `ApiErrorKind`, thông điệp cố định từ `MESSAGES`, nút "Thử lại" chỉ khi gọi lại được; không bao giờ in nội dung lỗi thô từ server).
-- `ResponsiveTable`: mẫu chuẩn cho mọi danh sách. `≥ md`: antd `Table` cỡ small (tải lười, ~88 kB gzip, chỉ khi có bảng), cột phụ đánh `responsive: ["lg"]`; `< md`: danh sách thẻ do `renderCard` dựng, cùng dữ kiện, không giấu dữ liệu. Cuộn ngang chỉ là lưới an toàn.
+- `LiveMessage` (`ui/LiveMessage.tsx`): vùng thông báo kết quả lệnh luôn được gắn sẵn (`role="alert"` cho lỗi, `status` + `aria-live="polite"` cho còn lại), có thể nhận focus (`focusable`); Alert bên trong bỏ role để chỉ đọc một lần. `LoadErrorAlert` (`ui/LoadErrorAlert.tsx`): khối lỗi đọc dữ liệu khi văn bản đã được feature chuẩn hóa theo mã (không phải thông điệp thô); nút "Thử tải lại" chỉ khi gọi lại được.
+- `ResponsiveTable`: mẫu chuẩn cho mọi danh sách. `≥ md`: antd `Table` cỡ small (tải lười, ~88 kB gzip, chỉ khi có bảng), cột phụ đánh `responsive: ["lg"]`; `< md`: danh sách thẻ do `renderCard` dựng, cùng dữ kiện, không giấu dữ liệu. Cuộn ngang chỉ là lưới an toàn. Bảng tải lười nên test render phía server kiểm cột (`column.render`) và thẻ (`renderCard`) riêng, không kiểm hàng trong bảng.
 
 ## Quy tắc responsive
 - Form: một cột ở `< md`; từ `md` dùng `Row/Col` hai cột; nhãn trên ô nhập; nút chính cuối form.

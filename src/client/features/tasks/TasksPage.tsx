@@ -1,9 +1,16 @@
-import { useState, type FormEvent } from "react";
+import { PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
+import { Alert, Button, Col, Form, Input, Row, Select, Space } from "antd";
+import { useState } from "react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import { z } from "zod";
 import type { AgentConfig, TaskDetail as TaskDetailData, TaskList as TaskListData } from "../../../shared/contracts/index.js";
 import type { ApiClientError } from "../../api/client.js";
 import type { ShellContext } from "../../app/AppLayout.js";
+import { LiveMessage } from "../../ui/LiveMessage.js";
+import { LoadErrorAlert } from "../../ui/LoadErrorAlert.js";
+import { LoadingBlock } from "../../ui/LoadingBlock.js";
+import { PageHeader } from "../../ui/PageHeader.js";
+import { SectionCard } from "../../ui/SectionCard.js";
 import { useFocusRequest } from "../agents/useFocusRequest.js";
 import type { EventStreamSnapshot } from "../events/eventStreamController.js";
 import type { LoadState } from "../projects/loadState.js";
@@ -14,6 +21,7 @@ import { tasksApi, type TaskListFilter, type TasksApi } from "./tasksApi.js";
 import { DependencyMap } from "./DependencyMap.js";
 import { fieldDomId, FORM_MESSAGE_ID, TaskForm, type FormMessage } from "./TaskForm.js";
 import { TaskDetail } from "./TaskDetail.js";
+import { FocusCard } from "./TaskSections.js";
 import { TaskList } from "./TaskList.js";
 import {
   agentIndex,
@@ -34,7 +42,6 @@ import {
   type ProjectChoice,
   type TaskFormValues,
 } from "./tasksView.js";
-import "../agents/agents.css";
 import "./tasks.css";
 
 export const PROJECT_PARAM = "project";
@@ -66,19 +73,20 @@ type ProjectPickerProps = {
 
 export function ProjectPicker({ choices, value, onChange }: ProjectPickerProps) {
   return (
-    <div className="form-field">
-      <label htmlFor="task-project-picker">Project</label>
-      <select
-        id="task-project-picker"
-        value={value}
-        onChange={(event) => { onChange(event.target.value); }}
-      >
-        <option value="">(Chọn project)</option>
-        {choices.map((choice) => (
-          <option key={choice.projectId} value={choice.projectId}>{choice.label}</option>
-        ))}
-      </select>
-    </div>
+    <Form layout="vertical" className="task-project-picker">
+      <Form.Item label="Project" htmlFor="task-project-picker">
+        <Select
+          id="task-project-picker"
+          value={value === "" ? undefined : value}
+          placeholder="(Chọn project)"
+          showSearch={{ optionFilterProp: "label" }}
+          options={choices.map((choice) => ({ value: choice.projectId, label: choice.label }))}
+          onChange={(next: string) => {
+            onChange(next);
+          }}
+        />
+      </Form.Item>
+    </Form>
   );
 }
 
@@ -95,20 +103,18 @@ export function ListBody({ state, agents, selectedId, limit, onSelect, onRetry }
   if (state.data === null) {
     if (state.phase === "error") {
       return (
-        <div>
-          <p className="result result--error" role="alert">{describeLoadError(state.error)}</p>
-          {state.error.kind === "session_required" ? null : (
-            <button type="button" className="btn btn--secondary" onClick={onRetry}>Thử tải lại</button>
-          )}
-        </div>
+        <LoadErrorAlert
+          message={describeLoadError(state.error)}
+          onRetry={state.error.kind === "session_required" ? undefined : onRetry}
+        />
       );
     }
-    return <p className="muted" role="status">{LOADING_TEXT}</p>;
+    return <LoadingBlock label={LOADING_TEXT} />;
   }
   return (
     <>
       {state.phase === "error" ? (
-        <p className="notice" role="alert">{describeLoadError(state.error)} Dữ liệu bên dưới có thể đã cũ.</p>
+        <Alert className="ui-notice" type="warning" showIcon role="alert" title={`${describeLoadError(state.error)} Dữ liệu bên dưới có thể đã cũ.`} />
       ) : null}
       <TaskList
         tasks={state.data.tasks}
@@ -173,8 +179,7 @@ function CreatePanel({ api, projectId, agents, agentsNote, onCreated, onCancel }
   }
 
   return (
-    <section className="card" aria-labelledby="task-create-heading">
-      <h2 id="task-create-heading" tabIndex={-1}>Tạo task mới</h2>
+    <FocusCard id="task-create-heading" title="Tạo task mới">
       <TaskForm
         mode="create"
         values={values}
@@ -188,7 +193,7 @@ function CreatePanel({ api, projectId, agents, agentsNote, onCreated, onCancel }
         onSubmit={() => { void submit(); }}
         onCancel={onCancel}
       />
-    </section>
+    </FocusCard>
   );
 }
 
@@ -233,8 +238,7 @@ function Workspace({ api, choice, taskId, events, streamOpen, agents, agentsNote
     all.reload();
   }
 
-  function search(event: FormEvent<HTMLFormElement>): void {
-    event.preventDefault();
+  function search(): void {
     setApplied({ ...applied, q: queryText.trim() });
   }
 
@@ -246,11 +250,11 @@ function Workspace({ api, choice, taskId, events, streamOpen, agents, agentsNote
   }
 
   return (
-    <>
-      <p>
-        <button
-          type="button"
-          className="btn"
+    <div className="task-workspace">
+      <div className="task-toolbar">
+        <Button
+          type="primary"
+          icon={<PlusOutlined aria-hidden />}
           disabled={choice.archived}
           aria-describedby={choice.archived ? "task-archived-note" : undefined}
           onClick={() => {
@@ -261,60 +265,58 @@ function Workspace({ api, choice, taskId, events, streamOpen, agents, agentsNote
           }}
         >
           Tạo task mới
-        </button>
-      </p>
-      {choice.archived ? <p className="notice" id="task-archived-note">{ARCHIVED_CREATE_TEXT}</p> : null}
-      {notice === null ? null : <p className="result result--ok" role="status">{notice}</p>}
-      {streamOpen ? null : <p className="notice" role="status">{STREAM_STALE_TEXT}</p>}
+        </Button>
+      </div>
+      {choice.archived ? (
+        <Alert className="ui-notice" id="task-archived-note" type="info" showIcon role="note" title={ARCHIVED_CREATE_TEXT} />
+      ) : null}
+      {notice === null ? null : <Alert className="ui-notice" type="success" showIcon role="status" title={notice} />}
+      {streamOpen ? null : <Alert className="ui-notice" type="warning" showIcon role="status" title={STREAM_STALE_TEXT} />}
 
-      <section className="card" aria-labelledby="task-list-heading">
-        <h2 id="task-list-heading">Danh sách task</h2>
-        <form className="task-filters" role="search" onSubmit={search}>
-          <div className="form-field">
-            <label htmlFor="task-search">Tìm theo tiêu đề hoặc mô tả</label>
-            <input
-              id="task-search"
-              type="search"
-              value={queryText}
-              maxLength={200}
-              onChange={(event) => { setQueryText(event.target.value); }}
-            />
-          </div>
-          <div className="form-field">
-            <label htmlFor="task-lifecycle-filter">Trạng thái</label>
-            <select
-              id="task-lifecycle-filter"
-              value={applied.lifecycle}
-              onChange={(event) => {
-                const value = event.target.value;
-                if (isLifecycleFilterValue(value)) setApplied({ ...applied, lifecycle: value });
-              }}
-            >
-              {LIFECYCLE_FILTERS.map((option) => (
-                <option key={option.value} value={option.value}>{option.label}</option>
-              ))}
-            </select>
-          </div>
-          <div className="form-field">
-            <label htmlFor="task-limit">Giới hạn số task</label>
-            <select
-              id="task-limit"
-              value={String(applied.limit)}
-              onChange={(event) => {
-                const value = Number(event.target.value);
-                if (isLimitOption(value)) setApplied({ ...applied, limit: value });
-              }}
-            >
-              {LIMIT_OPTIONS.map((option) => (
-                <option key={option} value={String(option)}>{String(option)}</option>
-              ))}
-            </select>
-          </div>
-          <div className="btn-row">
-            <button type="submit" className="btn btn--secondary">Tìm</button>
-            <button type="button" className="btn btn--secondary" onClick={reloadBoth}>Làm mới</button>
-          </div>
-        </form>
+      <SectionCard title="Danh sách task">
+        <Form className="task-filters" layout="vertical" role="search" onFinish={search}>
+          <Row gutter={[16, 0]}>
+            <Col xs={24} md={10}>
+              <Form.Item label="Tìm theo tiêu đề hoặc mô tả" htmlFor="task-search">
+                <Input
+                  id="task-search"
+                  type="search"
+                  value={queryText}
+                  maxLength={200}
+                  onChange={(event) => { setQueryText(event.target.value); }}
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={12} md={7}>
+              <Form.Item label="Trạng thái" htmlFor="task-lifecycle-filter">
+                <Select
+                  id="task-lifecycle-filter"
+                  value={applied.lifecycle}
+                  options={LIFECYCLE_FILTERS.map((option) => ({ value: option.value, label: option.label }))}
+                  onChange={(value: string) => {
+                    if (isLifecycleFilterValue(value)) setApplied({ ...applied, lifecycle: value });
+                  }}
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={12} md={7}>
+              <Form.Item label="Giới hạn số task" htmlFor="task-limit">
+                <Select
+                  id="task-limit"
+                  value={applied.limit}
+                  options={LIMIT_OPTIONS.map((option) => ({ value: option, label: String(option) }))}
+                  onChange={(value: number) => {
+                    if (isLimitOption(value)) setApplied({ ...applied, limit: value });
+                  }}
+                />
+              </Form.Item>
+            </Col>
+          </Row>
+          <Space wrap size={[8, 8]} className="task-filters__actions">
+            <Button htmlType="submit" icon={<SearchOutlined aria-hidden />}>Tìm</Button>
+            <Button icon={<ReloadOutlined aria-hidden />} onClick={reloadBoth}>Làm mới</Button>
+          </Space>
+        </Form>
         <ListBody
           state={list.state}
           agents={agents}
@@ -323,7 +325,7 @@ function Workspace({ api, choice, taskId, events, streamOpen, agents, agentsNote
           onSelect={open}
           onRetry={list.reload}
         />
-      </section>
+      </SectionCard>
 
       {all.state.data === null ? null : <DependencyMap tasks={projectTasks} dependencies={projectDependencies} onOpen={open} />}
 
@@ -360,7 +362,7 @@ function Workspace({ api, choice, taskId, events, streamOpen, agents, agentsNote
           onOpen={open}
         />
       ) : null}
-    </>
+    </div>
   );
 }
 
@@ -394,31 +396,34 @@ export function TasksPage({ stream, api = tasksApi }: TasksPageProps) {
   if (projects.state.data === null) {
     body =
       projects.state.phase === "error" ? (
-        <div>
-          <p className="result result--error" role="alert">{describeLoadError(projects.state.error)}</p>
-          {projects.state.error.kind === "session_required" ? null : (
-            <button type="button" className="btn btn--secondary" onClick={projects.reload}>Thử tải lại</button>
-          )}
-        </div>
+        <LoadErrorAlert
+          message={describeLoadError(projects.state.error)}
+          onRetry={projects.state.error.kind === "session_required" ? undefined : projects.reload}
+        />
       ) : (
-        <p className="muted" role="status">{PROJECTS_LOADING_TEXT}</p>
+        <LoadingBlock label={PROJECTS_LOADING_TEXT} />
       );
   } else if (choices.length === 0) {
     body = (
-      <p className="notice">
-        {NO_PROJECTS_TEXT} <Link to={PROJECTS_ROUTE}>Đi tới trang Projects</Link>
-      </p>
+      <Alert
+        type="info"
+        showIcon
+        role="note"
+        title={NO_PROJECTS_TEXT}
+        action={<Link to={PROJECTS_ROUTE}>Đi tới trang Projects</Link>}
+      />
     );
   } else {
     body = (
       <>
         <ProjectPicker choices={choices} value={choice?.projectId ?? ""} onChange={selectProject} />
-        {projectId === "" ? <p className="muted">{PICK_PROJECT_TEXT}</p> : null}
-        {projectId !== "" && !isUuid(projectId) ? <p className="result result--error" role="alert">{INVALID_PROJECT_TEXT}</p> : null}
+        {projectId === "" ? <p className="ui-muted">{PICK_PROJECT_TEXT}</p> : null}
+        {projectId !== "" && !isUuid(projectId) ? <LiveMessage tone="error" text={INVALID_PROJECT_TEXT} /> : null}
         {projectId !== "" && isUuid(projectId) && choice === undefined ? (
-          <p className="result result--error" role="alert">
-            Không tìm thấy project này trong danh sách; có thể nó không còn tồn tại. Hãy chọn project khác.
-          </p>
+          <LiveMessage
+            tone="error"
+            text="Không tìm thấy project này trong danh sách; có thể nó không còn tồn tại. Hãy chọn project khác."
+          />
         ) : null}
         {choice === undefined ? null : (
           <Workspace
@@ -438,14 +443,11 @@ export function TasksPage({ stream, api = tasksApi }: TasksPageProps) {
   }
 
   return (
-    <article className="page tasks-page">
-      <header className="page__header">
-        <h1>Tasks</h1>
-      </header>
-      <p className="lead">
-        Quản lý task theo project: trạng thái, người phụ trách theo vai trò, dependency và tiêu chí nghiệm thu. Task chỉ
-        hoàn tất khi có bằng chứng đã xác minh do hệ thống ghi nhận.
-      </p>
+    <article className="tasks-page">
+      <PageHeader
+        title="Tasks"
+        description="Quản lý task theo project: trạng thái, người phụ trách theo vai trò, dependency và tiêu chí nghiệm thu. Task chỉ hoàn tất khi có bằng chứng đã xác minh do hệ thống ghi nhận."
+      />
       {body}
     </article>
   );
