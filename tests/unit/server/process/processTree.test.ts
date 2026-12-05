@@ -1,8 +1,10 @@
+import { spawn } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import {
   type DescendantQuery,
   type DescendantRef,
   type DescendantSnapshot,
+  createPosixTreeControl,
   createWindowsTreeControl,
   resolveTaskkillPath,
   stopProcessTree,
@@ -10,6 +12,7 @@ import {
   type TreeControl,
   type TreeSignal,
 } from "../../../../src/server/infrastructure/process/processTree.js";
+import { readProcInfo } from "../../../../src/server/infrastructure/process/procScan.js";
 
 type FakeOptions = {
   readonly diesOn?: TreeSignal | "never";
@@ -414,3 +417,20 @@ describe("stopProcessTree and a process that appears while it is stopping", () =
   });
 });
 
+
+describe.skipIf(process.platform !== "linux")("the Linux process-table control and a recycled root pid", () => {
+  it("walks the root's children only when the root is the process that was spawned (same start time)", async () => {
+    const own = readProcInfo(process.pid);
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+    try {
+      await new Promise((resolve) => child.once("spawn", resolve));
+      const control = createPosixTreeControl();
+      const genuine = await control.snapshotDescendants?.({ rootPid: process.pid, rootStartTime: own?.startTime });
+      expect(genuine?.refs.map((ref) => ref.pid)).toContain(child.pid);
+      const recycled = await control.snapshotDescendants?.({ rootPid: process.pid, rootStartTime: "1" });
+      expect(recycled?.refs.map((ref) => ref.pid)).not.toContain(child.pid);
+    } finally {
+      child.kill("SIGKILL");
+    }
+  });
+});
