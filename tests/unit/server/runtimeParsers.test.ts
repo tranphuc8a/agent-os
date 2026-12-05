@@ -20,6 +20,19 @@ describe("version parsers", () => {
     expect(parseGenericVersion("agy v1.2.3-beta.1")).toBe("1.2.3-beta.1");
     expect(parseGenericVersion("no version here")).toBeUndefined();
   });
+
+  it("does not backtrack on a huge digit run (ReDoS): 64,000 digits are answered at once", () => {
+    for (const hostile of ["1".repeat(64_000), `${"1".repeat(64_000)}.2.3`, "1.".repeat(32_000)]) {
+      const started = performance.now();
+      parseGenericVersion(hostile);
+      expect(performance.now() - started).toBeLessThan(50);
+    }
+  });
+
+  it("looks only at the start of the first line", () => {
+    expect(parseGenericVersion(`${"x".repeat(500)} 1.2.3`)).toBeUndefined();
+    expect(parseGenericVersion(`tool ${"x".repeat(100)} 1.2.3`)).toBe("1.2.3");
+  });
 });
 
 describe("parseClaudeAuthStatus", () => {

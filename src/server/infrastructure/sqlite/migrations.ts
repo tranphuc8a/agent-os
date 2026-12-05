@@ -665,4 +665,16 @@ BEGIN
 END;
 `,
   },
+  {
+    version: 10,
+    name: "runtime_executable_identity_pin",
+    // Review C3 (H2). executable_identity = `dev:ino:size:mtimeNs` of the file the runtime path resolved to when it was
+    // last registered, discovered or probed. It is compared again right before every spawn (probe, verification,
+    // session start); a different value refuses the run until the runtime is probed again. Rows written before this
+    // migration have NULL and therefore never start a session or a verification (fail-closed): the user probes again.
+    // This is an identity check of the file, not a statement about its content.
+    sql: `
+ALTER TABLE runtimes ADD COLUMN executable_identity TEXT NULL;
+`,
+  },
 ];

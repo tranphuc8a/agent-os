@@ -69,6 +69,8 @@ export interface SessionRuntimePort {
   stop(input: StopSessionInput): Promise<RuntimeStopResult>;
   /** Stops whatever this port still runs (backend shutdown, after the supervisor's own stops). Must not throw. */
   shutdown?(): Promise<void>;
+  /** Last resort inside `process.on("exit")`: SIGKILL every process group this port still runs. Synchronous; must not throw. */
+  killAllSync?(): void;
 }
 
 /** A port failure with a stable, user-presentable code (SESSION_*); the message is shown, so keep it generic. */

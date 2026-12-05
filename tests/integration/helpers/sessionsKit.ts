@@ -16,6 +16,7 @@ import {
 } from "../../../src/shared/contracts/index.js";
 import type { SessionModuleOptions } from "../../../src/server/application/sessions/module.js";
 import { FakeSessionRuntime } from "../../../src/server/infrastructure/runtime-adapters/fakeSessionRuntime.js";
+import { executableIdentityOf } from "../../../src/server/infrastructure/filesystem/executableInspector.js";
 import { insertCapabilityEvidence, insertRuntime } from "../../../src/server/infrastructure/sqlite/runtimeRepository.js";
 import { makeTempDir, type TempDir } from "../../helpers/fsKit.js";
 import { command, get } from "./agentsKit.js";
@@ -30,6 +31,14 @@ export const outputPageResult = apiResultSchema(sessionOutputPageSchema);
 export type CapabilitySeed = { start?: CapabilityState; output?: CapabilityState; stop?: CapabilityState };
 
 /** A runtime row inserted directly (MOD-01 has its own tests); `ready` with the given capability evidence. */
+function identityOrNull(file: string): string | null {
+  try {
+    return executableIdentityOf(file);
+  } catch {
+    return null;
+  }
+}
+
 export function seedRuntime(
   h: Harness,
   options: { lifecycle?: RuntimeLifecycle; capabilities?: CapabilitySeed; executablePath?: string; kind?: RuntimeKind } = {},
@@ -42,6 +51,7 @@ export function seedRuntime(
     name: "Claude Code (fake)",
     executablePath: options.executablePath ?? `/fake/${runtimeId}/claude`,
     pathKey: options.executablePath ?? `/fake/${runtimeId}/claude`,
+    executableIdentity: options.executablePath === undefined ? null : identityOrNull(options.executablePath),
     installedVersion: "1.0.0",
     lifecycle: options.lifecycle ?? "ready",
     source: "manual",

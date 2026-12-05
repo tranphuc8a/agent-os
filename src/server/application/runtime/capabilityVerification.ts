@@ -13,7 +13,7 @@ import { findRuntime, latestCapabilities } from "../../infrastructure/sqlite/run
 import { defineCommand, type Command, type CommandOutcome } from "../commands.js";
 import { recordCapabilityEvidence } from "./capabilityEvidence.js";
 import { NOT_OBSERVED, type VerificationObservation } from "./capabilityVerifier.js";
-import { validateExecutable } from "./pathCheck.js";
+import { validatePinnedExecutable } from "./pathCheck.js";
 import type { RuntimeModuleDeps } from "./ports.js";
 import { applyProbeObservation } from "./probeApplication.js";
 import { reasonToMessage, runtimeFailure } from "./runtimeSupport.js";
@@ -28,10 +28,17 @@ type VerifyPrepared =
   | { kind: "unsupported_kind" }
   | { kind: "no_verifier" }
   | { kind: "in_progress" }
-  | { kind: "probe_only"; executablePath: string | null; observedAt: string; observation: ProbeObservation }
+  | {
+      kind: "probe_only";
+      executablePath: string | null;
+      observedAt: string;
+      observation: ProbeObservation;
+      identity?: string;
+    }
   | {
       kind: "observed";
       executablePath: string;
+      identity: string;
       observedAt: string;
       observation: ProbeObservation;
       verification: VerificationObservation;
@@ -96,7 +103,7 @@ export function createVerifyCapabilitiesCommand(deps: RuntimeModuleDeps): Comman
         },
       };
     }
-    const checked = validateExecutable(runtime.kind, runtime.executablePath, deps);
+    const checked = validatePinnedExecutable(runtime.kind, runtime.executablePath, runtime.executableIdentity, deps);
     if (!checked.ok) {
       return {
         kind: "probe_only",
@@ -105,15 +112,21 @@ export function createVerifyCapabilitiesCommand(deps: RuntimeModuleDeps): Comman
         observation: { pathProblem: checked.reason },
       };
     }
-    const cli = await deps.adapters[runtime.kind].probe(checked.normalizedPath);
+    const cli = await deps.adapters[runtime.kind].probe(checked.realPath, { expectedIdentity: checked.identity });
     const probedAt = nowIso();
     if (cli.execution !== "ok" || cli.authentication !== "valid") {
-      return { kind: "probe_only", executablePath: runtime.executablePath, observedAt: probedAt, observation: { cli } };
+      return {
+        kind: "probe_only",
+        executablePath: runtime.executablePath,
+        observedAt: probedAt,
+        observation: { cli },
+        identity: checked.identity,
+      };
     }
     const { verifier } = deps;
     if (verifier === undefined) return { kind: "no_verifier" };
     const verification = await withHardLimit(
-      verifier.verify({ executablePath: checked.normalizedPath }),
+      verifier.verify({ executablePath: checked.normalizedPath, expectedIdentity: checked.identity }),
       () => {
         void verifier.shutdown?.();
       },
@@ -121,6 +134,7 @@ export function createVerifyCapabilitiesCommand(deps: RuntimeModuleDeps): Comman
     return {
       kind: "observed",
       executablePath: runtime.executablePath,
+      identity: checked.identity,
       observedAt: probedAt,
       observation: { cli },
       verification,
@@ -170,7 +184,10 @@ export function createVerifyCapabilitiesCommand(deps: RuntimeModuleDeps): Comman
         case "observed":
           break;
       }
-      if (prepared.executablePath !== runtime.executablePath) {
+      if (
+        prepared.executablePath !== runtime.executablePath ||
+        (prepared.identity !== undefined && prepared.identity !== runtime.executableIdentity)
+      ) {
         return runtimeFailure(
           RUNTIME_ERROR_CODES.eventConflict,
           "The runtime changed while it was being verified; run the verification again.",

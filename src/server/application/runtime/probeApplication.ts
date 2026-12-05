@@ -23,6 +23,8 @@ export function applyProbeObservation(
   runtime: StoredRuntime,
   observation: ProbeObservation,
   observedAt: string,
+  /** `identity`: the file that was actually probed; it becomes the pin. Omit when the probe did not run a file. */
+  pin: { identity?: string } = {},
 ): AppliedProbe {
   const base = deriveProbeBase(runtime.source, observation);
   const resolved = resolveLifecycle(base, latestCapabilities(tx.db, runtime.runtimeId).states);
@@ -31,6 +33,7 @@ export function applyProbeObservation(
     before: runtime,
     after: {
       ...runtime,
+      executableIdentity: pin.identity ?? runtime.executableIdentity,
       installedVersion: ran ? (observation.cli?.version ?? null) : runtime.installedVersion,
       lifecycle: resolved.lifecycle,
       authenticationState: base.authenticationState,

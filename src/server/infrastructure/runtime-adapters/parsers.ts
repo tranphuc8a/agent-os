@@ -8,9 +8,12 @@ export function parseClaudeVersion(stdout: string): string | undefined {
   return CLAUDE_VERSION.exec(stdout.trim())?.[1];
 }
 
+/** Only this much of the first line is searched: a version string is short, and the pattern backtracks on long digit runs. */
+const GENERIC_VERSION_SCAN_CHARS = 200;
+
 /** Unverified output format for gemini/agy: first line, first semver-looking token. */
 export function parseGenericVersion(stdout: string): string | undefined {
-  const firstLine = stdout.trim().split(/\r?\n/, 1)[0] ?? "";
+  const firstLine = (stdout.trim().split(/\r?\n/, 1)[0] ?? "").slice(0, GENERIC_VERSION_SCAN_CHARS);
   return GENERIC_VERSION.exec(firstLine)?.[1];
 }
 

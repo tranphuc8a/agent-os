@@ -15,7 +15,14 @@ export type FakeScript = {
 
 export type FakeRuntimeAdapter = RuntimeCliAdapter & {
   script: FakeScript;
-  calls: { discover: number; readVersion: string[]; probe: string[] };
+  calls: {
+    discover: number;
+    readVersion: string[];
+    probe: string[];
+    /** `expectedIdentity` given with each readVersion / probe call (undefined when none). */
+    readVersionIdentity: (string | undefined)[];
+    probeIdentity: (string | undefined)[];
+  };
 };
 
 const NOT_INSTALLED: FakeScript = {
@@ -29,17 +36,19 @@ export function createFakeRuntimeAdapter(kind: RuntimeKind, script: Partial<Fake
   const fake: FakeRuntimeAdapter = {
     kind,
     script: { ...NOT_INSTALLED, ...script },
-    calls: { discover: 0, readVersion: [], probe: [] },
+    calls: { discover: 0, readVersion: [], probe: [], readVersionIdentity: [], probeIdentity: [] },
     discover: () => {
       fake.calls.discover += 1;
       return Promise.resolve(fake.script.discovery);
     },
-    readVersion: (executablePath) => {
+    readVersion: (executablePath, options) => {
       fake.calls.readVersion.push(executablePath);
+      fake.calls.readVersionIdentity.push(options?.expectedIdentity);
       return Promise.resolve(fake.script.version);
     },
-    probe: (executablePath) => {
+    probe: (executablePath, options) => {
       fake.calls.probe.push(executablePath);
+      fake.calls.probeIdentity.push(options?.expectedIdentity);
       return Promise.resolve(fake.script.probe);
     },
   };

@@ -15,7 +15,6 @@ import {
   type RuntimeReason,
 } from "../../../shared/contracts/index.js";
 import {
-  checkPathPolicy,
   pathKeyOf,
   RUNTIME_DISPLAY_NAMES,
   SHIM_NEXT_ACTION,
@@ -40,14 +39,23 @@ type DiscoveryObservation = {
   kind: RuntimeKind;
   observedAt: string;
   hit: DiscoveryHit;
-  /** Only read for a hit; normalized path of the executable that was asked. */
+  /** Only read for a hit; canonical path of the executable that was asked. */
   executablePath?: string;
+  /** Identity of the file the version was read from; pinned with the row. */
+  identity?: string;
   version?: VersionReading;
 };
 
 type ProbePrepared =
   | { target: "missing" }
-  | { target: "runtime"; executablePath: string | null; observedAt: string; observation: ProbeObservation };
+  | {
+      target: "runtime";
+      executablePath: string | null;
+      observedAt: string;
+      observation: ProbeObservation;
+      /** Identity of the file that was probed; pinned when the probe ran. */
+      identity?: string;
+    };
 
 const NOT_INSTALLED: RuntimeReason = {
   code: RUNTIME_ERROR_CODES.notInstalled,
@@ -75,10 +83,17 @@ function createDiscoverCommand(deps: RuntimeModuleDeps): Command {
           const adapter = deps.adapters[kind];
           const hit = await adapter.discover();
           if (hit.executablePath === undefined) return { kind, observedAt: nowIso(), hit };
-          const policy = checkPathPolicy(kind, hit.executablePath, deps.platform);
-          if (!policy.ok) return { kind, observedAt: nowIso(), hit: {} };
-          const version = await adapter.readVersion(policy.normalizedPath);
-          return { kind, observedAt: nowIso(), hit, executablePath: policy.normalizedPath, version };
+          const checked = validateExecutable(kind, hit.executablePath, deps);
+          if (!checked.ok) return { kind, observedAt: nowIso(), hit: {} };
+          const version = await adapter.readVersion(checked.realPath, { expectedIdentity: checked.identity });
+          return {
+            kind,
+            observedAt: nowIso(),
+            hit,
+            executablePath: checked.normalizedPath,
+            identity: checked.identity,
+            version,
+          };
         }),
       );
     },
@@ -91,16 +106,22 @@ function createDiscoverCommand(deps: RuntimeModuleDeps): Command {
           const existing = findRuntimeByPath(tx.db, kind, pathKey);
           const reused = existing ?? findPlaceholder(tx.db, kind);
           const version = observation.version?.execution === "ok" ? observation.version.version : undefined;
-          const keepsState = existing !== undefined;
+          const identity = observation.identity ?? null;
+          const keepsState = existing !== undefined && existing.executableIdentity === identity;
           const after = {
             runtimeId: reused?.runtimeId ?? randomUUID(),
             kind,
             name: RUNTIME_DISPLAY_NAMES[kind],
             executablePath: observation.executablePath,
             pathKey,
+            executableIdentity: identity,
             installedVersion: version ?? (keepsState ? existing.installedVersion : null),
-            lifecycle: keepsState ? existing.lifecycle : ("discovered" as const),
-            source: keepsState ? existing.source : ("discovered" as const),
+            lifecycle: keepsState
+              ? existing.lifecycle
+              : existing?.source === "manual"
+                ? ("registered" as const)
+                : ("discovered" as const),
+            source: existing !== undefined ? existing.source : ("discovered" as const),
             authenticationState: keepsState ? existing.authenticationState : ("unknown" as const),
             probeState: keepsState ? existing.probeState : null,
             reason: keepsState ? existing.reason : null,
@@ -137,6 +158,7 @@ function createDiscoverCommand(deps: RuntimeModuleDeps): Command {
               name: RUNTIME_DISPLAY_NAMES[kind],
               executablePath: null,
               pathKey: null,
+              executableIdentity: null,
               installedVersion: null,
               lifecycle: "not_installed",
               source: "discovered",
@@ -168,13 +190,15 @@ function createRegisterCommand(deps: RuntimeModuleDeps): Command {
       if (!checked.ok) return runtimeFailure(checked.reason.code, reasonToMessage(checked.reason));
       const existing = findRuntimeByPath(tx.db, kind, checked.pathKey);
       const reused = existing ?? findPlaceholder(tx.db, kind);
-      const keepsState = existing !== undefined;
+      // The same file keeps what was learned about it; a different (or never pinned) file starts over and must be probed.
+      const keepsState = existing !== undefined && existing.executableIdentity === checked.identity;
       const after = {
         runtimeId: reused?.runtimeId ?? randomUUID(),
         kind,
         name: RUNTIME_DISPLAY_NAMES[kind],
         executablePath: checked.normalizedPath,
         pathKey: checked.pathKey,
+        executableIdentity: checked.identity,
         installedVersion: keepsState ? existing.installedVersion : null,
         lifecycle: keepsState ? existing.lifecycle : ("registered" as const),
         source: "manual" as const,
@@ -226,12 +250,13 @@ function createProbeCommand(deps: RuntimeModuleDeps): Command {
           observation: { pathProblem: checked.reason },
         };
       }
-      const cli = await deps.adapters[runtime.kind].probe(checked.normalizedPath);
+      const cli = await deps.adapters[runtime.kind].probe(checked.realPath, { expectedIdentity: checked.identity });
       return {
         target: "runtime",
         executablePath: runtime.executablePath,
         observedAt: nowIso(),
         observation: { cli },
+        identity: checked.identity,
       };
     },
     handler: (tx, payload, ctx, prepared): CommandOutcome<RuntimeProbe> => {
@@ -247,7 +272,9 @@ function createProbeCommand(deps: RuntimeModuleDeps): Command {
           true,
         );
       }
-      const { stored } = applyProbeObservation(tx, ctx, runtime, prepared.observation, prepared.observedAt);
+      const { stored } = applyProbeObservation(tx, ctx, runtime, prepared.observation, prepared.observedAt, {
+        identity: prepared.identity,
+      });
       const descriptor = toDescriptor(stored);
       const data: RuntimeProbe = {
         runtimeId: descriptor.runtimeId,

@@ -29,7 +29,7 @@ export function createDefaultSessionPort(deps: DefaultSessionPortDeps): SessionR
     resolveRuntime: (runtimeId) => {
       const runtime = findRuntime(deps.db, runtimeId);
       if (runtime === undefined || runtime.kind !== "claude-code" || runtime.executablePath === null) return undefined;
-      return { executablePath: runtime.executablePath };
+      return { executablePath: runtime.executablePath, identity: runtime.executableIdentity };
     },
   });
   return {
@@ -43,5 +43,8 @@ export function createDefaultSessionPort(deps: DefaultSessionPortDeps): SessionR
     send: (handle: RuntimeSessionHandle, text) => claude.send(handle, text),
     stop: (input) => claude.stop(input),
     shutdown: () => claude.shutdown(),
+    killAllSync: () => {
+      claude.killAllSync();
+    },
   };
 }

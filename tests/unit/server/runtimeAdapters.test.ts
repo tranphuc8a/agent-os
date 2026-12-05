@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -15,8 +16,9 @@ import {
   type FixedCommand,
   type FixedCommandResult,
 } from "../../../src/server/infrastructure/runtime-adapters/runFixedCommand.js";
-import { nodeExecutableFs, type ExecutableFs } from "../../../src/server/infrastructure/filesystem/executableInspector.js";
+import { executableIdentityOf, nodeExecutableFs, type ExecutableFs } from "../../../src/server/infrastructure/filesystem/executableInspector.js";
 import { isWindows, makeTempDir, type TempDir } from "../../helpers/fsKit.js";
+import { isDeadOrZombie, waitFor } from "../../helpers/processKit.js";
 
 const temps: TempDir[] = [];
 afterEach(() => {
@@ -154,12 +156,20 @@ describe("scanPath", () => {
       throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
     },
     statSync: (target) => ({ isFile: () => existing.includes(target) }),
+    lstatSync: () => ({ isSymbolicLink: () => false }),
     accessExecutableSync: () => undefined,
+    identitySync: (target) => `fake:${target}`,
   });
 
   it("returns the first executable in PATH order, skipping empty and relative entries and directories", () => {
     const fake = files(["/b/claude", "/c/claude"], ["/a/claude"]);
     expect(scanPath("claude-code", ":rel:/a::/b:/c", "linux", fake)).toEqual({ executablePath: "/b/claude" });
+  });
+
+  it("never uses a relative PATH entry, even when a file of that name exists relative to it", () => {
+    const fake = files(["rel/claude", "./rel/claude", "claude", "/b/claude"]);
+    expect(scanPath("claude-code", "rel:./rel:.:/b", "linux", fake)).toEqual({ executablePath: "/b/claude" });
+    expect(scanPath("claude-code", "rel:./rel:.", "linux", fake)).toEqual({});
   });
 
   it("finds nothing without PATH or when no directory holds the file", () => {
@@ -236,6 +246,45 @@ describe("runFixedCommand", () => {
     expect(Date.now() - started).toBeLessThan(5000);
   });
 
+  it.skipIf(isWindows)("is not held by a background child that keeps the output pipe open (exit + grace, not pipe close)", async () => {
+    const dir = tempDir();
+    const pidFile = path.join(dir.root, "bg.pid");
+    const script = path.join(dir.root, "claude");
+    fs.writeFileSync(script, `#!/bin/sh\nsleep 120 &\necho $! > '${pidFile}'\necho "2.1.332 (Claude Code)"\nexit 0\n`, { mode: 0o755 });
+    const started = Date.now();
+    const result = await runFixedCommand({ ...base, file: script, args: [], env: {} });
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(result).toMatchObject({ status: "exited", exitCode: 0, stdout: "2.1.332 (Claude Code)\n" });
+    const background = Number(fs.readFileSync(pidFile, "utf8"));
+    await waitFor(() => isDeadOrZombie(background), "the background child to be killed", 10_000);
+  });
+
+  it.skipIf(isWindows)("a timeout releases the caller even when a child holds the pipe, and kills the whole group", async () => {
+    const dir = tempDir();
+    const pidFile = path.join(dir.root, "bg.pid");
+    const script = path.join(dir.root, "claude");
+    fs.writeFileSync(script, `#!/bin/sh\nsleep 120 &\necho $! > '${pidFile}'\nwait\n`, { mode: 0o755 });
+    const started = Date.now();
+    const result = await runFixedCommand({ ...base, file: script, args: [], env: {}, timeoutMs: 400 });
+    expect(result.status).toBe("timeout");
+    expect(Date.now() - started).toBeLessThan(8000);
+    const background = Number(fs.readFileSync(pidFile, "utf8"));
+    await waitFor(() => isDeadOrZombie(background), "the group to be killed", 10_000);
+  });
+
+  it.skipIf(isWindows)("refuses to spawn a file whose identity is not the expected one", async () => {
+    const dir = tempDir();
+    const marker = path.join(dir.root, "RAN");
+    const script = path.join(dir.root, "claude");
+    fs.writeFileSync(script, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o755 });
+    const result = await runFixedCommand({ ...base, file: script, args: [], env: {}, expectedIdentity: "1:2:3:4" });
+    expect(result).toEqual({ status: "spawn_error", code: "EIDENTITY" });
+    expect(fs.existsSync(marker)).toBe(false);
+    const ok = await runFixedCommand({ ...base, file: script, args: [], env: {}, expectedIdentity: executableIdentityOf(script) });
+    expect(ok.status).toBe("exited");
+    expect(fs.existsSync(marker)).toBe(true);
+  });
+
   it("reports a missing executable as spawn_error ENOENT", async () => {
     const result = await runFixedCommand({ ...base, file: path.join(tempDir().root, "nope"), args: [] });
     expect(result).toEqual({ status: "spawn_error", code: "ENOENT" });
@@ -251,3 +300,32 @@ describe("runFixedCommand", () => {
     expect(seen).toEqual([{ file: "/x/claude", args: ["--version"], shell: false }]);
   });
 });
+
+describe.skipIf(isWindows)("the directory a probe runs in", () => {
+  it("is a private (0700) directory of its own, removed afterwards, never the shared temp directory", async () => {
+    const dir = tempDir();
+    const recorded = path.join(dir.root, "cwd.txt");
+    const script = path.join(dir.root, "claude");
+    fs.writeFileSync(script, `#!/bin/sh\npwd -P > '${recorded}'\nstat -c %a . >> '${recorded}'\necho "2.1.332 (Claude Code)"\n`, { mode: 0o755 });
+    const facts = await createClaudeCodeAdapter({ env: {} }).probe(script);
+    expect(facts.execution).toBe("ok");
+    const [cwd, mode] = fs.readFileSync(recorded, "utf8").trim().split("\n");
+    expect(path.basename(cwd ?? "")).toMatch(/^agent-os-probe-/);
+    expect(path.dirname(cwd ?? "")).toBe(fs.realpathSync(os.tmpdir()));
+    expect(mode).toBe("700");
+    expect(fs.existsSync(cwd ?? "")).toBe(false);
+  });
+
+  it("each probe gets a different directory", async () => {
+    const dir = tempDir();
+    const recorded = path.join(dir.root, "cwd.txt");
+    const script = path.join(dir.root, "claude");
+    fs.writeFileSync(script, `#!/bin/sh\npwd -P >> '${recorded}'\necho "2.1.332 (Claude Code)"\n`, { mode: 0o755 });
+    const adapter = createClaudeCodeAdapter({ env: {} });
+    await adapter.readVersion(script);
+    await adapter.readVersion(script);
+    const seen = fs.readFileSync(recorded, "utf8").trim().split("\n");
+    expect(new Set(seen).size).toBe(2);
+  });
+});
+

@@ -17,9 +17,15 @@ export type VerificationObservation = {
  * `observed: false`), never writes state and never produces an `unsupported` verdict.
  */
 export interface CapabilityVerifier {
-  verify(input: { executablePath: string }): Promise<VerificationObservation>;
+  /**
+   * `executablePath` is the registered (canonical) path; the verifier re-validates it and spawns the file it
+   * resolves to. `expectedIdentity` pins that file (`dev:ino:size:mtimeNs`): a different file is not run.
+   */
+  verify(input: { executablePath: string; expectedIdentity: string }): Promise<VerificationObservation>;
   /** Stops a verification that is still running (backend shutdown). Must not throw. */
   shutdown?(): Promise<void>;
+  /** SIGKILL of whatever it still runs; synchronous last resort for `process.on("exit")`. Must not throw. */
+  killAllSync?(): void;
 }
 
 export const NOT_OBSERVED: VerificationObservation = {
