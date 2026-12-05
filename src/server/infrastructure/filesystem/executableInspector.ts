@@ -12,17 +12,19 @@ export type ExecutableFs = {
   lstatSync(target: string): { isSymbolicLink(): boolean };
   /** Throws when the file is not executable by this process. */
   accessExecutableSync(target: string): void;
-  /** `dev:ino:size:mtimeNs` of the file the path names (links followed). Throws when it cannot be read. */
+  /** `dev:ino:size:mtimeNs:ctimeNs` of the file the path names (links followed). Throws when it cannot be read. */
   identitySync(target: string): string;
 };
 
 /**
- * Identity of a file at one moment: device, inode, size and modification time. It tells a file apart
- * from a replacement; it says nothing about what the file contains.
+ * Identity of a file at one moment: device, inode, size, modification time and change time. The change time
+ * cannot be set by `touch`, so an in-place edit whose modification time was restored still shows. It tells a file
+ * apart from a replacement made by accident or by a tool that does not hide its tracks; it says nothing about
+ * what the file contains, and it does not stop a writer of the same user who can also move the clock.
  */
 export function executableIdentityOf(target: string): string {
   const stat = fs.statSync(target, { bigint: true });
-  return `${String(stat.dev)}:${String(stat.ino)}:${String(stat.size)}:${String(stat.mtimeNs)}`;
+  return `${String(stat.dev)}:${String(stat.ino)}:${String(stat.size)}:${String(stat.mtimeNs)}:${String(stat.ctimeNs)}`;
 }
 
 export const nodeExecutableFs: ExecutableFs = {

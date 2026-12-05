@@ -30,6 +30,7 @@ import {
 import { defineCommand, type Command, type CommandOutcome } from "../commands.js";
 import type { DiscoveryHit, VersionReading } from "./adapter.js";
 import { createVerifyCapabilitiesCommand } from "./capabilityVerification.js";
+import { dropEvidenceOfChangedExecutable } from "./executableChange.js";
 import { validateExecutable } from "./pathCheck.js";
 import type { RuntimeModuleDeps } from "./ports.js";
 import { applyProbeObservation } from "./probeApplication.js";
@@ -108,6 +109,7 @@ function createDiscoverCommand(deps: RuntimeModuleDeps): Command {
           const version = observation.version?.execution === "ok" ? observation.version.version : undefined;
           const identity = observation.identity ?? null;
           const keepsState = existing !== undefined && existing.executableIdentity === identity;
+          if (existing !== undefined && identity !== null) dropEvidenceOfChangedExecutable(tx, ctx, existing, identity);
           const after = {
             runtimeId: reused?.runtimeId ?? randomUUID(),
             kind,
@@ -192,6 +194,7 @@ function createRegisterCommand(deps: RuntimeModuleDeps): Command {
       const reused = existing ?? findPlaceholder(tx.db, kind);
       // The same file keeps what was learned about it; a different (or never pinned) file starts over and must be probed.
       const keepsState = existing !== undefined && existing.executableIdentity === checked.identity;
+      if (existing !== undefined) dropEvidenceOfChangedExecutable(tx, ctx, existing, checked.identity);
       const after = {
         runtimeId: reused?.runtimeId ?? randomUUID(),
         kind,
