@@ -9,6 +9,7 @@ import {
   sessionSchema,
   type ApiResult,
   type CapabilityState,
+  type RuntimeKind,
   type RuntimeLifecycle,
   type Session,
   type SessionLifecycle,
@@ -31,16 +32,16 @@ export type CapabilitySeed = { start?: CapabilityState; output?: CapabilityState
 /** A runtime row inserted directly (MOD-01 has its own tests); `ready` with the given capability evidence. */
 export function seedRuntime(
   h: Harness,
-  options: { lifecycle?: RuntimeLifecycle; capabilities?: CapabilitySeed } = {},
+  options: { lifecycle?: RuntimeLifecycle; capabilities?: CapabilitySeed; executablePath?: string; kind?: RuntimeKind } = {},
 ): string {
   const runtimeId = randomUUID();
   const at = new Date().toISOString();
   insertRuntime(h.container.db, {
     runtimeId,
-    kind: "claude-code",
+    kind: options.kind ?? "claude-code",
     name: "Claude Code (fake)",
-    executablePath: `/fake/${runtimeId}/claude`,
-    pathKey: `/fake/${runtimeId}/claude`,
+    executablePath: options.executablePath ?? `/fake/${runtimeId}/claude`,
+    pathKey: options.executablePath ?? `/fake/${runtimeId}/claude`,
     installedVersion: "1.0.0",
     lifecycle: options.lifecycle ?? "ready",
     source: "manual",

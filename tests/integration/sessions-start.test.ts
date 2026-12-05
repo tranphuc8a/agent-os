@@ -287,8 +287,8 @@ describe("session.start: the runtime fails to start", () => {
   });
 });
 
-describe("default container (no real adapter yet)", () => {
-  it("refuses every start with SESSION_RUNTIME_NOT_READY before writing anything", async () => {
+describe("default container (real per-kind port)", () => {
+  it("a ready-looking runtime whose executable does not exist fails the session with SESSION_RUNTIME_NOT_READY and spawns nothing", async () => {
     const h = await startHarness();
     try {
       const auth = await h.login();
@@ -296,8 +296,11 @@ describe("default container (no real adapter yet)", () => {
       const dir = fs.mkdtempSync(`${env.dir.root}/default-`);
       const projectId = await createProject(h, auth, dir);
       const res = await command(h, auth, "session.start", { runtimeId, projectId });
-      expect(errorCodeOf(res.body)).toBe("SESSION_RUNTIME_NOT_READY");
-      expect(countRows({ h }, "sessions")).toBe(0);
+      const created = expectSession(res.body);
+      await h.container.sessions.supervisor.whenStarted();
+      const failed = await waitForLifecycle({ h, auth }, created.sessionId, "failed");
+      expect(failed.failureCode).toBe("SESSION_RUNTIME_NOT_READY");
+      expect(h.container.sessions.supervisor.liveCount()).toBe(0);
     } finally {
       await h.close();
     }

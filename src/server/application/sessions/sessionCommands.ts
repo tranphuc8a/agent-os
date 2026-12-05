@@ -205,6 +205,7 @@ export function createSessionCommands(deps: SessionCommandDeps): Command[] {
             correlationId: ctx.correlationId,
           },
           cwd,
+          ...(verdict.check.workspaceRoot === "" ? {} : { workspaceRoot: verdict.check.workspaceRoot }),
           ...(payload.initialPrompt === undefined ? {} : { initialPrompt: payload.initialPrompt }),
           ...(agentSpec === undefined ? {} : { agent: agentSpec }),
         },
