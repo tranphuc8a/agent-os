@@ -1,4 +1,4 @@
-# ADR 0012 — Adapter session Claude Code thật và lệnh `runtime.verifyCapabilities`
+# ADR 0013 — Adapter session Claude Code thật và lệnh `runtime.verifyCapabilities`
 
 Trạng thái: chấp nhận (P2-B3b). Liên quan: ADR 0009, ADR 0010.
 
