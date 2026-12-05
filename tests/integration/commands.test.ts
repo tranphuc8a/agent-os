@@ -386,6 +386,18 @@ describe("validation and routing", () => {
       expect.arrayContaining(["system.ping", "project.create", "project.update", "project.archive", "workspace.validate"]),
     );
   });
+
+  it("the default registry allow-lists exactly the six agent operations", () => {
+    const names = createDefaultCommandRegistry().names();
+    expect(names.filter((name) => name.startsWith("agent.")).sort()).toEqual([
+      "agent.copy",
+      "agent.create",
+      "agent.delete",
+      "agent.disable",
+      "agent.enable",
+      "agent.update",
+    ]);
+  });
 });
 
 describe("security guards in front of commands", () => {
