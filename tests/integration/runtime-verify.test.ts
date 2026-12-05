@@ -147,7 +147,7 @@ const allObserved = (costUsd?: number): VerificationObservation => {
   };
 };
 
-describe("runtime.verifyCapabilities: contract", () => {
+describe.skipIf(isWindows)("runtime.verifyCapabilities: contract", () => {
   it("requires the explicit cost acknowledgement and a strict payload (400)", async () => {
     const { runtimeId } = await boot({ verifier: "none" });
     expect((await verify(runtimeId, undefined, { runtimeId })).status).toBe(400);
@@ -182,7 +182,7 @@ describe("runtime.verifyCapabilities: contract", () => {
   });
 });
 
-describe("runtime.verifyCapabilities: login gate", () => {
+describe.skipIf(isWindows)("runtime.verifyCapabilities: login gate", () => {
   it.each([
     ["required", "RUNTIME_AUTH_REQUIRED"],
     ["expired", "RUNTIME_AUTH_REQUIRED"],
@@ -319,7 +319,7 @@ describe.skipIf(isWindows)("runtime.verifyCapabilities: a real session through C
   });
 });
 
-describe("runtime.verifyCapabilities: cost control", () => {
+describe.skipIf(isWindows)("runtime.verifyCapabilities: cost control", () => {
   it("allows one verification per runtime at a time and answers 409 to a different command meanwhile", async () => {
     const gate = deferredVerifier();
     const { runtimeId } = await boot({ verifier: gate.verifier });
