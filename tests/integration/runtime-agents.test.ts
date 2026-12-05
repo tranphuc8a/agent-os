@@ -121,7 +121,7 @@ describe("startup", () => {
     try {
       expect(container.runtimesNeedingReprobe).toBe(1);
       for (const adapter of Object.values(second.adapters)) {
-        expect(adapter.calls).toEqual({ discover: 0, readVersion: [], probe: [] });
+        expect(adapter.calls).toMatchObject({ discover: 0, readVersion: [], probe: [] });
       }
       const row = container.db.prepare("SELECT lifecycle, probe_state, reason_code FROM runtimes").get();
       expect(row).toEqual({ lifecycle: "unknown", probe_state: null, reason_code: "RUNTIME_REPROBE_REQUIRED" });

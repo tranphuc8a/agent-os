@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { executableIdentityOf } from "../filesystem/executableInspector.js";
 import { LineChannel, type LineChannelOptions } from "./lineChannel.js";
 import {
   createTreeControl,
@@ -33,6 +34,8 @@ export type SpawnProcessOptions = LineChannelOptions & {
   /** Absolute path of the executable. It is run directly, never through a shell. */
   readonly file: string;
   readonly args: readonly string[];
+  /** `dev:ino:size:mtimeNs` the file must still have right before the spawn; a different file is refused (`invalid_file`). */
+  readonly expectedIdentity?: string;
   /** Absolute path of an existing directory. */
   readonly cwd: string;
   /** The complete environment of the child (nothing is inherited); build it with `buildRuntimeEnv`. */
@@ -86,6 +89,17 @@ function validateSpawnInput(options: SpawnProcessOptions): void {
     throw new ProcessSpawnError("invalid_file", "file does not exist", { cause });
   }
   if (!fileStat.isFile()) throw new ProcessSpawnError("invalid_file", "file is not a regular file");
+  if (options.expectedIdentity !== undefined) {
+    let actual: string | undefined;
+    try {
+      actual = executableIdentityOf(file);
+    } catch {
+      actual = undefined;
+    }
+    if (actual !== options.expectedIdentity) {
+      throw new ProcessSpawnError("invalid_file", "file is not the one that was checked");
+    }
+  }
 
   if (!Array.isArray(args) || args.some((arg) => typeof arg !== "string" || arg.includes("\0"))) {
     throw new ProcessSpawnError("invalid_args", "args must be an array of strings without NUL");

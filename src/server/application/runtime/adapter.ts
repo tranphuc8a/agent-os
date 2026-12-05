@@ -33,6 +33,9 @@ export type DiscoveryHit = {
   shimFound?: boolean;
 };
 
+/** `expectedIdentity`: the file must still have this `dev:ino:size:mtimeNs` right before it is run (else the run fails). */
+export type ExecutableRunOptions = { expectedIdentity?: string };
+
 export type VersionReading = { execution: ExecutionOutcome; version?: string };
 
 /**
@@ -43,8 +46,8 @@ export type VersionReading = { execution: ExecutionOutcome; version?: string };
 export interface RuntimeCliAdapter {
   readonly kind: RuntimeKind;
   discover(): Promise<DiscoveryHit>;
-  readVersion(executablePath: string): Promise<VersionReading>;
-  probe(executablePath: string): Promise<CliProbeFacts>;
+  readVersion(executablePath: string, options?: ExecutableRunOptions): Promise<VersionReading>;
+  probe(executablePath: string, options?: ExecutableRunOptions): Promise<CliProbeFacts>;
 }
 
 export type RuntimeCliAdapters = Readonly<Record<RuntimeKind, RuntimeCliAdapter>>;

@@ -19,6 +19,8 @@ export type StoredRuntime = {
   name: string;
   executablePath: string | null;
   pathKey: string | null;
+  /** `dev:ino:size:mtimeNs` of the resolved file when last registered/discovered/probed; null = never pinned (must be probed). */
+  executableIdentity: string | null;
   installedVersion: string | null;
   lifecycle: RuntimeLifecycle;
   source: "discovered" | "manual";
@@ -37,6 +39,7 @@ type RuntimeRow = {
   name: string;
   executable_path: string | null;
   path_key: string | null;
+  executable_identity: string | null;
   installed_version: string | null;
   lifecycle: RuntimeLifecycle;
   source: "discovered" | "manual";
@@ -59,6 +62,7 @@ function toRuntime(row: RuntimeRow): StoredRuntime {
     name: row.name,
     executablePath: row.executable_path,
     pathKey: row.path_key,
+    executableIdentity: row.executable_identity,
     installedVersion: row.installed_version,
     lifecycle: row.lifecycle,
     source: row.source,
@@ -112,6 +116,7 @@ function params(runtime: StoredRuntime) {
     runtime.name,
     runtime.executablePath,
     runtime.pathKey,
+    runtime.executableIdentity,
     runtime.installedVersion,
     runtime.lifecycle,
     runtime.source,
@@ -127,17 +132,17 @@ function params(runtime: StoredRuntime) {
 
 export function insertRuntime(db: Db, runtime: StoredRuntime): void {
   db.prepare(
-    `INSERT INTO runtimes (runtime_id, kind, name, executable_path, path_key, installed_version, lifecycle,
-       source, authentication_state, probe_state, reason_code, reason_message, reason_next_action,
+    `INSERT INTO runtimes (runtime_id, kind, name, executable_path, path_key, executable_identity, installed_version,
+       lifecycle, source, authentication_state, probe_state, reason_code, reason_message, reason_next_action,
        evidence_json, checked_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(runtime.runtimeId, ...params(runtime), runtime.createdAt);
 }
 
 export function updateRuntime(db: Db, runtime: StoredRuntime): void {
   db.prepare(
-    `UPDATE runtimes SET kind = ?, name = ?, executable_path = ?, path_key = ?, installed_version = ?,
-       lifecycle = ?, source = ?, authentication_state = ?, probe_state = ?, reason_code = ?,
+    `UPDATE runtimes SET kind = ?, name = ?, executable_path = ?, path_key = ?, executable_identity = ?,
+       installed_version = ?, lifecycle = ?, source = ?, authentication_state = ?, probe_state = ?, reason_code = ?,
        reason_message = ?, reason_next_action = ?, evidence_json = ?, checked_at = ?
      WHERE runtime_id = ?`,
   ).run(...params(runtime), runtime.runtimeId);

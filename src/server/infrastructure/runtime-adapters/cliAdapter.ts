@@ -1,7 +1,10 @@
+import fs from "node:fs";
 import os from "node:os";
+import path from "node:path";
 import type { RuntimeKind } from "../../../shared/contracts/index.js";
 import type {
   DiscoveryHit,
+  ExecutableRunOptions,
   RuntimeCliAdapter,
   VersionReading,
 } from "../../application/runtime/adapter.js";
@@ -23,7 +26,11 @@ export type CliAdapterDeps = {
   platform?: NodeJS.Platform;
   files?: ExecutableFs;
   clock?: () => number;
-  /** Directory the fixed commands run in; a neutral one so project settings are not picked up. */
+  /**
+   * Directory the fixed commands run in. Default: a private (0700) directory created under the OS temp
+   * directory for each probe and removed afterwards, so project settings are not picked up and nothing
+   * shared is used as a working directory.
+   */
   cwd?: string;
 };
 
@@ -49,6 +56,19 @@ function executionOf(result: FixedCommandResult): VersionReading["execution"] {
   return result.status === "exited" && result.exitCode === 0 ? "ok" : "failed";
 }
 
+const SCRATCH_PREFIX = "agent-os-probe-";
+
+/** Runs `body` in a fresh private directory (mode 0700) that is removed afterwards. */
+async function inScratchDirectory<T>(fixed: string | undefined, body: (cwd: string) => Promise<T>): Promise<T> {
+  if (fixed !== undefined) return body(fixed);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), SCRATCH_PREFIX));
+  try {
+    return await body(directory);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
 /** Shared skeleton of the per-CLI adapters: PATH scan, `--version`, optional auth check. */
 export function createCliAdapter(spec: CliAdapterSpec, deps: CliAdapterDeps = {}): RuntimeCliAdapter {
   const run = deps.run ?? ((command) => runFixedCommand(command));
@@ -56,14 +76,25 @@ export function createCliAdapter(spec: CliAdapterSpec, deps: CliAdapterDeps = {}
   const platform = deps.platform ?? process.platform;
   const files = deps.files ?? nodeExecutableFs;
   const clock = deps.clock ?? Date.now;
-  const cwd = deps.cwd ?? os.tmpdir();
   const childEnv = minimalEnv(env, platform);
 
-  const runFixed = (file: string) => (args: readonly string[]) =>
-    run({ file, args, timeoutMs: PROBE_TIMEOUT_MS, maxBytes: PROBE_MAX_BYTES, env: childEnv, cwd });
+  const runFixed = (file: string, cwd: string, options: ExecutableRunOptions) => (args: readonly string[]) =>
+    run({
+      file,
+      args,
+      timeoutMs: PROBE_TIMEOUT_MS,
+      maxBytes: PROBE_MAX_BYTES,
+      env: childEnv,
+      cwd,
+      ...(options.expectedIdentity === undefined ? {} : { expectedIdentity: options.expectedIdentity }),
+    });
 
-  const readVersion = async (executablePath: string): Promise<VersionReading> => {
-    const result = await runFixed(executablePath)(spec.versionArgs);
+  const readVersionIn = async (
+    executablePath: string,
+    cwd: string,
+    options: ExecutableRunOptions,
+  ): Promise<VersionReading> => {
+    const result = await runFixed(executablePath, cwd, options)(spec.versionArgs);
     const execution = executionOf(result);
     if (execution !== "ok" || result.status !== "exited") return { execution };
     const version = spec.parseVersion(result.stdout);
@@ -80,21 +111,23 @@ export function createCliAdapter(spec: CliAdapterSpec, deps: CliAdapterDeps = {}
         ...(scan.shimFound === true ? { shimFound: true } : {}),
       });
     },
-    readVersion,
-    probe: async (executablePath): Promise<CliProbeFacts> => {
-      const reading = await readVersion(executablePath);
-      if (reading.execution !== "ok") {
-        return { execution: reading.execution, authentication: "unknown", authenticationCheck: "not_supported" };
-      }
-      const auth =
-        spec.readAuthentication === undefined
-          ? ({ authentication: "unknown", authenticationCheck: "not_supported" } as const)
-          : await spec.readAuthentication(runFixed(executablePath), clock());
-      return {
-        execution: "ok",
-        ...(reading.version === undefined ? {} : { version: reading.version }),
-        ...auth,
-      };
-    },
+    readVersion: (executablePath, options = {}) =>
+      inScratchDirectory(deps.cwd, (cwd) => readVersionIn(executablePath, cwd, options)),
+    probe: (executablePath, options = {}): Promise<CliProbeFacts> =>
+      inScratchDirectory(deps.cwd, async (cwd): Promise<CliProbeFacts> => {
+        const reading = await readVersionIn(executablePath, cwd, options);
+        if (reading.execution !== "ok") {
+          return { execution: reading.execution, authentication: "unknown", authenticationCheck: "not_supported" };
+        }
+        const auth =
+          spec.readAuthentication === undefined
+            ? ({ authentication: "unknown", authenticationCheck: "not_supported" } as const)
+            : await spec.readAuthentication(runFixed(executablePath, cwd, options), clock());
+        return {
+          execution: "ok",
+          ...(reading.version === undefined ? {} : { version: reading.version }),
+          ...auth,
+        };
+      }),
   };
 }
