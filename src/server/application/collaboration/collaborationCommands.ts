@@ -12,7 +12,7 @@ import {
   type MessageRecord,
 } from "../../../shared/contracts/index.js";
 import { stateOfHandoff } from "../../domain/collaboration/transportState.js";
-import { findHandoff, findSupersedingHandoffId } from "../../infrastructure/sqlite/collaborationRepository.js";
+import { findHandoff, findMessage, findSupersedingHandoffId } from "../../infrastructure/sqlite/collaborationRepository.js";
 import { defineCommand, type Command, type CommandOutcome } from "../commands.js";
 import { appendCollaborationEvent, collaborationFailure } from "./collaborationSupport.js";
 import { currentTransportState, loadHandoffDetail } from "./collaborationViews.js";
@@ -62,7 +62,14 @@ export function createCollaborationCommands({ service }: CollaborationCommandDep
           handoff.handoffId,
         );
       }
-      const attempt = requestDeliveryAttempt(tx, ctx, handoff.messageId, COLLABORATION_USER_ID);
+      const recipient = findMessage(tx.db, handoff.messageId)?.recipientKind;
+      const attempt = requestDeliveryAttempt(
+        tx,
+        ctx,
+        handoff.messageId,
+        COLLABORATION_USER_ID,
+        recipient === undefined ? undefined : service.unroutableReason(recipient),
+      );
       if (!attempt.ok) return attempt;
       appendCollaborationEvent(tx, ctx, "handoff", handoff.handoffId, COLLABORATION_EVENT_TYPES.handoffDeliveryRequested, {
         handoffId: handoff.handoffId,

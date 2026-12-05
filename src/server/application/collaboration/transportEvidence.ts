@@ -3,12 +3,15 @@ import { z } from "zod";
 import {
   COLLABORATION_ERROR_CODES,
   COLLABORATION_EVENT_TYPES,
+  COLLABORATION_DISPATCHER_SOURCE,
   COLLABORATION_OUTBOX_SOURCE,
   COLLABORATION_REASON_CODE_MAX_LENGTH,
+  COLLABORATION_RESERVED_EVIDENCE_PREFIXES,
   transportOutcomeSchema,
   type MessageTransportState,
 } from "../../../shared/contracts/index.js";
 import { canRetry, stateOfHandoff } from "../../domain/collaboration/transportState.js";
+import type { TransportOutcome } from "../../../shared/contracts/index.js";
 import {
   findHandoffByMessage,
   findMessage,
@@ -17,6 +20,7 @@ import {
   insertAttempt,
   insertTransportEvent,
   listAttempts,
+  listTransportEvents,
 } from "../../infrastructure/sqlite/collaborationRepository.js";
 import type { Tx } from "../unitOfWork.js";
 import {
@@ -25,9 +29,12 @@ import {
   type CollaborationContext,
   type CollaborationOutcome,
 } from "./collaborationSupport.js";
-import { currentTransportState } from "./collaborationViews.js";
+import { currentEvidenceConflicts, currentTransportState } from "./collaborationViews.js";
 
 export const outboxEvidenceId = (attempt: number): string => `outbox:attempt-${attempt}`;
+export const dispatchEvidenceId = (attempt: number): string => `dispatch:attempt-${attempt}`;
+
+const RESERVED_ID = new RegExp(`^(${COLLABORATION_RESERVED_EVIDENCE_PREFIXES.join("|")}):`);
 
 const isoSchema = z.iso.datetime();
 
@@ -65,8 +72,16 @@ export function recordTransportEvidence(
   const parsed = transportEvidenceInputSchema.safeParse(raw);
   if (!parsed.success) return collaborationFailure("VALIDATION_FAILED", "Invalid transport evidence");
   const input = parsed.data;
-  if (input.source === COLLABORATION_OUTBOX_SOURCE) {
-    return collaborationFailure("VALIDATION_FAILED", "The outbox source is reserved for the owner", input.messageId);
+  if (input.source === COLLABORATION_OUTBOX_SOURCE || input.outcome === "stored") {
+    return collaborationFailure("VALIDATION_FAILED", "The outbox source and outcome are reserved for the owner", input.messageId);
+  }
+  const ownerSource = input.source === COLLABORATION_DISPATCHER_SOURCE;
+  if (!ownerSource && (input.outcome === "queued" || RESERVED_ID.test(input.evidenceId))) {
+    return collaborationFailure(
+      "VALIDATION_FAILED",
+      "Only the dispatcher may record a hand-over or use an owner evidence id",
+      input.messageId,
+    );
   }
   const message = findMessage(tx.db, input.messageId);
   if (message === undefined) {
@@ -90,6 +105,7 @@ export function recordTransportEvidence(
 
   const handoff = findHandoffByMessage(tx.db, input.messageId);
   const supersededBy = handoff === undefined ? undefined : findSupersedingHandoffId(tx.db, handoff.handoffId);
+  const previousConflicts = currentEvidenceConflicts(tx.db, input.messageId, supersededBy);
   const journalEventId = randomUUID();
   insertTransportEvent(tx.db, {
     messageId: input.messageId,
@@ -123,6 +139,18 @@ export function recordTransportEvidence(
     },
     journalEventId,
   );
+  const newConflicts = currentEvidenceConflicts(tx.db, input.messageId, supersededBy).filter(
+    (kind) => !previousConflicts.includes(kind),
+  );
+  if (newConflicts.length > 0) {
+    appendCollaborationEvent(tx, ctx, "message", input.messageId, COLLABORATION_EVENT_TYPES.evidenceConflict, {
+      messageId: input.messageId,
+      attempt: input.attempt,
+      evidenceId: input.evidenceId,
+      conflicts: newConflicts,
+      handoffId: handoff?.handoffId ?? null,
+    });
+  }
   if (handoff !== undefined) {
     const before = stateOfHandoff(previousState, supersededBy);
     const after = stateOfHandoff(state, supersededBy);
@@ -144,15 +172,17 @@ export function recordTransportEvidence(
 }
 
 /**
- * Registers a LINKED retry attempt (n + 1, `retry_of_attempt` = n) for a message whose latest attempt ended without
- * a receipt (`failed` or `unknown`). It never creates a second message, so nothing is duplicated; the earlier attempts
- * and their evidence stay as they were. The new attempt starts `queued`: it is in the outbox, nothing more.
+ * Registers a LINKED retry attempt (n + 1, `retry_of_attempt` = n) for a message whose latest attempt ENDED without
+ * a receipt (`failed`, or `unknown` after a recorded timeout). It never creates a second message, so nothing is
+ * duplicated; the earlier attempts and their evidence stay as they were. The new attempt starts as `stored` (in the
+ * outbox, nothing more); `unroutableReason` says why no transport can take it, when that is already known.
  */
 export function requestDeliveryAttempt(
   tx: Tx,
   ctx: CollaborationContext,
   messageId: string,
   requestedBy: string,
+  unroutableReason?: string,
 ): CollaborationOutcome<{ attempt: number; previousState: MessageTransportState }> {
   if (findMessage(tx.db, messageId) === undefined) {
     return collaborationFailure(COLLABORATION_ERROR_CODES.messageNotFound, "Message not found", messageId);
@@ -165,15 +195,18 @@ export function requestDeliveryAttempt(
       messageId,
     );
   }
-  if (!canRetry(previousState)) {
+  const attempts = listAttempts(tx.db, messageId);
+  const last = attempts[attempts.length - 1];
+  const lastOutcomes: TransportOutcome[] = listTransportEvents(tx.db, messageId)
+    .filter((event) => event.attempt === last?.attempt)
+    .map((event) => event.outcome);
+  if (!canRetry(lastOutcomes)) {
     return collaborationFailure(
       COLLABORATION_ERROR_CODES.deliveryInProgress,
       "The latest delivery attempt has not ended in failure or an unknown result",
       messageId,
     );
   }
-  const attempts = listAttempts(tx.db, messageId);
-  const last = attempts[attempts.length - 1];
   const attempt = (last?.attempt ?? 0) + 1;
   const at = ctx.now();
   insertAttempt(tx.db, {
@@ -189,10 +222,10 @@ export function requestDeliveryAttempt(
     messageId,
     attempt,
     evidenceId: outboxEvidenceId(attempt),
-    outcome: "queued",
+    outcome: "stored",
     source: COLLABORATION_OUTBOX_SOURCE,
     sourceSequence: null,
-    reasonCode: null,
+    reasonCode: unroutableReason ?? null,
     observedAt: at,
     recordedAt: at,
     journalEventId,
@@ -208,7 +241,7 @@ export function requestDeliveryAttempt(
     {
       messageId,
       attempt,
-      outcome: "queued",
+      outcome: "stored",
       evidenceId: outboxEvidenceId(attempt),
       source: COLLABORATION_OUTBOX_SOURCE,
       retryOfAttempt: attempt - 1,

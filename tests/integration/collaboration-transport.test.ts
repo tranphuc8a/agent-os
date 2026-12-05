@@ -57,13 +57,14 @@ async function newHandoff(extra: Record<string, unknown> = {}): Promise<HandoffD
 }
 
 describe("state comes from evidence (CE-004)", () => {
-  it("a created message is queued and never received, delivered or read until a receipt is recorded", async () => {
+  it("a created message is only stored (state unknown, reason no_transport) and never queued, received, delivered or read", async () => {
     await start();
     const message = await newMessage();
-    expect(message.transportState).toBe("queued");
-    expect(await stateOf(message.messageId)).toBe("queued");
+    expect(message.transportState).toBe("unknown");
+    expect(await stateOf(message.messageId)).toBe("unknown");
+    expect(message.evidence).toEqual([expect.objectContaining({ outcome: "stored", reasonCode: "no_transport" })]);
     const view = JSON.stringify(unwrap((await env.message(message.messageId)).body));
-    expect(view).not.toMatch(/received|delivered|"read"/);
+    expect(view).not.toMatch(/received|delivered|"read"|"queued"/);
   });
 
   it("sent and received are written only when something records them, and received does not change anything else", async () => {
@@ -104,7 +105,7 @@ describe("state comes from evidence (CE-004)", () => {
       messageId: message.messageId,
       attempt: 1,
       outcome: "sent",
-      previousState: "queued",
+      previousState: "unknown",
       state: "sent",
       stateChanged: true,
     });
@@ -140,7 +141,7 @@ describe("duplicate, late and out-of-order evidence (CE-006)", () => {
     record(evidence(message.messageId, "r", "received", { observedAt: at(5000) }));
     // older observations arrive afterwards
     record(evidence(message.messageId, "s", "sent", { observedAt: at(1000) }));
-    record(evidence(message.messageId, "q", "queued", { observedAt: at(0), source: "transport.test" }));
+    record(evidence(message.messageId, "q", "queued", { observedAt: at(0), source: "collaboration.dispatcher" }));
     record(evidence(message.messageId, "t", "timed_out", { observedAt: at(2000) }));
     record(evidence(message.messageId, "f", "failed", { observedAt: at(3000) }));
     const detail = unwrap((await env.message(message.messageId)).body);
@@ -159,7 +160,7 @@ describe("duplicate, late and out-of-order evidence (CE-006)", () => {
       ["c", "failed"],
     ];
     const orders = [set, [set[2]!, set[0]!, set[1]!], [set[1]!, set[2]!, set[0]!], [set[0]!, set[2]!, set[1]!]] as const;
-    const rank: Record<MessageTransportState, number> = { queued: 1, sent: 2, unknown: 3, failed: 4, received: 5 };
+    const rank: Record<MessageTransportState, number> = { queued: 1, unknown: 2, sent: 3, failed: 4, received: 5 };
     for (const order of orders) {
       const message = await newMessage();
       let last = 1;
@@ -179,6 +180,10 @@ describe("duplicate, late and out-of-order evidence (CE-006)", () => {
     expect(errorOf(record(evidence(randomUUID(), "x", "sent")) as never).code).toBe("COLLABORATION_MESSAGE_NOT_FOUND");
     expect(errorOf(record(evidence(message.messageId, "x", "sent", { attempt: 9 })) as never).code).toBe("COLLABORATION_EVIDENCE_CONFLICT");
     expect(errorOf(record(evidence(message.messageId, "x", "sent", { source: "collaboration.outbox" })) as never).code).toBe("VALIDATION_FAILED");
+    expect(errorOf(record(evidence(message.messageId, "x", "stored")) as never).code).toBe("VALIDATION_FAILED");
+    expect(errorOf(record(evidence(message.messageId, "x", "queued")) as never).code).toBe("VALIDATION_FAILED");
+    expect(errorOf(record(evidence(message.messageId, "outbox:attempt-2", "failed")) as never).code).toBe("VALIDATION_FAILED");
+    expect(errorOf(record(evidence(message.messageId, "timeout:attempt-1", "sent")) as never).code).toBe("VALIDATION_FAILED");
     expect(errorOf(record(evidence(message.messageId, "x", "sent", { source: "Bad Source!" })) as never).code).toBe("VALIDATION_FAILED");
     expect(errorOf(record(evidence(message.messageId, "x", "sent", { observedAt: "yesterday" })) as never).code).toBe("VALIDATION_FAILED");
     expect(errorOf(record({ ...evidence(message.messageId, "x", "sent"), outcome: "delivered" } as never) as never).code).toBe("VALIDATION_FAILED");
@@ -223,18 +228,18 @@ describe("handoff delivery (FR-029, design §6)", () => {
     const after = unwrap(res.body);
     expect(after.handoff.state).toBe("pending");
     expect(after.message.messageId).toBe(handoff.message.messageId);
-    expect(after.message.transportState).toBe("queued");
+    expect(after.message.transportState).toBe("unknown");
     expect(count("SELECT COUNT(*) AS n FROM messages")).toBe(1);
     expect(count("SELECT COUNT(*) AS n FROM handoffs")).toBe(1);
 
     const detail = unwrap((await env.message(handoff.message.messageId)).body);
     expect(detail.attempts.map((a) => [a.attempt, a.retryOfAttempt, a.state])).toEqual([
       [1, undefined, "failed"],
-      [2, 1, "queued"],
+      [2, 1, "unknown"],
     ]);
     expect(detail.attempts[0]?.evidence.map((e) => e.status)).toEqual(["verified", "verified", "verified"]);
     expect(eventsOf("HandoffDeliveryRequested")).toHaveLength(1);
-    expect(eventsOf("MessageTransportRecorded").at(-1)?.payload).toMatchObject({ attempt: 2, retryOfAttempt: 1, outcome: "queued" });
+    expect(eventsOf("MessageTransportRecorded").at(-1)?.payload).toMatchObject({ attempt: 2, retryOfAttempt: 1, outcome: "stored" });
 
     const again = await env.deliver(handoff.handoff.handoffId);
     expect(errorOf(again.body).code).toBe("COLLABORATION_DELIVERY_IN_PROGRESS");
@@ -307,7 +312,7 @@ describe("agent path of the service (not reachable from the browser)", () => {
       senderRole: "contributor",
       recipientId: env.owner,
       recipientRole: "owner",
-      transportState: "queued",
+      transportState: "unknown",
       taskId: env.taskId,
     });
     expect(count("SELECT COUNT(*) AS n FROM messages WHERE origin = 'agent'")).toBe(1);
@@ -371,11 +376,11 @@ describe("dispatcher with a transport (port; none by default)", () => {
   }
   const idle = () => env.h.container.collaboration.dispatcher?.idle() ?? Promise.resolve();
 
-  it("without a transport there is no dispatcher and a message stays queued", async () => {
+  it("without a transport there is no dispatcher and a message stays unknown with the reason no_transport", async () => {
     await start();
     expect(env.h.container.collaboration.dispatcher).toBeUndefined();
     const message = await newMessage();
-    expect(await stateOf(message.messageId)).toBe("queued");
+    expect(await stateOf(message.messageId)).toBe("unknown");
   });
 
   it("hands a queued attempt to the transport after commit and stores only what it reports", async () => {
@@ -388,7 +393,11 @@ describe("dispatcher with a transport (port; none by default)", () => {
     expect(calls).toEqual([{ messageId: message.messageId, attempt: 1, recipientId: env.contributor }]);
     const detail = unwrap((await env.message(message.messageId)).body);
     expect(detail.message.transportState).toBe("sent");
-    expect(detail.message.evidence.map((e) => e.source)).toEqual(["collaboration.outbox", "transport.fake"]);
+    expect(detail.message.evidence.map((e) => [e.source, e.outcome])).toEqual([
+      ["collaboration.outbox", "stored"],
+      ["collaboration.dispatcher", "queued"],
+      ["transport.fake", "sent"],
+    ]);
   });
 
   it("`received` appears only when the transport reports a receipt", async () => {
@@ -411,7 +420,7 @@ describe("dispatcher with a transport (port; none by default)", () => {
     const toAgent = await newMessage();
     await idle();
     expect(calls).toHaveLength(1);
-    expect(count("SELECT COUNT(*) AS n FROM message_transport_events WHERE evidence_id = 'same'")).toBe(1);
+    expect(count("SELECT COUNT(*) AS n FROM message_transport_events WHERE evidence_id = 'transport.fake:same'")).toBe(1);
     expect(await stateOf(toAgent.messageId)).toBe("sent");
     const fromAgentToUser = env.inTx((tx, ctx) =>
       env.service.recordFromAgent(tx, ctx, { senderAgentId: env.owner, kind: "report", recipientId: COLLABORATION_USER_ID, content: "hi" }),
@@ -447,7 +456,7 @@ describe("dispatcher with a transport (port; none by default)", () => {
     release([{ evidenceId: "late", outcome: "received", observedAt: at() }]);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(await stateOf(message.messageId)).toBe("received");
-    expect(count("SELECT COUNT(*) AS n FROM message_transport_events")).toBe(3);
+    expect(count("SELECT COUNT(*) AS n FROM message_transport_events")).toBe(4);
   });
 
   it("a retry (deliver after a failure) reaches the transport once per attempt: no duplicated side effect", async () => {
@@ -481,8 +490,8 @@ describe("dispatcher with a transport (port; none by default)", () => {
     const message = await newMessage();
     await idle();
     expect(await stateOf(message.messageId)).toBe("sent");
-    expect(count("SELECT COUNT(*) AS n FROM message_transport_events WHERE evidence_id = 'bad'")).toBe(0);
+    expect(count("SELECT COUNT(*) AS n FROM message_transport_events WHERE evidence_id = 'transport.fake:bad'")).toBe(0);
     expect(errors).toHaveLength(1);
-    expect(String(errors[0])).toContain("VALIDATION_FAILED");
+    expect(String(errors[0])).toContain("invalid transport report");
   });
 });

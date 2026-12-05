@@ -4,9 +4,12 @@ import {
   COLLABORATION_EVENT_SOURCE,
   COLLABORATION_EVENT_TYPES,
   COLLABORATION_OUTBOX_SOURCE,
+  COLLABORATION_REASON_NO_TRANSPORT,
   COLLABORATION_USER_ID,
   createHandoffInputSchema,
   createMessageInputSchema,
+  isBlankText,
+  type SessionLifecycle,
   type ArtifactRef,
   type CreateHandoffInput,
   type CreateMessageInput,
@@ -47,7 +50,7 @@ import {
   type CollaborationOutcome,
 } from "./collaborationSupport.js";
 import { currentTransportState, loadHandoffDetail, loadMessageRecord } from "./collaborationViews.js";
-import type { RunLookupPort } from "./ports.js";
+import type { DeliveryRouting, RunLookupPort } from "./ports.js";
 import { outboxEvidenceId } from "./transportEvidence.js";
 
 const fail = collaborationFailure;
@@ -79,22 +82,34 @@ type HandoffDraft = {
 export type CollaborationDeps = {
   /** Verifies a `runId` (MOD-07). The default answers `unavailable`, so a `runId` is refused. */
   runLookup: RunLookupPort;
+  /** Why a message to this kind of recipient can never reach a transport; undefined when it can. Default: no transport. */
+  routing?: DeliveryRouting;
 };
+
+const noTransport: DeliveryRouting = () => COLLABORATION_REASON_NO_TRANSPORT;
+
+const ENDED_SESSIONS: readonly SessionLifecycle[] = ["stopped", "failed", "cancelled", "archived"];
 
 /** Who is speaking. The browser path never carries an agent id: the sender is the local user, set by the backend. */
 type Speaker = { origin: "browser" } | { origin: "agent"; agentId: string };
 
 const trimmed = (value: string | undefined): string | undefined => {
   const text = value?.trim();
-  return text === undefined || text === "" ? undefined : text;
+  return text === undefined || isBlankText(text) ? undefined : text;
 };
 
+/**
+ * The user is always a valid recipient. An agent must be `active` (a draft, disabled or deleted agent receives
+ * nothing) and, when the message belongs to a task, must hold a role on it (MOD-04). A message with no task or
+ * session (user to agent) is allowed and stays unscoped (ADR 0014).
+ */
 function resolveRecipient(db: Db, recipientId: string, task: Task | undefined): Participant | undefined {
   if (recipientId === COLLABORATION_USER_ID) return { id: recipientId, kind: "user" };
   const agent = findAgent(db, recipientId);
-  if (agent === undefined || agent.lifecycle === "deleted") return undefined;
-  const role = task === undefined ? undefined : roleOnTask(task, recipientId);
-  return { id: recipientId, kind: "agent", ...(role === undefined ? {} : { role }) };
+  if (agent === undefined || agent.lifecycle !== "active") return undefined;
+  if (task === undefined) return { id: recipientId, kind: "agent" };
+  const role = roleOnTask(task, recipientId);
+  return role === undefined ? undefined : { id: recipientId, kind: "agent", role };
 }
 
 /** Hash of what the sender asked for; an idempotency key reused with different content is a conflict, not a replay. */
@@ -132,6 +147,7 @@ function resolveContext(
   if (draft.taskId !== undefined) {
     task = findTask(db, draft.taskId);
     if (task === undefined) return fail(CODES.taskNotFound, "The task does not exist", draft.taskId);
+    if (task.lifecycle === "cancelled") return fail(CODES.taskClosed, "The task was cancelled", draft.taskId);
   }
 
   let sender: Participant;
@@ -151,12 +167,19 @@ function resolveContext(
 
   const recipient = resolveRecipient(db, draft.recipientId, task);
   if (recipient === undefined || recipient.id === sender.id) {
-    return fail(CODES.recipientInvalid, "The recipient is not a valid user or agent", draft.recipientId);
+    return fail(
+      CODES.recipientInvalid,
+      "The recipient must be the user or an active agent with a role on the task",
+      draft.recipientId,
+    );
   }
 
   if (draft.sessionId !== undefined) {
     const session = findSession(db, draft.sessionId);
     if (session === undefined) return fail(CODES.sessionNotFound, "The session does not exist", draft.sessionId);
+    if (ENDED_SESSIONS.includes(session.lifecycle)) {
+      return fail(CODES.sessionClosed, "The session has ended", draft.sessionId);
+    }
     if (task !== undefined && session.taskId !== null && session.taskId !== task.taskId) {
       return fail(CODES.contextMismatch, "The session belongs to another task", draft.sessionId);
     }
@@ -224,6 +247,7 @@ function persist(
   draft: Draft,
   resolved: Resolved,
   hash: string,
+  routing: DeliveryRouting,
 ): StoredMessage {
   const messageId = randomUUID();
   const createdEventId = randomUUID();
@@ -258,15 +282,17 @@ function persist(
     correlationId: ctx.correlationId,
     createdAt,
   });
-  // "queued" = the message is persisted in the MOD-06 outbox (ADR 0014). It claims nothing about any transport.
+  // "stored" = the message is persisted in the MOD-06 outbox (ADR 0014). It claims nothing about any transport: the
+  // state stays `unknown` until the dispatcher really hands the attempt to a transport (`queued`).
+  const unroutableReason = routing(resolved.recipient.kind);
   insertTransportEvent(tx.db, {
     messageId,
     attempt: 1,
     evidenceId: outboxEvidenceId(1),
-    outcome: "queued",
+    outcome: "stored",
     source: COLLABORATION_OUTBOX_SOURCE,
     sourceSequence: null,
-    reasonCode: null,
+    reasonCode: unroutableReason ?? null,
     observedAt: createdAt,
     recordedAt: createdAt,
     journalEventId: createdEventId,
@@ -292,7 +318,8 @@ function persist(
       correlationId: stored.correlationId,
       contentLength: draft.content.length,
       attempt: 1,
-      outcome: "queued",
+      outcome: "stored",
+      reasonCode: unroutableReason ?? null,
     },
     createdEventId,
   );
@@ -314,7 +341,7 @@ function createMessage(
   }
   const resolved = resolveContext(tx, ctx, deps, speaker, draft);
   if (!resolved.ok) return resolved;
-  const stored = persist(tx, ctx, speaker.origin, draft, resolved.value, hash);
+  const stored = persist(tx, ctx, speaker.origin, draft, resolved.value, hash, deps.routing ?? noTransport);
   return { ok: true, data: loadMessageRecord(tx.db, stored) };
 }
 
@@ -353,6 +380,14 @@ function createHandoff(
     ) {
       return fail(CODES.handoffNotSupersedable, "Only the sender's own handoff to the same recipient can be superseded", target.handoffId);
     }
+    const sameScope = (a: string | null, b: string | undefined): boolean => a === (b ?? null);
+    if (
+      !sameScope(targetMessage.taskId, draft.taskId) ||
+      (targetMessage.sessionId !== null && draft.sessionId !== undefined && targetMessage.sessionId !== draft.sessionId) ||
+      (targetMessage.runId !== null && resolved.value.runId !== undefined && targetMessage.runId !== resolved.value.runId)
+    ) {
+      return fail(CODES.handoffNotSupersedable, "A handoff can only be superseded within the same task, session and run", target.handoffId);
+    }
     const state = stateOfHandoff(
       currentTransportState(tx.db, target.messageId),
       findSupersedingHandoffId(tx.db, target.handoffId),
@@ -363,7 +398,7 @@ function createHandoff(
     superseded = { handoffId: target.handoffId };
   }
 
-  const stored = persist(tx, ctx, speaker.origin, draft, resolved.value, hash);
+  const stored = persist(tx, ctx, speaker.origin, draft, resolved.value, hash, deps.routing ?? noTransport);
   const handoffId = randomUUID();
   const missingFields = missingHandoffFields({
     summary: handoff.summary,
@@ -428,6 +463,8 @@ export type CollaborationService = {
   /** Internal path for MOD-07/MOD-05 (agent output). There is no HTTP route to it: the browser cannot reach it. */
   recordFromAgent(tx: Tx, ctx: CollaborationContext, input: AgentMessageInput): CollaborationOutcome<MessageRecord>;
   recordHandoffFromAgent(tx: Tx, ctx: CollaborationContext, input: AgentHandoffInput): CollaborationOutcome<HandoffDetail>;
+  /** Why an attempt to this kind of recipient can never reach a transport (stored as the outbox `reasonCode`); undefined when it can. */
+  unroutableReason(recipientKind: ParticipantKind): string | undefined;
 };
 
 export function createCollaborationService(deps: CollaborationDeps): CollaborationService {
@@ -436,6 +473,7 @@ export function createCollaborationService(deps: CollaborationDeps): Collaborati
       ? fail(CODES.senderForbidden, "The sender is always the local user; it cannot be chosen from the browser", input.senderId)
       : undefined;
   return {
+    unroutableReason: (kind) => (deps.routing ?? noTransport)(kind),
     createFromUser: (tx, ctx, raw) => {
       const parsed = createMessageInputSchema.safeParse(raw);
       if (!parsed.success) return invalidInput();

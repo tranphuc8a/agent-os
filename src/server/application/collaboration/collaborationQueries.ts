@@ -6,6 +6,7 @@ import {
   type MessageList,
 } from "../../../shared/contracts/index.js";
 import {
+  findSupersedingHandoffId,
   listHandoffIdsByMessage,
   listMessages,
   listTransportEventsOf,
@@ -39,7 +40,11 @@ export function listMessageViews(db: Db, query: ListMessagesQuery): MessageList 
   const handoffs = listHandoffIdsByMessage(db, ids);
   const last = page[page.length - 1];
   return {
-    messages: page.map((row) => toMessageRecord(row, events.get(row.messageId) ?? [], handoffs.get(row.messageId))),
+    messages: page.map((row) => {
+      const handoffId = handoffs.get(row.messageId);
+      const supersededBy = handoffId === undefined ? undefined : findSupersedingHandoffId(db, handoffId);
+      return toMessageRecord(row, events.get(row.messageId) ?? [], handoffId, supersededBy);
+    }),
     ...(rows.length > limit && last !== undefined ? { nextCursor: String(last.seq) } : {}),
   };
 }

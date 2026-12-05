@@ -685,7 +685,8 @@ ALTER TABLE runtimes ADD COLUMN executable_identity TEXT NULL;
     // plus message_attempts and supersedes_handoff_id, so no flag can be overwritten or drift from the evidence (CE-004,
     // CE-006). message_attempts: attempt 1 is the original send, attempt n > 1 is a retry LINKED to n - 1 (retry_of_attempt),
     // never a second message. message_transport_events: UNIQUE (message_id, evidence_id) is the persisted dedupe key of
-    // transport events; `timed_out` is an observation that no answer arrived (state `unknown`). CHECKs and triggers keep
+    // transport events; `stored` (the owner outbox row) and `timed_out` (no answer arrived) both read as state `unknown`,
+    // `queued` is written only when the dispatcher really handed the attempt to a transport. CHECKs and triggers keep
     // the two rules that matter most inside the database as well: a message that came from the browser has the one
     // local user as sender (sender spoofing), and nothing here can be updated or deleted. run_id has no foreign key
     // (MOD-07 does not exist yet) and is only ever written after a RunLookupPort verified it.
@@ -788,7 +789,7 @@ CREATE TABLE message_transport_events (
   message_id       TEXT NOT NULL REFERENCES messages (message_id) ON DELETE RESTRICT,
   attempt          INTEGER NOT NULL,
   evidence_id      TEXT NOT NULL CHECK (length(evidence_id) BETWEEN 1 AND 200),
-  outcome          TEXT NOT NULL CHECK (outcome IN ('queued', 'sent', 'received', 'failed', 'timed_out')),
+  outcome          TEXT NOT NULL CHECK (outcome IN ('stored', 'queued', 'sent', 'received', 'failed', 'timed_out')),
   source           TEXT NOT NULL CHECK (length(source) BETWEEN 1 AND 64),
   source_sequence  INTEGER NULL,
   reason_code      TEXT NULL,
@@ -800,6 +801,8 @@ CREATE TABLE message_transport_events (
   FOREIGN KEY (message_id, attempt) REFERENCES message_attempts (message_id, attempt) ON DELETE RESTRICT
 );
 CREATE INDEX idx_message_transport_events_message ON message_transport_events (message_id, attempt, seq);
+CREATE INDEX idx_message_transport_events_open ON message_transport_events (outcome, recorded_at)
+  WHERE outcome IN ('stored', 'queued');
 
 CREATE TRIGGER message_transport_events_no_update BEFORE UPDATE ON message_transport_events
 BEGIN
