@@ -513,7 +513,7 @@ describe("migration 9 on a database that already holds version-8 data", () => {
         ).run(id, stamp);
       }
       db.pragma("foreign_keys = ON");
-      expect(runMigrations(db)).toEqual({ applied: [9], currentVersion: 9 });
+      expect(runMigrations(db, MIGRATIONS.slice(0, 9))).toEqual({ applied: [9], currentVersion: 9 });
 
       expect(db.prepare("SELECT grant_id FROM approvals").all()).toEqual([{ grant_id: null }]);
       expect(db.prepare("SELECT seq, audit_id, grant_id, agent_id, detail_json FROM approval_audit ORDER BY seq").all()).toEqual([
