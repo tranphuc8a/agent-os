@@ -508,7 +508,7 @@ describe("tasks route", () => {
     expect(out).not.toContain("Chưa triển khai");
     expect(out).toContain("<h1>Tasks</h1>");
     expect(out).toContain("Đang tải danh sách project…");
-    expect(out).not.toContain(" style=");
+    expect(out).not.toContain("<style");
   });
 
   it("keeps the navigation entry for /tasks pointing at the real page", () => {

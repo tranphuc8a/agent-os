@@ -1,9 +1,17 @@
+import { StatusTag, type StatusTone } from "../../ui/StatusTag.js";
 import {
   describeConnection,
   FAILURE_TEXT,
   lastSuccessAt,
   type ConnectionState,
+  type StatusView,
 } from "./connectionState.js";
+
+const TONE: Record<StatusView["tone"], StatusTone> = {
+  checking: "processing",
+  connected: "success",
+  disconnected: "error",
+};
 
 const timeFormat = new Intl.DateTimeFormat("vi-VN", {
   hour: "2-digit",
@@ -16,15 +24,10 @@ function formatTime(timestamp: number): string {
   return timeFormat.format(new Date(timestamp));
 }
 
-/** Text + icon status badge. Only the label sits in the live region so the 5 s clock does not chatter. */
+/** Text + icon status tag. Only the label sits in the live region so the 5 s clock does not chatter. */
 export function ConnectionBadge({ state }: { state: ConnectionState }) {
   const view = describeConnection(state);
-  return (
-    <span role="status" className={`status status--${view.tone}`}>
-      <span className="status__icon" aria-hidden="true">{view.icon}</span>
-      <span>Backend: {view.label}</span>
-    </span>
-  );
+  return <StatusTag live prefix="Backend" label={view.label} tone={TONE[view.tone]} />;
 }
 
 export function LastCheckText({ state }: { state: ConnectionState }) {
