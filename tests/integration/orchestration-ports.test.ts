@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { RUN_STATES, type ApiResult } from "../../src/shared/contracts/index.js";
+import { RUN_STATES, RUN_TERMINAL_STATES, type ApiResult } from "../../src/shared/contracts/index.js";
 import { withTransaction } from "../../src/server/application/unitOfWork.js";
 import { createRunLookupPort, createRunPolicyPort } from "../../src/server/application/orchestration/index.js";
+import { findRun } from "../../src/server/infrastructure/sqlite/orchestrationRepository.js";
+import { getProject, saveProject } from "../../src/server/infrastructure/sqlite/projectRepository.js";
 import { command } from "./helpers/agentsKit.js";
 import { nextRunState, setupOrchestration, startRun, type OrchEnv } from "./helpers/orchestrationKit.js";
 
@@ -41,21 +43,60 @@ describe("RunPolicyPort backed by MOD-07 (MOD-09 gate)", () => {
     expect(port.statusOf(run.nodes[0]?.nodeId ?? "", { projectId: env.projectId })).toBe("unknown");
   });
 
-  it("an ended run no longer authorizes dispatch, every non-terminal state still does", async () => {
+  it("authorizes dispatch only in the states that may dispatch: queued and running; paused, waiting, blocked, awaiting approval and every ended state do not", async () => {
     const port = createRunPolicyPort(env.h.container.db);
-    const live = ["running", "waiting", "paused", "blocked", "awaiting_approval"] as const;
-    for (const state of live) {
+    const outcomes: Record<string, string> = {};
+    const stateOf = async (reach: (runId: string) => void) => {
       const run = await startRun(env);
-      nextRunState(env, run.run.runId, "running");
-      if (state !== "running") nextRunState(env, run.run.runId, state);
-      expect(port.statusOf(run.run.runId, { projectId: env.projectId }), state).toBe("confirmed");
+      reach(run.run.runId);
+      const status = port.statusOf(run.run.runId, { projectId: env.projectId });
+      if (!RUN_TERMINAL_STATES.includes(findRun(env.h.container.db, run.run.runId)?.status ?? "failed")) {
+        nextRunState(env, run.run.runId, "cancelled", { source: "user" });
+      }
+      return status;
+    };
+    outcomes.queued = await stateOf(() => undefined);
+    outcomes.running = await stateOf((id) => nextRunState(env, id, "running"));
+    for (const state of ["waiting", "paused", "blocked", "awaiting_approval"] as const) {
+      outcomes[state] = await stateOf((id) => {
+        nextRunState(env, id, "running");
+        nextRunState(env, id, state);
+      });
     }
+    outcomes.planning = await stateOf((id) => nextRunState(env, id, "planning"));
     for (const terminal of ["failed", "cancelled"] as const) {
-      const run = await startRun(env);
-      nextRunState(env, run.run.runId, terminal);
-      expect(port.statusOf(run.run.runId, { projectId: env.projectId }), terminal).toBe("not_confirmed");
+      outcomes[terminal] = await stateOf((id) => nextRunState(env, id, terminal));
     }
+    expect(outcomes).toEqual({
+      queued: "confirmed",
+      running: "confirmed",
+      waiting: "not_confirmed",
+      paused: "not_confirmed",
+      blocked: "not_confirmed",
+      awaiting_approval: "not_confirmed",
+      planning: "not_confirmed",
+      failed: "not_confirmed",
+      cancelled: "not_confirmed",
+    });
     expect(RUN_STATES).toContain("completed");
+  });
+
+  it("a paused run is blocked through the container's gate too: pause stops dispatch (WO-009)", async () => {
+    const run = await startRun(env);
+    nextRunState(env, run.run.runId, "running");
+    expect(enforce(run.run.runId).kind).not.toBe("run_policy_not_confirmed");
+    nextRunState(env, run.run.runId, "paused");
+    expect(enforce(run.run.runId)).toMatchObject({ kind: "run_policy_not_confirmed" });
+  });
+
+  it("a run of an archived project no longer authorizes dispatch, while the same run in a live project does", async () => {
+    const run = await startRun(env);
+    const port = createRunPolicyPort(env.h.container.db);
+    expect(port.statusOf(run.run.runId, { projectId: env.projectId })).toBe("confirmed");
+    const project = getProject(env.h.container.db, env.projectId);
+    if (project === undefined) throw new Error("project");
+    saveProject(env.h.container.db, { project: { ...project, lifecycle: "archived" }, searchText: "seeded project", archivedAt: project.updatedAt });
+    expect(port.statusOf(run.run.runId, { projectId: env.projectId })).toBe("not_confirmed");
   });
 
   it("is what the container wires into MOD-09: an unknown run is blocked, a real run in its own project is not, another project's is", async () => {
@@ -82,7 +123,12 @@ describe("RunLookupPort backed by MOD-07 (MOD-06 messages)", () => {
   it("verifies a stored run with its project and the tasks of its steps; unknown, malformed and foreign ids are not found", async () => {
     const run = await startRun(env);
     const port = createRunLookupPort(env.h.container.db);
-    expect(port.lookup(run.run.runId)).toEqual({ status: "verified", projectId: env.projectId, taskIds: [env.taskA, env.taskB] });
+    expect(port.lookup(run.run.runId)).toEqual({
+      status: "verified",
+      projectId: env.projectId,
+      taskIds: [env.taskA, env.taskB],
+      agentIds: [env.agentA, env.agentB].sort(),
+    });
     expect(port.lookup(randomUUID())).toEqual({ status: "not_found" });
     expect(port.lookup("nope")).toEqual({ status: "not_found" });
     expect(port.lookup(run.run.snapshotId)).toEqual({ status: "not_found" });

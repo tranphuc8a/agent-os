@@ -21,7 +21,7 @@ import {
 } from "../../infrastructure/sqlite/orchestrationRepository.js";
 import type { Db } from "../../infrastructure/sqlite/database.js";
 import { payloadHashOf } from "../canonicalJson.js";
-import { defineCommand, type Command, type CommandOutcome } from "../commands.js";
+import { defineCommand, type Command, type CommandFailure, type CommandOutcome } from "../commands.js";
 import type { Tx } from "../unitOfWork.js";
 import { checkDefinition } from "./definitionCheck.js";
 import { appendOrchestrationEvent, orchestrationFailure, type OrchestrationContext } from "./orchestrationSupport.js";
@@ -34,6 +34,13 @@ const contentOf = (input: WorkflowContent): WorkflowContent => ({
   nodes: input.nodes,
   edges: input.edges,
 });
+
+function checkProjectOpen(db: Db, projectId: string, archivedMessage: string): CommandFailure | undefined {
+  const project = getProject(db, projectId);
+  if (project === undefined) return orchestrationFailure(CODES.projectInvalid, "Project not found", projectId);
+  if (project.lifecycle === "archived") return orchestrationFailure(CODES.projectInvalid, archivedMessage, projectId);
+  return undefined;
+}
 
 function writeVersion(tx: Tx, ctx: OrchestrationContext, workflowId: string, version: number, input: WorkflowContent): void {
   const content = contentOf(input);
@@ -100,6 +107,8 @@ export function createWorkflowCommands(): Command[] {
       if (lifecycleOf(workflow) === "archived") {
         return orchestrationFailure(CODES.archived, "An archived workflow cannot be edited", workflow.workflowId);
       }
+      const failureOfProject = checkProjectOpen(tx.db, workflow.projectId, "An archived project gets no new workflow version");
+      if (failureOfProject !== undefined) return failureOfProject;
       if (input.expectedVersion !== workflow.latestVersion) {
         return orchestrationFailure(
           CODES.versionConflict,
@@ -123,6 +132,8 @@ export function createWorkflowCommands(): Command[] {
       if (lifecycleOf(workflow) === "archived") {
         return orchestrationFailure(CODES.archived, "The workflow is already archived", workflow.workflowId);
       }
+      const failureOfProject = checkProjectOpen(tx.db, workflow.projectId, "A workflow of an archived project cannot be archived");
+      if (failureOfProject !== undefined) return failureOfProject;
       insertWorkflowArchival(tx.db, { workflowId: workflow.workflowId, correlationId: ctx.correlationId, archivedAt: ctx.now() });
       appendOrchestrationEvent(tx, ctx, "workflow", workflow.workflowId, ORCHESTRATION_EVENT_TYPES.workflowArchived, {
         workflowId: workflow.workflowId,

@@ -294,8 +294,8 @@ describe("plan preview (read-only)", () => {
     expect(plan.runtimes).toHaveLength(1);
     expect(plan.runtimes[0]).toMatchObject({ runtimeId: env.runtimeId, found: true, lifecycle: "ready" });
     expect(plan.runtimes[0]?.capabilities).toEqual({ start: "verified", output: "verified", stop: "verified" });
-    expect(plan.permissions.workspace.state).toBe("missing");
-    expect(plan.risks.map((r) => r.code)).toContain("workspace_not_granted");
+    expect(plan.permissions.workspace).toEqual({ state: "granted", grantId: env.grantId });
+    expect(plan.risks).toEqual([]);
     expect(plan.policy).toEqual({ concurrencyLimit: 2, retryPolicy: { maxRetriesPerNode: 1 }, timeLimitMs: null });
     expect((await previewOf(env, request)).planHash).toBe(plan.planHash);
   });
@@ -397,7 +397,7 @@ describe("plan preview (read-only)", () => {
     expect(plan.startable).toBe(false);
   });
 
-  it("a runtime that does not support a needed capability is a blocker, an unverified or unready one a risk", async () => {
+  it("a runtime that does not support or has no verified evidence for start, output or stop is a blocker; an unready one only a risk", async () => {
     const unsupported = seedRuntime(env.h, { capabilities: { stop: "unsupported" } });
     const unknown = seedRuntime(env.h, { capabilities: { output: "unknown" }, lifecycle: "unready" });
     const agentU = (await createAgent(env.h, env.auth, { name: "U", runtimeId: unsupported })).agentId;
@@ -412,8 +412,21 @@ describe("plan preview (read-only)", () => {
       edges: [],
     });
     const plan = await previewOf(env, planRequestOf(env, detail, { agentIds: [agentU, agentK] }));
-    expect(plan.blockers.map((b) => b.code)).toEqual(["runtime_capability_unsupported"]);
-    expect(plan.risks.map((r) => r.code)).toEqual(expect.arrayContaining(["runtime_capability_unknown", "runtime_not_ready"]));
+    expect(plan.blockers.map((b) => b.code)).toEqual(["runtime_capability_unknown", "runtime_capability_unsupported"]);
+    expect(plan.risks.map((r) => r.code)).toEqual(["runtime_not_ready"]);
+    expect(plan.startable).toBe(false);
+  });
+
+  it("a project without a granted workspace has a plan that cannot start: the grant is a blocker, not a risk", async () => {
+    const detail = await createWorkflow(env, {
+      projectId: env.otherProjectId,
+      nodes: [{ key: "solo", title: "Solo", taskId: env.taskOther, agentId: env.agentA, agentRole: "owner", required: true }],
+      edges: [],
+    });
+    const plan = await previewOf(env, planRequestOf(env, detail, { projectId: env.otherProjectId, agentIds: [env.agentA] }));
+    expect(plan.permissions.workspace).toEqual({ state: "missing" });
+    expect(plan.blockers.map((b) => b.code)).toEqual(["workspace_not_granted"]);
+    expect(plan.risks.map((r) => r.code)).not.toContain("workspace_not_granted");
     expect(plan.startable).toBe(false);
   });
 

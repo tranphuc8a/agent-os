@@ -14,17 +14,16 @@ import {
   type WorkflowDetail,
 } from "../../../src/shared/contracts/index.js";
 import {
-  insertNodeStateRecord,
   insertRun,
   insertRunNode,
   insertRunSnapshot,
-  insertRunStateRecord,
   insertWorkflow,
   insertWorkflowVersion,
   type NewRun,
   type NewRunNode,
   type NewSnapshot,
 } from "../../../src/server/infrastructure/sqlite/orchestrationRepository.js";
+import { insertGrant } from "../../../src/server/infrastructure/sqlite/projectRepository.js";
 import { createTask, seedProject } from "./tasksKit.js";
 import { command, createAgent, snapshotNow } from "./agentsKit.js";
 import { HOST_HEADER, startHarness, type Auth, type Harness, type HarnessOptions } from "./harness.js";
@@ -47,6 +46,8 @@ export type OrchEnv = {
   auth: Auth;
   projectId: string;
   otherProjectId: string;
+  /** The `granted` workspace grant of `projectId` (a run cannot start without one); `otherProjectId` has none. */
+  grantId: string;
   /** A registered `ready` runtime with verified start/output/stop; both agents use it. */
   runtimeId: string;
   agentA: string;
@@ -59,11 +60,48 @@ export type OrchEnv = {
   close(): Promise<void>;
 };
 
+/** Inserts a `granted` workspace grant for a seeded project and returns its id. */
+export function grantWorkspace(h: Harness, projectId: string): string {
+  const grantId = randomUUID();
+  insertGrant(
+    h.container.db,
+    {
+      grantId,
+      projectId,
+      canonicalWorkspaceRoot: "/seeded",
+      scope: "project_workspace",
+      lifecycle: "granted",
+      grantedAt: STAMP,
+      checkedAt: STAMP,
+      evidence: [],
+    },
+    STAMP,
+  );
+  return grantId;
+}
+
+/** A real event of the journal: the state history refuses an `event_id` that is not in it. */
+export function journalEvent(env: OrchEnv, entityId: string = randomUUID()): string {
+  const eventId = randomUUID();
+  env.h.container.journal.append(env.h.container.db, {
+    eventId,
+    entityType: "run",
+    entityId,
+    eventType: "TestEvent",
+    occurredAt: STAMP,
+    source: "orchestration",
+    correlationId: randomUUID(),
+    payload: {},
+  });
+  return eventId;
+}
+
 export async function setupOrchestration(options: HarnessOptions = {}): Promise<OrchEnv> {
   const h = await startHarness(options);
   const auth = await h.login();
   const projectId = seedProject(h);
   const otherProjectId = seedProject(h);
+  const grantId = grantWorkspace(h, projectId);
   const runtimeId = seedRuntime(h);
   const agentA = (await createAgent(h, auth, { name: "Agent A", runtimeId })).agentId;
   const agentB = (await createAgent(h, auth, { name: "Agent B", runtimeId })).agentId;
@@ -78,6 +116,7 @@ export async function setupOrchestration(options: HarnessOptions = {}): Promise<
     auth,
     projectId,
     otherProjectId,
+    grantId,
     runtimeId,
     agentA,
     agentB,
@@ -107,9 +146,46 @@ export type SeedOverrides = {
   withNodes?: boolean;
   /** When false the run's `queued` record is not written. */
   withQueued?: boolean;
+  /**
+   * The nodes use copies of the two tasks unless this is false: a task is held by one run that has not ended, so
+   * every seeded run needs tasks of its own.
+   */
+  freshTasks?: boolean;
 };
 
-const contentJson = JSON.stringify({ nodes: [], edges: [] });
+/** A copy of a task row under a new id (no roles, criteria or dependencies): enough for a node of a seeded run. */
+export function cloneTask(env: OrchEnv, taskId: string): string {
+  const { db } = env.h.container;
+  const row = db.prepare("SELECT * FROM tasks WHERE task_id = ?").get(taskId) as Record<string, unknown>;
+  const copy = randomUUID();
+  const columns = Object.keys(row).filter((column) => column !== "seq");
+  db.prepare(`INSERT INTO tasks (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`).run(
+    ...columns.map((column) => (column === "task_id" ? copy : (row[column] as never))),
+  );
+  return copy;
+}
+
+/** Snapshot content as far as the database reads it: the run's goal, policy and confirmation. */
+export function snapshotContent(run: { goal: string; concurrencyLimit: number; maxRetriesPerNode: number; timeLimitMs: number | null; confirmedAt: string; planHash: string }): string {
+  return JSON.stringify({
+    runGoal: run.goal,
+    policy: {
+      concurrencyLimit: run.concurrencyLimit,
+      retryPolicy: { maxRetriesPerNode: run.maxRetriesPerNode },
+      timeLimitMs: run.timeLimitMs,
+    },
+    confirmation: { confirmed: true, confirmedAt: run.confirmedAt, planHash: run.planHash },
+  });
+}
+
+const DEFAULT_RUN = {
+  goal: "Goal",
+  concurrencyLimit: 2,
+  maxRetriesPerNode: 1,
+  timeLimitMs: null,
+  confirmedAt: STAMP,
+  planHash: HASH,
+};
 
 /** Writes a workflow (version 1), a snapshot, a run and two required nodes the way the application will. */
 export function seedRun(env: OrchEnv, overrides: SeedOverrides = {}): SeededRun {
@@ -135,7 +211,7 @@ export function seedRun(env: OrchEnv, overrides: SeedOverrides = {}): SeededRun 
     workflowId,
     workflowVersion: 1,
     projectId: env.projectId,
-    contentJson,
+    contentJson: snapshotContent({ ...DEFAULT_RUN, ...overrides.run }),
     contentHash: HASH,
     planHash: HASH,
     createdAt: STAMP,
@@ -147,19 +223,15 @@ export function seedRun(env: OrchEnv, overrides: SeedOverrides = {}): SeededRun 
     workflowVersion: 1,
     projectId: env.projectId,
     snapshotId,
-    goal: "Goal",
-    concurrencyLimit: 2,
-    maxRetriesPerNode: 1,
-    timeLimitMs: null,
-    confirmedAt: STAMP,
-    planHash: HASH,
+    ...DEFAULT_RUN,
     correlationId: randomUUID(),
     createdAt: STAMP,
     ...overrides.run,
   });
   const nodeA = randomUUID();
   const nodeB = randomUUID();
-  if (overrides.withQueued !== false) queuedRecord(env, runId);
+  const taskA = overrides.freshTasks !== false ? cloneTask(env, env.taskA) : env.taskA;
+  const taskB = overrides.freshTasks !== false ? cloneTask(env, env.taskB) : env.taskB;
   if (overrides.withNodes !== false) {
     insertRunNode(db, {
       nodeId: nodeA,
@@ -167,7 +239,7 @@ export function seedRun(env: OrchEnv, overrides: SeedOverrides = {}): SeededRun 
       nodeKey: "a",
       position: 0,
       title: "A",
-      taskId: env.taskA,
+      taskId: taskA,
       agentId: env.agentA,
       agentSnapshotId: env.snapshotA,
       agentRole: "owner",
@@ -180,7 +252,7 @@ export function seedRun(env: OrchEnv, overrides: SeedOverrides = {}): SeededRun 
       nodeKey: "b",
       position: 1,
       title: "B",
-      taskId: env.taskB,
+      taskId: taskB,
       agentId: env.agentB,
       agentSnapshotId: env.snapshotB,
       agentRole: "owner",
@@ -190,77 +262,67 @@ export function seedRun(env: OrchEnv, overrides: SeedOverrides = {}): SeededRun 
     pendingRecord(env, nodeA);
     pendingRecord(env, nodeB);
   }
+  if (overrides.withQueued !== false) queuedRecord(env, runId);
   return { workflowId, snapshotId, runId, nodeA, nodeB };
 }
 
+type RawRecord = {
+  from: string | null;
+  to: string;
+  step: number;
+  source: string;
+  evidence: unknown;
+  eventId: string;
+  correlationId: string;
+};
+
+/**
+ * Raw writers: they go straight to SQL and apply none of the TypeScript rules, so a test can show that the database
+ * refuses what the application would never write. The application writes through `appendRunTransition` and
+ * `appendNodeTransition`, which check the state machine first.
+ */
+export function rawHistoryRow(env: OrchEnv, kind: "run" | "node", id: string, record: Partial<RawRecord> & { to: string }): void {
+  const table = kind === "run" ? "run_state_history" : "run_node_state_history";
+  const idColumn = kind === "run" ? "run_id" : "node_id";
+  const last = env.h.container.db
+    .prepare(`SELECT step, to_state FROM ${table} WHERE ${idColumn} = ? ORDER BY step DESC LIMIT 1`)
+    .get(id) as { step: number; to_state: string } | undefined;
+  env.h.container.db
+    .prepare(
+      `INSERT INTO ${table} (${idColumn}, step, from_state, to_state, source, evidence_json, event_id, correlation_id, occurred_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      id,
+      record.step ?? (last?.step ?? 0) + 1,
+      record.from === undefined ? (last?.to_state ?? null) : record.from,
+      record.to,
+      record.source ?? "scheduler",
+      JSON.stringify(record.evidence ?? [pendingEvidence()]),
+      record.eventId ?? journalEvent(env),
+      record.correlationId ?? randomUUID(),
+      STAMP,
+    );
+}
+
 export function queuedRecord(env: OrchEnv, runId: string): void {
-  insertRunStateRecord(env.h.container.db, runId, {
-    from: null,
-    to: "queued",
-    step: 1,
-    source: "user",
-    evidence: [verified()],
-    eventId: randomUUID(),
-    correlationId: randomUUID(),
-    occurredAt: STAMP,
-  });
+  rawHistoryRow(env, "run", runId, { from: null, to: "queued", step: 1, source: "user", evidence: [verified()] });
 }
 
 export function pendingRecord(env: OrchEnv, nodeId: string): void {
-  insertNodeStateRecord(env.h.container.db, nodeId, {
-    from: null,
-    to: "pending",
-    step: 1,
-    source: "user",
-    evidence: [verified()],
-    eventId: randomUUID(),
-    correlationId: randomUUID(),
-    occurredAt: STAMP,
-  });
+  rawHistoryRow(env, "node", nodeId, { from: null, to: "pending", step: 1, source: "user", evidence: [verified()] });
 }
 
-export function nextRunState(
-  env: OrchEnv,
-  runId: string,
-  to: RunState,
-  options: { evidence?: EvidenceRef[]; source?: "user" | "scheduler" | "approval" | "runtime" | "recovery" } = {},
-): void {
-  const { db } = env.h.container;
-  const last = db
-    .prepare("SELECT step, to_state FROM run_state_history WHERE run_id = ? ORDER BY step DESC LIMIT 1")
-    .get(runId) as { step: number; to_state: RunState };
-  insertRunStateRecord(db, runId, {
-    from: last.to_state,
-    to,
-    step: last.step + 1,
-    source: options.source ?? "scheduler",
-    evidence: options.evidence ?? [pendingEvidence()],
-    eventId: randomUUID(),
-    correlationId: randomUUID(),
-    occurredAt: STAMP,
-  });
+type Options = { evidence?: EvidenceRef[]; source?: "user" | "scheduler" | "approval" | "runtime" | "recovery" };
+
+/** Raw: moves a run to `to` whatever the state machine says (see `rawHistoryRow`). */
+export function nextRunState(env: OrchEnv, runId: string, to: RunState, options: Options = {}): void {
+  rawHistoryRow(env, "run", runId, { to, ...(options.source === undefined ? {} : { source: options.source }), ...(options.evidence === undefined ? {} : { evidence: options.evidence }) });
 }
 
-export function nextNodeState(
-  env: OrchEnv,
-  nodeId: string,
-  to: NodeState,
-  options: { evidence?: EvidenceRef[]; source?: "user" | "scheduler" | "approval" | "runtime" | "recovery" } = {},
-): void {
-  const { db } = env.h.container;
-  const last = db
-    .prepare("SELECT step, to_state FROM run_node_state_history WHERE node_id = ? ORDER BY step DESC LIMIT 1")
-    .get(nodeId) as { step: number; to_state: NodeState };
-  insertNodeStateRecord(db, nodeId, {
-    from: last.to_state,
-    to,
-    step: last.step + 1,
-    source: options.source ?? "scheduler",
-    evidence: options.evidence ?? [pendingEvidence()],
-    eventId: randomUUID(),
-    correlationId: randomUUID(),
-    occurredAt: STAMP,
-  });
+/** Raw: moves a node to `to` whatever the state machine says (see `rawHistoryRow`). */
+export function nextNodeState(env: OrchEnv, nodeId: string, to: NodeState, options: Options = {}): void {
+  rawHistoryRow(env, "node", nodeId, { to, ...(options.source === undefined ? {} : { source: options.source }), ...(options.evidence === undefined ? {} : { evidence: options.evidence }) });
 }
 
 export type WorkflowInput = {

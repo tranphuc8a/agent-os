@@ -13,6 +13,7 @@ export const WORKFLOW_CREATE = "workflow.create";
 export const WORKFLOW_UPDATE = "workflow.update";
 export const WORKFLOW_ARCHIVE = "workflow.archive";
 export const WORKFLOW_RUN_START = "workflow.run.start";
+export const WORKFLOW_RUN_CANCEL = "workflow.run.cancel";
 /** Name of the read-only plan computation (`POST WORKFLOW_PLAN_PATH`); it is not a command and stores nothing. */
 export const WORKFLOW_RUN_PLAN = "workflow.run.plan";
 
@@ -103,6 +104,7 @@ export const ORCHESTRATION_EVENT_TYPES = {
   workflowVersionCreated: "WorkflowVersionCreated",
   workflowArchived: "WorkflowArchived",
   runStarted: "RunStarted",
+  runCancelled: "RunCancelled",
 } as const;
 
 export const ORCHESTRATION_ERROR_CODES = {
@@ -121,6 +123,8 @@ export const ORCHESTRATION_ERROR_CODES = {
   scopeMismatch: "RUN_SCOPE_MISMATCH",
   planChanged: "PLAN_CHANGED",
   planNotStartable: "PLAN_NOT_STARTABLE",
+  taskAlreadyActive: "RUN_TASK_ALREADY_ACTIVE",
+  notCancellable: "RUN_NOT_CANCELLABLE",
 } as const;
 export type OrchestrationErrorCode = (typeof ORCHESTRATION_ERROR_CODES)[keyof typeof ORCHESTRATION_ERROR_CODES];
 
@@ -186,7 +190,13 @@ const contentShape = {
   name: workflowNameSchema,
   description: workflowDescriptionSchema.optional(),
   goal: goalSchema(WORKFLOW_GOAL_MAX_LENGTH),
-  nodes: z.array(workflowNodeSchema).min(1).max(WORKFLOW_MAX_NODES),
+  nodes: z
+    .array(workflowNodeSchema)
+    .min(1)
+    .max(WORKFLOW_MAX_NODES)
+    .refine((nodes) => new Set(nodes.map((node) => node.agentId)).size <= WORKFLOW_MAX_AGENTS, {
+      message: `a workflow has at most ${WORKFLOW_MAX_AGENTS} distinct agents`,
+    }),
   edges: z.array(workflowEdgeSchema).max(WORKFLOW_MAX_EDGES),
 };
 
@@ -286,6 +296,24 @@ export const startRunInputSchema = z.strictObject({
 });
 export type StartRunInput = z.infer<typeof startRunInputSchema>;
 
+/** `workflow.run.cancel`: only a run that is still `queued` can be cancelled in 7a (no session exists yet). */
+export const cancelRunInputSchema = z.strictObject({
+  runId: runIdSchema,
+  reason: z
+    .string()
+    .trim()
+    .min(1)
+    .max(RUN_REASON_MAX_LENGTH)
+    .refine(noControls, { message: "reason contains control characters" })
+    .optional(),
+});
+export type CancelRunInput = z.infer<typeof cancelRunInputSchema>;
+
+/**
+ * A blocker refuses the start (PLAN_NOT_STARTABLE). The baseline a run cannot do without is a blocker: a workspace
+ * grant in state `granted`, a registered runtime for every agent and verified evidence for `start`, `output` and
+ * `stop` of that runtime (ADR 0015, P2-C6 D1).
+ */
 export const PLAN_BLOCKER_CODES = [
   "definition_archived",
   "project_archived",
@@ -293,20 +321,21 @@ export const PLAN_BLOCKER_CODES = [
   "task_missing",
   "task_other_project",
   "task_terminal",
+  "task_in_active_run",
   "agent_missing",
   "agent_not_active",
   "agent_role_missing",
+  "runtime_not_found",
   "runtime_capability_unsupported",
+  "runtime_capability_unknown",
+  "workspace_not_granted",
 ] as const;
 export const planBlockerCodeSchema = z.enum(PLAN_BLOCKER_CODES);
 
 export const PLAN_RISK_CODES = [
   "node_blocked_by_prerequisite",
   "node_waits_for_prerequisite",
-  "runtime_not_found",
   "runtime_not_ready",
-  "runtime_capability_unknown",
-  "workspace_not_granted",
 ] as const;
 export const planRiskCodeSchema = z.enum(PLAN_RISK_CODES);
 
@@ -339,6 +368,8 @@ export const planNodeSchema = z.object({
   /** 0-based layer of the longest path from a start node; nodes in one layer may run in parallel. */
   stage: z.number().int().min(0),
   dependsOn: z.array(nodeKeySchema),
+  /** sha256 of what the node's task says (description, priority, criteria, roles, prerequisites); absent when the task does not exist. */
+  taskContentHash: sha256Schema.optional(),
   /** MOD-04 prerequisites of the node's task that are not part of this workflow and stay as they are. */
   externalPrerequisites: z.array(planPrerequisiteSchema),
   readiness: z.enum(["ready", "waiting", "blocked"]),
@@ -363,6 +394,8 @@ export const planRuntimeSchema = z.object({
     stop: capabilityVerdictSchema,
   }),
   evidence: z.array(evidenceRefSchema),
+  /** sha256 of the runtime's registration (kind, executable, identity, version, authentication); absent when not found. */
+  configHash: sha256Schema.optional(),
 });
 export type PlanRuntime = z.infer<typeof planRuntimeSchema>;
 
@@ -371,6 +404,8 @@ export const planAgentSchema = z.object({
   name: z.string().optional(),
   lifecycle: z.string().optional(),
   runtimeId: z.string().optional(),
+  /** sha256 of the whole configuration the run will capture (instructions, model, role, limits, default project). */
+  configHash: sha256Schema.optional(),
 });
 export type PlanAgent = z.infer<typeof planAgentSchema>;
 
@@ -435,7 +470,9 @@ export const runSnapshotContentSchema = z.object({
   }),
   runGoal: z.string(),
   dependencyGraph: z.object({
-    nodes: z.array(z.object({ key: nodeKeySchema, taskId: z.uuid(), stage: z.number().int().min(0) })),
+    nodes: z.array(
+      z.object({ key: nodeKeySchema, taskId: z.uuid(), stage: z.number().int().min(0), taskContentHash: sha256Schema }),
+    ),
     edges: z.array(planEdgeSchema),
     externalPrerequisites: z.array(
       z.object({ nodeKey: nodeKeySchema, taskId: z.uuid(), title: z.string(), lifecycle: dependencyLifecycleSchema }),
@@ -448,6 +485,7 @@ export const runSnapshotContentSchema = z.object({
       name: z.string(),
       runtimeId: z.string(),
       model: z.string().optional(),
+      configHash: sha256Schema,
     }),
   ),
   capabilityEvidence: z.array(planRuntimeSchema),

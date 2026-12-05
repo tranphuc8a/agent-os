@@ -826,8 +826,12 @@ END;
     // evidence item, and `completed` needs verified evidence and, for a run, every required node completed with
     // verified evidence. Every CHECK is written so a NULL cannot make it pass (the columns are NOT NULL, or the test is
     // an IS [NOT] NULL). Cross-table rules (a task and a run belong to the same project, an agent snapshot belongs to
-    // the node's agent, a run's project equals its workflow's) are triggers. node_attempts is declared but unused in
-    // 7a (no row is written); its state storage belongs to 7b (migration 13). No existing table or row is touched
+    // the node's agent, a run's project equals its workflow's, a run's goal/limits equal its snapshot's) are triggers.
+    // A history row also needs a real journal event and well-formed evidence items; run_nodes are written before the
+    // run's first state and never after; a node of an ended run can only be cancelled or failed; and a task is held by
+    // at most one run that has not ended (active_run_tasks, maintained by triggers: it is the database's own answer to
+    // "which runs are active" and the uniqueness the application also checks). node_attempts is declared but unused in
+    // 7a (no row is written); its state storage belongs to 7b. No existing table or row is touched
     // (messages.run_id and approvals' run ids stay plain text; the application verifies them through the run ports).
     sql: `
 CREATE TABLE workflow_definitions (
@@ -917,6 +921,22 @@ BEGIN
   SELECT RAISE(ABORT, 'a run belongs to the project, workflow version and plan of its snapshot');
 END;
 
+CREATE TRIGGER runs_match_snapshot BEFORE INSERT ON runs
+WHEN EXISTS (
+  SELECT 1 FROM run_snapshots s
+  WHERE s.snapshot_id = NEW.snapshot_id AND (
+    json_extract(s.content_json, '$.runGoal') IS NOT NEW.goal
+    OR json_extract(s.content_json, '$.policy.concurrencyLimit') IS NOT NEW.concurrency_limit
+    OR json_extract(s.content_json, '$.policy.retryPolicy.maxRetriesPerNode') IS NOT NEW.max_retries_per_node
+    OR json_extract(s.content_json, '$.policy.timeLimitMs') IS NOT NEW.time_limit_ms
+    OR json_extract(s.content_json, '$.confirmation.confirmedAt') IS NOT NEW.confirmed_at
+    OR json_extract(s.content_json, '$.confirmation.planHash') IS NOT NEW.plan_hash
+  )
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a run states the goal, limits and confirmation of its snapshot, not its own');
+END;
+
 CREATE TABLE run_nodes (
   seq               INTEGER PRIMARY KEY AUTOINCREMENT,
   node_id           TEXT NOT NULL UNIQUE,
@@ -938,6 +958,35 @@ WHEN (SELECT project_id FROM tasks WHERE task_id = NEW.task_id) IS NOT (SELECT p
   OR (SELECT agent_id FROM agent_snapshots WHERE snapshot_id = NEW.agent_snapshot_id) IS NOT NEW.agent_id
 BEGIN
   SELECT RAISE(ABORT, 'a run node uses a task of the run project and a snapshot of its own agent');
+END;
+
+CREATE TRIGGER run_nodes_frozen BEFORE INSERT ON run_nodes
+WHEN EXISTS (SELECT 1 FROM run_state_history WHERE run_id = NEW.run_id)
+BEGIN
+  SELECT RAISE(ABORT, 'run nodes are written when the run is created, before its first state, and never after');
+END;
+
+CREATE TABLE active_run_tasks (
+  task_id TEXT NOT NULL PRIMARY KEY REFERENCES tasks (task_id) ON DELETE RESTRICT,
+  run_id  TEXT NOT NULL REFERENCES runs (run_id) ON DELETE RESTRICT
+);
+CREATE INDEX idx_active_run_tasks_run ON active_run_tasks (run_id);
+CREATE TRIGGER active_run_tasks_claim AFTER INSERT ON run_nodes
+BEGIN
+  INSERT INTO active_run_tasks (task_id, run_id) VALUES (NEW.task_id, NEW.run_id);
+END;
+CREATE TRIGGER active_run_tasks_claim_valid BEFORE INSERT ON active_run_tasks
+WHEN NOT EXISTS (SELECT 1 FROM run_nodes WHERE run_id = NEW.run_id AND task_id = NEW.task_id)
+  OR EXISTS (SELECT 1 FROM run_state_history WHERE run_id = NEW.run_id AND to_state IN ('completed', 'failed', 'cancelled'))
+BEGIN
+  SELECT RAISE(ABORT, 'a task is claimed only by a node of a run that has not ended');
+END;
+CREATE TRIGGER active_run_tasks_no_update BEFORE UPDATE ON active_run_tasks
+BEGIN SELECT RAISE(ABORT, 'active_run_tasks cannot be updated'); END;
+CREATE TRIGGER active_run_tasks_release_ended BEFORE DELETE ON active_run_tasks
+WHEN NOT EXISTS (SELECT 1 FROM run_state_history WHERE run_id = OLD.run_id AND to_state IN ('completed', 'failed', 'cancelled'))
+BEGIN
+  SELECT RAISE(ABORT, 'a task is released only when its run has ended');
 END;
 
 CREATE TABLE node_attempts (
@@ -993,6 +1042,23 @@ WHEN NEW.step <> COALESCE((SELECT MAX(step) FROM run_state_history WHERE run_id 
 BEGIN
   SELECT RAISE(ABORT, 'a run state change continues the previous state of the same run');
 END;
+CREATE TRIGGER run_state_history_evidence BEFORE INSERT ON run_state_history
+WHEN (
+  NOT EXISTS (SELECT 1 FROM events WHERE event_id = NEW.event_id)
+  OR (json_valid(NEW.evidence_json) AND EXISTS (
+    SELECT 1 FROM json_each(NEW.evidence_json)
+    WHERE CASE
+      WHEN type <> 'object' THEN 1
+      WHEN json_type(value, '$.source') IS NOT 'text' OR length(json_extract(value, '$.source')) < 1 THEN 1
+      WHEN json_type(value, '$.occurredAt') IS NOT 'text' THEN 1
+      WHEN COALESCE(json_extract(value, '$.status'), '') NOT IN ('verified', 'pending', 'unknown') THEN 1
+      ELSE 0
+    END = 1
+  ))
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a state change names an event of the journal and carries well-formed evidence items');
+END;
 CREATE TRIGGER run_state_history_completion BEFORE INSERT ON run_state_history
 WHEN NEW.to_state = 'completed' AND (
   NOT EXISTS (SELECT 1 FROM run_nodes WHERE run_id = NEW.run_id AND required = 1)
@@ -1042,6 +1108,38 @@ WHEN NEW.step <> COALESCE((SELECT MAX(step) FROM run_node_state_history WHERE no
   OR NEW.from_state IS NOT (SELECT to_state FROM run_node_state_history WHERE node_id = NEW.node_id AND step = NEW.step - 1)
 BEGIN
   SELECT RAISE(ABORT, 'a node state change continues the previous state of the same node');
+END;
+CREATE TRIGGER active_run_tasks_release AFTER INSERT ON run_state_history
+WHEN NEW.to_state IN ('completed', 'failed', 'cancelled')
+BEGIN
+  DELETE FROM active_run_tasks WHERE run_id = NEW.run_id;
+END;
+
+CREATE TRIGGER run_node_state_history_evidence BEFORE INSERT ON run_node_state_history
+WHEN (
+  NOT EXISTS (SELECT 1 FROM events WHERE event_id = NEW.event_id)
+  OR (json_valid(NEW.evidence_json) AND EXISTS (
+    SELECT 1 FROM json_each(NEW.evidence_json)
+    WHERE CASE
+      WHEN type <> 'object' THEN 1
+      WHEN json_type(value, '$.source') IS NOT 'text' OR length(json_extract(value, '$.source')) < 1 THEN 1
+      WHEN json_type(value, '$.occurredAt') IS NOT 'text' THEN 1
+      WHEN COALESCE(json_extract(value, '$.status'), '') NOT IN ('verified', 'pending', 'unknown') THEN 1
+      ELSE 0
+    END = 1
+  ))
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a state change names an event of the journal and carries well-formed evidence items');
+END;
+CREATE TRIGGER run_node_state_history_run_live BEFORE INSERT ON run_node_state_history
+WHEN NEW.to_state NOT IN ('cancelled', 'failed')
+  AND (
+    SELECT h.to_state FROM run_state_history h JOIN run_nodes n ON n.run_id = h.run_id
+    WHERE n.node_id = NEW.node_id ORDER BY h.step DESC LIMIT 1
+  ) IN ('completed', 'failed', 'cancelled')
+BEGIN
+  SELECT RAISE(ABORT, 'a node of an ended run can only be cancelled or failed');
 END;
 CREATE TRIGGER run_node_state_history_completion BEFORE INSERT ON run_node_state_history
 WHEN NEW.to_state = 'completed'

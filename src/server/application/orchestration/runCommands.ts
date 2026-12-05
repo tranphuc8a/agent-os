@@ -3,26 +3,32 @@ import {
   ORCHESTRATION_ERROR_CODES as CODES,
   ORCHESTRATION_EVENT_SOURCE,
   ORCHESTRATION_EVENT_TYPES,
+  WORKFLOW_RUN_CANCEL,
   WORKFLOW_RUN_START,
+  cancelRunInputSchema,
   startRunInputSchema,
   type EvidenceRef,
   type PlanRequest,
   type RunDetail,
   type RunSnapshotContent,
 } from "../../../shared/contracts/index.js";
+import { isTerminalNodeState } from "../../domain/orchestration/stateMachine.js";
 import {
-  insertNodeStateRecord,
+  appendNodeTransition,
+  appendRunTransition,
+  findActiveRunOfTask,
+  findRun,
   insertRun,
   insertRunNode,
   insertRunSnapshot,
-  insertRunStateRecord,
+  listRunNodes,
 } from "../../infrastructure/sqlite/orchestrationRepository.js";
 import { payloadHashOf } from "../canonicalJson.js";
 import { createAgentSnapshot } from "../agents/agentSnapshots.js";
 import { defineCommand, type Command, type CommandOutcome } from "../commands.js";
 import { appendOrchestrationEvent, orchestrationFailure } from "./orchestrationSupport.js";
 import { loadRunDetail } from "./orchestrationViews.js";
-import { computePlan } from "./planService.js";
+import { agentConfigHash, computePlan } from "./planService.js";
 
 const MAX_BLOCKERS_SHOWN = 5;
 
@@ -57,6 +63,16 @@ export function createRunCommands(): Command[] {
       const computed = computePlan(tx.db, request);
       if (!computed.ok) return computed;
       const { preview, body, version, facts } = computed;
+      for (const node of version.nodes) {
+        const holder = findActiveRunOfTask(tx.db, node.taskId);
+        if (holder !== undefined) {
+          return orchestrationFailure(
+            CODES.taskAlreadyActive,
+            `Node "${node.key}": the task already belongs to a run that has not ended`,
+            node.taskId,
+          );
+        }
+      }
       if (preview.planHash !== input.planHash) {
         return orchestrationFailure(
           CODES.planChanged,
@@ -88,6 +104,7 @@ export function createRunCommands(): Command[] {
           ctx,
         );
         if (captured.ok === false) throw new Error(`agent snapshot failed for a startable plan: ${captured.error.code}`);
+        if (agentConfigHash(captured.data) !== fact.configHash) throw new Error("an agent changed inside the start transaction");
         snapshotOfAgent.set(agent.agentId, captured.data.snapshotId);
         agents.push({
           agentId: agent.agentId,
@@ -95,6 +112,7 @@ export function createRunCommands(): Command[] {
           name: captured.data.name,
           runtimeId: captured.data.runtimeId,
           ...(captured.data.model === undefined ? {} : { model: captured.data.model }),
+          configHash: fact.configHash,
         });
       }
 
@@ -111,7 +129,10 @@ export function createRunCommands(): Command[] {
         },
         runGoal: request.goal,
         dependencyGraph: {
-          nodes: body.nodes.map((node) => ({ key: node.key, taskId: node.taskId, stage: node.stage })),
+          nodes: body.nodes.map((node) => {
+            if (node.taskContentHash === undefined) throw new Error("a startable plan has a node without its task content");
+            return { key: node.key, taskId: node.taskId, stage: node.stage, taskContentHash: node.taskContentHash };
+          }),
           edges: body.edges,
           externalPrerequisites: body.nodes.flatMap((node) =>
             node.externalPrerequisites.map((external) => ({
@@ -173,16 +194,6 @@ export function createRunCommands(): Command[] {
         eventId,
       );
       const evidence: EvidenceRef[] = [{ source: ORCHESTRATION_EVENT_SOURCE, occurredAt: at, eventId, status: "verified" }];
-      insertRunStateRecord(tx.db, runId, {
-        from: null,
-        to: "queued",
-        step: 1,
-        source: "user",
-        evidence,
-        eventId,
-        correlationId: ctx.correlationId,
-        occurredAt: at,
-      });
       version.nodes.forEach((node, position) => {
         const nodeId = randomUUID();
         const agentSnapshotId = snapshotOfAgent.get(node.agentId);
@@ -199,10 +210,8 @@ export function createRunCommands(): Command[] {
           agentRole: node.agentRole,
           required: node.required,
         });
-        insertNodeStateRecord(tx.db, nodeId, {
-          from: null,
+        appendNodeTransition(tx.db, nodeId, {
           to: "pending",
-          step: 1,
           source: "user",
           evidence,
           eventId,
@@ -210,10 +219,71 @@ export function createRunCommands(): Command[] {
           occurredAt: at,
         });
       });
+      appendRunTransition(tx.db, runId, {
+        to: "queued",
+        source: "user",
+        evidence,
+        eventId,
+        correlationId: ctx.correlationId,
+        occurredAt: at,
+      });
       const detail = loadRunDetail(tx.db, runId);
       if (detail === undefined) throw new Error("run vanished inside its own transaction");
       return { data: detail };
     },
   });
-  return [start];
+
+  const cancel = defineCommand({
+    name: WORKFLOW_RUN_CANCEL,
+    payloadSchema: cancelRunInputSchema,
+    handler: (tx, input, ctx): CommandOutcome<RunDetail> => {
+      const run = findRun(tx.db, input.runId);
+      if (run === undefined) return orchestrationFailure(CODES.runNotFound, "Run not found", input.runId);
+      if (run.status !== "queued") {
+        return orchestrationFailure(
+          CODES.notCancellable,
+          `A run that is ${run.status} cannot be cancelled; only a run that has not started can`,
+          run.runId,
+        );
+      }
+      const eventId = randomUUID();
+      const at = ctx.now();
+      appendOrchestrationEvent(
+        tx,
+        ctx,
+        "run",
+        run.runId,
+        ORCHESTRATION_EVENT_TYPES.runCancelled,
+        { runId: run.runId, workflowId: run.workflowId, projectId: run.projectId, from: run.status, lifecycle: "cancelled" },
+        eventId,
+      );
+      const evidence: EvidenceRef[] = [{ source: ORCHESTRATION_EVENT_SOURCE, occurredAt: at, eventId, status: "verified" }];
+      const reason = input.reason ?? "cancelled by the user before it started";
+      for (const node of listRunNodes(tx.db, run.runId)) {
+        if (isTerminalNodeState(node.state)) continue;
+        appendNodeTransition(tx.db, node.nodeId, {
+          to: "cancelled",
+          source: "user",
+          evidence,
+          reason,
+          eventId,
+          correlationId: ctx.correlationId,
+          occurredAt: at,
+        });
+      }
+      appendRunTransition(tx.db, run.runId, {
+        to: "cancelled",
+        source: "user",
+        evidence,
+        reason,
+        eventId,
+        correlationId: ctx.correlationId,
+        occurredAt: at,
+      });
+      const detail = loadRunDetail(tx.db, run.runId);
+      if (detail === undefined) throw new Error("run vanished inside its own transaction");
+      return { data: detail };
+    },
+  });
+  return [start, cancel];
 }

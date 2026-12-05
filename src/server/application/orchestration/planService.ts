@@ -1,17 +1,19 @@
 import {
   ORCHESTRATION_ERROR_CODES as CODES,
+  type AgentConfig,
   type PlanPreview,
   type PlanRequest,
   type PlanRuntime,
+  type Task,
 } from "../../../shared/contracts/index.js";
 import { buildPlanBody, planHashInput, type AgentFact, type ExternalPrerequisiteFact, type PlanBody, type PlanFacts, type TaskFact } from "../../domain/orchestration/plan.js";
-import { effectiveGraph } from "../../domain/orchestration/graph.js";
+import { effectiveGraph, type TaskDependency } from "../../domain/orchestration/graph.js";
 import { findAgent } from "../../infrastructure/sqlite/agentRepository.js";
 import type { Db } from "../../infrastructure/sqlite/database.js";
-import { findWorkflow, findWorkflowVersion, lifecycleOf, type StoredVersion } from "../../infrastructure/sqlite/orchestrationRepository.js";
+import { findActiveRunOfTask, findWorkflow, findWorkflowVersion, lifecycleOf, type StoredVersion } from "../../infrastructure/sqlite/orchestrationRepository.js";
 import { getLiveGrant, getProject } from "../../infrastructure/sqlite/projectRepository.js";
 import { findRuntime, latestCapabilities } from "../../infrastructure/sqlite/runtimeRepository.js";
-import { listDependencyRows, findTasks } from "../../infrastructure/sqlite/taskRepository.js";
+import { findTasks, listCriteria, listDependencyRows } from "../../infrastructure/sqlite/taskRepository.js";
 import type { CommandFailure } from "../commands.js";
 import { payloadHashOf } from "../canonicalJson.js";
 import { buildDependencies } from "../tasks/taskViews.js";
@@ -26,6 +28,44 @@ export type PlanComputation = {
 };
 
 const sorted = (values: Iterable<string>): string[] => [...new Set(values)].sort();
+
+/** Everything of an agent a session would act on; the lifecycle is a separate fact and the timestamps are not content. */
+export function agentConfigHash(
+  agent: Pick<AgentConfig, "name" | "roleDescription" | "instructions" | "runtimeId" | "model" | "defaultProjectId" | "limits">,
+): string {
+  return payloadHashOf({
+    name: agent.name,
+    roleDescription: agent.roleDescription,
+    instructions: agent.instructions,
+    runtimeId: agent.runtimeId,
+    model: agent.model ?? null,
+    defaultProjectId: agent.defaultProjectId ?? null,
+    limits: agent.limits ?? null,
+  });
+}
+
+function activeRun(db: Db, taskId: string): { activeRunId?: string } {
+  const activeRunId = findActiveRunOfTask(db, taskId);
+  return activeRunId === undefined ? {} : { activeRunId };
+}
+
+/** What a task asks for: wording, priority, who holds which role, the acceptance criteria and its prerequisites. */
+function taskContentHash(db: Db, task: Task, dependencies: readonly TaskDependency[]): string {
+  return payloadHashOf({
+    title: task.title,
+    description: task.description ?? null,
+    priority: task.priority,
+    ownerAgentId: task.ownerAgentId ?? null,
+    contributorAgentIds: sorted(task.contributorAgentIds),
+    reviewerAgentIds: sorted(task.reviewerAgentIds),
+    acceptanceCriteria: listCriteria(db, task.taskId).map((criterion) => ({
+      id: criterion.acceptanceCriterionId,
+      description: criterion.description,
+      required: criterion.required,
+    })),
+    prerequisites: sorted(dependencies.filter((row) => row.successorTaskId === task.taskId).map((row) => row.predecessorTaskId)),
+  });
+}
 
 function runtimeFact(db: Db, runtimeId: string): PlanRuntime {
   const runtime = findRuntime(db, runtimeId);
@@ -44,6 +84,13 @@ function runtimeFact(db: Db, runtimeId: string): PlanRuntime {
       stop: verdict(latest.states.stop),
     },
     evidence: latest.evidence,
+    configHash: payloadHashOf({
+      kind: runtime.kind,
+      executablePath: runtime.executablePath,
+      executableIdentity: runtime.executableIdentity,
+      installedVersion: runtime.installedVersion,
+      authenticationState: runtime.authenticationState,
+    }),
   };
 }
 
@@ -79,18 +126,20 @@ export function computePlan(db: Db, request: PlanRequest): PlanComputation | Com
 
   const taskIds = version.nodes.map((node) => node.taskId);
   const tasks = new Map<string, TaskFact>();
+  const dependencyRows = listDependencyRows(db, workflow.projectId);
   for (const [taskId, task] of findTasks(db, taskIds)) {
     tasks.set(taskId, {
       taskId,
       projectId: task.projectId,
       title: task.title,
       lifecycle: task.lifecycle,
+      contentHash: taskContentHash(db, task, dependencyRows),
+      ...activeRun(db, taskId),
       ...(task.ownerAgentId === undefined ? {} : { ownerAgentId: task.ownerAgentId }),
       contributorAgentIds: task.contributorAgentIds,
       reviewerAgentIds: task.reviewerAgentIds,
     });
   }
-  const dependencyRows = listDependencyRows(db, workflow.projectId);
   const inside = new Set(taskIds);
   const graph = effectiveGraph(version.nodes, version.edges, dependencyRows);
   const externalIds = new Set(graph.external.map((entry) => entry.taskId));
@@ -111,7 +160,13 @@ export function computePlan(db: Db, request: PlanRequest): PlanComputation | Com
   for (const agentId of nodeAgents) {
     const agent = findAgent(db, agentId);
     if (agent !== undefined) {
-      agents.set(agentId, { agentId, name: agent.name, lifecycle: agent.lifecycle, runtimeId: agent.runtimeId });
+      agents.set(agentId, {
+        agentId,
+        name: agent.name,
+        lifecycle: agent.lifecycle,
+        runtimeId: agent.runtimeId,
+        configHash: agentConfigHash(agent),
+      });
     }
   }
   const runtimes = new Map<string, PlanRuntime>();
