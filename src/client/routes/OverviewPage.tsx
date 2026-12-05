@@ -1,38 +1,50 @@
-import { useEffect, useState } from "react";
-import { apiResultSchema, healthSchema } from "../../shared/contracts/index.js";
-
-const healthResult = apiResultSchema(healthSchema);
-
-type State = { kind: "loading" } | { kind: "ok" } | { kind: "error"; message: string };
-
-async function fetchHealth(signal: AbortSignal): Promise<State> {
-  const response = await fetch("/api/health", { signal });
-  const result = healthResult.parse(await response.json());
-  return result.ok ? { kind: "ok" } : { kind: "error", message: result.error.message };
-}
+import { useOutletContext } from "react-router-dom";
+import { PAGES } from "../app/navigation.js";
+import {
+  ConnectionBadge,
+  ConnectionDetail,
+  LastCheckText,
+} from "../features/connection/ConnectionStatus.js";
+import type { ConnectionState } from "../features/connection/connectionState.js";
 
 export function OverviewPage() {
-  const [state, setState] = useState<State>({ kind: "loading" });
-
-  useEffect(() => {
-    const controller = new AbortController();
-    fetchHealth(controller.signal).then(setState, (error: unknown) => {
-      if (controller.signal.aborted) return;
-      setState({ kind: "error", message: error instanceof Error ? error.message : "Request failed" });
-    });
-    return () => { controller.abort(); };
-  }, []);
+  const connection = useOutletContext<ConnectionState>();
+  const placeholders = PAGES.filter((page) => page.placeholder);
 
   return (
-    <main>
-      <h1>Agent OS</h1>
-      <h2>Overview</h2>
-      <p role="status">
-        Backend:{" "}
-        {state.kind === "loading" && "checking..."}
-        {state.kind === "ok" && "healthy"}
-        {state.kind === "error" && `unavailable (${state.message})`}
-      </p>
-    </main>
+    <article className="page">
+      <h1>Tổng quan</h1>
+
+      <section className="card" aria-labelledby="backend-heading">
+        <h2 id="backend-heading">Kết nối backend</h2>
+        <p>
+          <ConnectionBadge state={connection} />
+        </p>
+        <p>
+          <ConnectionDetail state={connection} />
+        </p>
+        <p>
+          <LastCheckText state={connection} />
+        </p>
+      </section>
+
+      <section className="card" aria-labelledby="project-heading">
+        <h2 id="project-heading">Trạng thái dự án</h2>
+        <p>
+          <strong>Phase 0 — demo D0:</strong> khung giao diện, điều hướng và chỉ báo kết nối
+          backend. Chưa có project, task, agent, session hay run nào; trang này không hiển thị dữ
+          liệu giả.
+        </p>
+        <p>Các mục sau mới là trang giữ chỗ (chưa triển khai):</p>
+        <ul className="placeholder-list">
+          {placeholders.map((page) => (
+            <li key={page.id}>
+              <span className="badge badge--todo">Chưa triển khai</span>{" "}
+              {page.label} <span className="muted">({page.moduleId})</span>
+            </li>
+          ))}
+        </ul>
+      </section>
+    </article>
   );
 }

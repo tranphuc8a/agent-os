@@ -1,0 +1,24 @@
+import { Route, Routes } from "react-router-dom";
+import { OverviewPage } from "../routes/OverviewPage.js";
+import { NotFoundPage } from "../routes/NotFoundPage.js";
+import { PlaceholderPage } from "../routes/PlaceholderPage.js";
+import { AppLayout } from "./AppLayout.js";
+import { PAGES } from "./navigation.js";
+
+/** Routes are derived from the navigation table; router-agnostic so tests can wrap it in StaticRouter. */
+export function AppRoutes() {
+  return (
+    <Routes>
+      <Route element={<AppLayout />}>
+        {PAGES.map((page) => (
+          <Route
+            key={page.id}
+            path={page.path}
+            element={page.id === "overview" ? <OverviewPage /> : <PlaceholderPage page={page} />}
+          />
+        ))}
+        <Route path="*" element={<NotFoundPage />} />
+      </Route>
+    </Routes>
+  );
+}

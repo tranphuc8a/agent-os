@@ -1,12 +1,10 @@
-import { BrowserRouter, Route, Routes } from "react-router-dom";
-import { OverviewPage } from "../routes/OverviewPage.js";
+import { BrowserRouter } from "react-router-dom";
+import { AppRoutes } from "./AppRoutes.js";
 
 export function App() {
   return (
     <BrowserRouter>
-      <Routes>
-        <Route path="/" element={<OverviewPage />} />
-      </Routes>
+      <AppRoutes />
     </BrowserRouter>
   );
 }
