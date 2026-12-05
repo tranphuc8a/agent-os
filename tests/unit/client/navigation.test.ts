@@ -63,9 +63,10 @@ describe("navigation table", () => {
     ]);
   });
 
-  it("only the overview and agents pages are not placeholders", () => {
+  it("only the implemented pages are not placeholders", () => {
     expect(PAGES.filter((page) => !page.placeholder).map((page) => page.id)).toEqual([
       "overview",
+      "projects",
       "agents",
     ]);
   });
