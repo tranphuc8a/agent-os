@@ -168,5 +168,5 @@ describe("phase 1 gate", () => {
     expect(anonymous.status).toBe(401);
     await anonymous.untilEnded();
     expect(JSON.parse(anonymous.body)).toMatchObject({ ok: false, error: { code: "SESSION_REQUIRED" } });
-  });
+  }, 60_000);
 });

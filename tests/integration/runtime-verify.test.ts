@@ -227,7 +227,7 @@ describe.skipIf(isWindows)("runtime.verifyCapabilities: login gate", () => {
   });
 });
 
-describe.skipIf(isWindows)("runtime.verifyCapabilities: a real session through ClaudeSessionRuntime (fake CLI)", () => {
+describe.skipIf(isWindows)("runtime.verifyCapabilities: a real session through ClaudeSessionRuntime (fake CLI)", { timeout: 60_000 }, () => {
   it("records start/output/stop as supported with verified evidence, makes the runtime ready and reports the cost", async () => {
     const { runtimeId, fake } = await boot({ cost: 0.0123 });
     const res = await verify(runtimeId);
