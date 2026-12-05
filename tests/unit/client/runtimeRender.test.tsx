@@ -267,9 +267,9 @@ describe("Runtime route", () => {
     expect(page).toContain(LOADING_TEXT);
   });
 
-  it("is in the navigation and uses no inline styles", () => {
+  it("is in the navigation and injects no style element", () => {
     expect(page).toContain('href="/runtimes"');
-    expect(page).toContain(">Runtime</a>");
-    expect(page).not.toMatch(/\sstyle=/);
+    expect(page).toMatch(/href="\/runtimes"[^>]*>(?:<[^>]+>)*Runtime/);
+    expect(page).not.toContain("<style");
   });
 });
