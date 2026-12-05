@@ -1,4 +1,7 @@
 import { EventBus } from "../application/eventBus.js";
+import { createDefaultProjectDeps } from "../application/projects/defaults.js";
+import type { ProjectModuleDeps } from "../application/projects/ports.js";
+import { revalidateProjects, type RevalidationSummary } from "../application/projects/revalidate.js";
 import type { DomainEventBus, UnitOfWorkDeps } from "../application/unitOfWork.js";
 import { openDatabase, type Db } from "../infrastructure/sqlite/database.js";
 import { EventJournal, type StoredEvent } from "../infrastructure/sqlite/eventJournal.js";
@@ -10,11 +13,17 @@ export type Container = UnitOfWorkDeps & {
   db: Db;
   bus: DomainEventBus;
   schemaVersion: number;
+  /** Outcome of the startup workspace revalidation of every non-archived project (MOD-03). */
+  projectRevalidation: RevalidationSummary;
   /** Closes the database. Call only after in-flight work has finished (after app.close()). */
   close(): void;
 };
 
-export type ContainerOptions = { onListenerError?: (error: unknown) => void };
+export type ContainerOptions = {
+  onListenerError?: (error: unknown) => void;
+  /** MOD-03 collaborators for the startup revalidation; defaults to the real filesystem. Tests only. */
+  projects?: ProjectModuleDeps;
+};
 
 /**
  * Persistence startup: ensure data dir -> open DB -> run migrations. Recovery (MOD-16) will run
@@ -28,12 +37,18 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
     const { currentVersion } = runMigrations(db);
     const journal = new EventJournal(db);
     const bus: DomainEventBus = new EventBus<StoredEvent>(options.onListenerError);
+    // Before the server accepts work: a failing project is counted, never fatal.
+    const projectRevalidation = revalidateProjects(
+      { db, journal, bus },
+      options.projects ?? createDefaultProjectDeps(),
+    );
     return {
       config,
       db,
       journal,
       bus,
       schemaVersion: currentVersion,
+      projectRevalidation,
       close: () => {
         if (db.open) db.close();
       },

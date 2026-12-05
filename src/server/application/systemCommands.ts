@@ -6,6 +6,9 @@ import {
   type PingData,
 } from "../../shared/contracts/index.js";
 import { CommandRegistry, defineCommand } from "./commands.js";
+import { createDefaultProjectDeps } from "./projects/defaults.js";
+import type { ProjectModuleDeps } from "./projects/ports.js";
+import { createProjectCommands } from "./projects/projectCommands.js";
 
 export const SYSTEM_EVENT_SOURCE = "system.diagnostics";
 
@@ -34,6 +37,14 @@ export const pingCommand = defineCommand({
 });
 
 /** Every command reachable from the browser. Adding an operation is an explicit edit here. */
-export function createDefaultCommandRegistry(): CommandRegistry {
-  return new CommandRegistry([pingCommand]);
+export type DefaultRegistryOptions = {
+  /** MOD-03 collaborators (real filesystem and host platform by default); tests inject fakes. */
+  projects?: ProjectModuleDeps;
+};
+
+export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {}): CommandRegistry {
+  return new CommandRegistry([
+    pingCommand,
+    ...createProjectCommands(options.projects ?? createDefaultProjectDeps()),
+  ]);
 }

@@ -14,6 +14,7 @@ import { sendError } from "./errors.js";
 import { registerEventRoutes, type EventStreamOptions } from "./events.js";
 import { registerGuards } from "./guards.js";
 import { registerHealthRoute } from "./health.js";
+import { registerProjectRoutes } from "./projects.js";
 import { registerSessionSecurity } from "./session.js";
 
 export type AppOptions = {
@@ -124,6 +125,7 @@ export function buildApp({
       registry: commands ?? createDefaultCommandRegistry(),
       clock,
     });
+    registerProjectRoutes(app, { db: container.db });
     registerEventRoutes(app, {
       journal: container.journal,
       bus: container.bus,

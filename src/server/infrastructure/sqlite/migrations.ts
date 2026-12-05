@@ -53,4 +53,44 @@ CREATE TABLE commands (
 ALTER TABLE commands ADD COLUMN payload_hash TEXT NOT NULL DEFAULT '';
 `,
   },
+  {
+    version: 3,
+    name: "projects_and_workspace_grants",
+    // search_text: lower-cased, diacritic-folded name + metadata keys/values (substring search).
+    // At most one live grant (pending/granted) per project; older grants stay as history.
+    sql: `
+CREATE TABLE projects (
+  project_id                TEXT PRIMARY KEY,
+  name                      TEXT NOT NULL,
+  workspace_path            TEXT NOT NULL,
+  metadata_json             TEXT NOT NULL,
+  lifecycle                 TEXT NOT NULL CHECK (lifecycle IN ('draft', 'active', 'archived')),
+  accessibility             TEXT NOT NULL CHECK (accessibility IN
+                              ('available', 'invalid', 'inaccessible', 'outside_granted_scope', 'unknown')),
+  accessibility_checked_at  TEXT NOT NULL,
+  accessibility_evidence_json TEXT NOT NULL,
+  search_text               TEXT NOT NULL,
+  created_at                TEXT NOT NULL,
+  updated_at                TEXT NOT NULL,
+  archived_at               TEXT NULL
+);
+CREATE INDEX idx_projects_name ON projects (name COLLATE NOCASE);
+CREATE INDEX idx_projects_lifecycle_updated ON projects (lifecycle, updated_at DESC);
+
+CREATE TABLE workspace_grants (
+  grant_id                  TEXT PRIMARY KEY,
+  project_id                TEXT NOT NULL REFERENCES projects (project_id) ON DELETE RESTRICT,
+  canonical_workspace_root  TEXT NOT NULL,
+  scope                     TEXT NOT NULL CHECK (scope IN ('project_workspace')),
+  lifecycle                 TEXT NOT NULL CHECK (lifecycle IN ('pending', 'granted', 'denied', 'revoked', 'expired')),
+  granted_at                TEXT NULL,
+  checked_at                TEXT NOT NULL,
+  evidence_json             TEXT NOT NULL,
+  created_at                TEXT NOT NULL
+);
+CREATE INDEX idx_workspace_grants_project ON workspace_grants (project_id, created_at);
+CREATE UNIQUE INDEX idx_workspace_grants_live ON workspace_grants (project_id)
+  WHERE lifecycle IN ('pending', 'granted');
+`,
+  },
 ];

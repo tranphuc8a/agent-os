@@ -155,7 +155,7 @@ describe("payload binding over HTTP", () => {
 
 describe("migration 2 (commands.payload_hash)", () => {
   it("is defined after migration 1 and does not change migration 1", () => {
-    expect(MIGRATIONS.map((m) => [m.version, m.name])).toEqual([
+    expect(MIGRATIONS.slice(0, 2).map((m) => [m.version, m.name])).toEqual([
       [1, "events_and_commands"],
       [2, "commands_payload_hash"],
     ]);
@@ -180,12 +180,15 @@ describe("migration 2 (commands.payload_hash)", () => {
       "INSERT INTO commands (command_id, operation, correlation_id, status, result_json, created_at) VALUES (?, ?, ?, 'completed', ?, ?)",
     ).run(legacyId, "system.ping", legacyCorrelation, JSON.stringify(legacyResult), "2026-01-01T00:00:00.000Z");
 
-    // Reopen and run the full list: only migration 2 is applied.
+    // Reopen and run the full list: every migration after 1 is applied.
     db.close();
     const reopened = openDatabase(file);
     opened.push(reopened);
-    expect(runMigrations(reopened)).toEqual({ applied: [2], currentVersion: 2 });
-    expect(currentSchemaVersion(reopened)).toBe(2);
+    expect(runMigrations(reopened)).toEqual({
+      applied: MIGRATIONS.slice(1).map((m) => m.version),
+      currentVersion: MIGRATIONS.length,
+    });
+    expect(currentSchemaVersion(reopened)).toBe(MIGRATIONS.length);
     const row = reopened.prepare("SELECT payload_hash FROM commands WHERE command_id = ?").get(legacyId) as {
       payload_hash: string;
     };
@@ -233,7 +236,7 @@ describe("migration 2 (commands.payload_hash)", () => {
     const editSecond = MIGRATIONS.map((m) => (m.version === 2 ? { ...m, sql: `${m.sql}\n-- edited` } : m));
     expect(() => runMigrations(db, editSecond)).toThrow(/checksum mismatch for applied migration 2/);
     // Nothing was changed by the refused runs.
-    expect(currentSchemaVersion(db)).toBe(2);
+    expect(currentSchemaVersion(db)).toBe(MIGRATIONS.length);
   });
 
   it("refuses a version-1 database whose migration 1 row was tampered, before applying migration 2", () => {
