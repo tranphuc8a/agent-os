@@ -40,7 +40,7 @@ Plan: docs/superpowers/plans/2026-12-05-agent-os-mvp-implementation.md
 - Task không có tiêu chí bắt buộc: hiện bị từ chối `completed` (theo "hoàn tất chỉ khi có bằng chứng đã xác minh").
 
 ### Bàn giao kỹ thuật cho phiên sau
-- Số migration đã dùng: 1–6 (9 là số kế tiếp; 6=runtime, 7=session, 8=approval). Quy ước worktree: `.claude/worktrees/<tên>` (đã exclude cục bộ, ESLint bỏ qua), mỗi agent một worktree + một nhánh, PM cherry-pick vào nhánh slice sau khi verify độc lập.
+- Số migration đã dùng: 1–8 (9 là số kế tiếp; 6=runtime, 7=session, 8=approval). Quy ước worktree: `.claude/worktrees/<tên>` (đã exclude cục bộ, ESLint bỏ qua), mỗi agent một worktree + một nhánh, PM cherry-pick vào nhánh slice sau khi verify độc lập.
 - Máy tải cao ⇒ test tích hợp có thể timeout 5s ở test đầu mỗi file; chạy lại với `--testTimeout=60000` để phân biệt tải với lỗi thật.
 - Khoảng trống contract: `ErrorEnvelope` chưa có `details` có cấu trúc (client tự tính đường chu trình); `ApiClientError` không mang message server; chưa có sửa/xóa tiêu chí và dependency; `EvidenceRef` không có ghi chú văn bản.
 - Hợp đồng cho MOD-05/07/14 khi gọi guard: dùng đúng `canonicalPath`, mở với `O_NOFOLLOW` và kiểm lại sau khi mở (TOCTOU); `defaultProjectId` của agent đã được kiểm tra với MOD-03.
