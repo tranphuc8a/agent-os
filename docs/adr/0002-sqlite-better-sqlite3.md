@@ -22,3 +22,4 @@ We will dùng **better-sqlite3** (API đồng bộ, transaction rõ ràng) cùng
 
 ## Evidence
 - Kiểm chứng Linux/Windows qua CI `.github/workflows/ci.yml`.
+- 2026-12-05, CI Windows lần đầu: `npm ci` thất bại vì `binding.gyp` khiến npm chạy `node-gyp rebuild` (không tìm được Visual Studio trên runner). Gói đã kèm `prebuilds/win32-x64.node`, nên repo đặt `ignore-scripts=true` trong `.npmrc` để dùng binary dựng sẵn (đã kiểm chứng trên Linux: truy vấn SQLite chạy không cần build).
