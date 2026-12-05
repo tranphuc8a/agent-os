@@ -1,6 +1,6 @@
 // Test double for a runtime CLI. Behaviour is chosen with --mode=<name> (never by product code).
 import { spawn } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -15,6 +15,13 @@ const mode = options.get("mode") ?? "stream";
 const numberOption = (name, fallback) => Number(options.get(name) ?? fallback);
 
 setTimeout(() => process.exit(99), 120_000).unref();
+
+/** Written whole or not at all: a test that sees the file must be able to read it (no half-written record). */
+function writeAtomic(file, text) {
+  const partial = `${file}.${process.pid}.tmp`;
+  writeFileSync(partial, text);
+  renameSync(partial, file);
+}
 
 const emit = (text) => process.stdout.write(`${text}\n`);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -94,7 +101,7 @@ async function runClaudeSession() {
   const scenario = options.get("scenario") ?? "ok";
   const record = options.get("record");
   if (record) {
-    writeFileSync(
+    writeAtomic(
       record,
       JSON.stringify({
         args: process.argv.slice(2),
@@ -109,12 +116,12 @@ async function runClaudeSession() {
   if (scenario === "escaped-child") {
     const childPid = await spawnStubbornChild(true);
     const childRecord = options.get("child-record");
-    if (childRecord) writeFileSync(childRecord, String(childPid));
+    if (childRecord) writeAtomic(childRecord, String(childPid));
   }
   if (scenario === "reparented-child" || scenario === "reparented-child-exit") {
     const childPid = await spawnReparentedChild();
     const childRecord = options.get("child-record");
-    if (childRecord) writeFileSync(childRecord, String(childPid));
+    if (childRecord) writeAtomic(childRecord, String(childPid));
   }
   if (scenario === "stderr-noise") process.stderr.write("fake stderr line\n");
   keepAlive();

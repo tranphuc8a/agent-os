@@ -72,8 +72,14 @@ afterEach(async () => {
   dir.cleanup();
 });
 
-const recordExists = (fake: FakeClaude): boolean =>
-  fs.existsSync(fake.recordPath);
+/** True once the fake process has written a complete record (the file existing is not enough while it is being written). */
+const recordExists = (fake: FakeClaude): boolean => {
+  try {
+    return typeof fake.record().pid === "number";
+  } catch {
+    return false;
+  }
+};
 
 describe.skipIf(isWindows)(
   "the executable a session runs (pin and links)",
@@ -230,7 +236,8 @@ describe.skipIf(isWindows)("shutdown while a session is still starting", () => {
     expect(failure).toBeInstanceOf(SessionPortError);
     expect(failure).toMatchObject({ code: "SESSION_START_FAILED" });
     expect(Date.now() - began).toBeLessThan(10_000);
-    expect(isGone(pid)).toBe(true);
+    expect(isDeadOrZombie(pid)).toBe(true);
+    await eventually(() => isGone(pid), "the killed process to be reaped", 5_000);
     expect(runtime.liveCount).toBe(0);
   });
 
@@ -246,7 +253,8 @@ describe.skipIf(isWindows)("shutdown while a session is still starting", () => {
     if (recordExists(fake)) {
       const pid = fake.pid();
       strayPids.push(pid);
-      expect(isGone(pid)).toBe(true);
+      expect(isDeadOrZombie(pid)).toBe(true);
+      await eventually(() => isGone(pid), "the killed process to be reaped", 5_000);
     }
     expect(runtime.liveCount).toBe(0);
   });
