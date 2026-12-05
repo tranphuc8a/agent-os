@@ -11,6 +11,7 @@ process.chdir(root);
 
 const isWin = process.platform === 'win32';
 const log = (msg) => console.log(`[agent-os] ${msg}`);
+const noBrowser = process.argv.includes('--no-browser') || process.env.AGENT_OS_NO_BROWSER === '1';
 
 function fail(msg) {
   console.error(`[agent-os] LỖI: ${msg}`);
@@ -31,7 +32,7 @@ const port = resolvePort(process.env.AGENT_OS_PORT);
 const url = `http://127.0.0.1:${port}`;
 // Token bootstrap dùng một lần (ADR 0004): mỗi lần khởi động một token 256-bit mới, chỉ truyền cho
 // service qua biến môi trường của tiến trình con và cho trình duyệt qua URL; không ghi ra terminal
-// (trừ khi AGENT_OS_NO_BROWSER=1 hoặc không mở được trình duyệt, khi người dùng cần URL để mở tay).
+// (trừ khi --no-browser / AGENT_OS_NO_BROWSER=1 hoặc không mở được trình duyệt, khi người dùng cần URL để mở tay).
 const bootstrapToken = randomBytes(32).toString('base64url');
 const bootstrapUrl = `${url}/?bootstrap=${bootstrapToken}`;
 let bootstrapUrlPrinted = false;
@@ -80,6 +81,9 @@ function openBrowser() {
     : process.platform === 'darwin' ? ['open', [bootstrapUrl]] : ['xdg-open', [bootstrapUrl]];
   const child = spawn(cmd, args, { stdio: 'ignore', detached: true });
   child.on('error', () => printBootstrapUrl('Không tự mở được trình duyệt.'));
+  child.on('exit', (code) => {
+    if (code !== 0) printBootstrapUrl(`Lệnh mở trình duyệt thất bại (mã ${code}).`);
+  });
   child.unref();
 }
 
@@ -109,10 +113,11 @@ server.on('error', (err) => fail(`Không khởi động được service: ${err.
 waitReady().then((ok) => {
   if (ok) {
     log(`Sẵn sàng: ${url}`);
-    if (process.env.AGENT_OS_NO_BROWSER === '1') {
-      printBootstrapUrl('AGENT_OS_NO_BROWSER=1 nên trình duyệt không tự mở.');
+    if (noBrowser) {
+      printBootstrapUrl('Chế độ không tự mở trình duyệt.');
     } else {
       log('Trình duyệt sẽ tự mở (URL khởi động chứa token dùng một lần nên không in ra đây).');
+      log('Nếu tab mở ra báo "Chưa có phiên" hoặc bạn dùng trình duyệt khác: dừng rồi chạy lại với --no-browser để lấy liên kết mới.');
       openBrowser();
     }
   } else {

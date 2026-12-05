@@ -16,7 +16,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-node scripts\start.mjs
+node scripts\start.mjs %*
 set CODE=%ERRORLEVEL%
 echo [agent-os] Service da dung ^(ma thoat %CODE%^).
 pause

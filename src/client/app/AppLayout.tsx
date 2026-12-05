@@ -9,6 +9,8 @@ import type { ConnectionState } from "../features/connection/connectionState.js"
 import type { EventStreamSnapshot } from "../features/events/eventStreamController.js";
 import { EventStreamBadge } from "../features/events/EventStreamStatus.js";
 import { useEventStream } from "../features/events/useEventStream.js";
+import { SessionBadge, SessionBanner } from "../features/session/SessionStatus.js";
+import { useSessionStatus } from "../features/session/useSessionStatus.js";
 import { APP_NAME, documentTitleFor, findPageByPath, PAGES } from "./navigation.js";
 
 /** Shared state handed to pages through the router outlet. */
@@ -23,6 +25,7 @@ export function AppLayout() {
   const connection = useBackendStatus();
   // The one and only event stream of the app; pages read it through the outlet context.
   const stream = useEventStream();
+  const session = useSessionStatus();
   const { pathname } = useLocation();
   const mainRef = useRef<HTMLElement>(null);
   const firstRender = useRef(true);
@@ -50,6 +53,9 @@ export function AppLayout() {
           <div className="shell__status">
             <EventStreamBadge status={stream.status} />
           </div>
+          <div className="shell__status">
+            <SessionBadge state={session} />
+          </div>
         </div>
       </header>
       <nav className="shell__nav" aria-label="Điều hướng chính">
@@ -64,6 +70,7 @@ export function AppLayout() {
         </ul>
       </nav>
       <main id={MAIN_ID} className="shell__main" ref={mainRef} tabIndex={-1}>
+        <SessionBanner state={session} />
         <Outlet context={{ connection, stream } satisfies ShellContext} />
       </main>
     </div>

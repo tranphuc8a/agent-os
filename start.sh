@@ -11,7 +11,7 @@ if ! node -e "const [a, b] = process.versions.node.split('.').map(Number); proce
   read -r -p "Nhấn Enter để đóng..." _; exit 1
 fi
 
-node scripts/start.mjs
+node scripts/start.mjs "$@"
 code=$?
 echo "[agent-os] Service đã dừng (mã thoát $code)."
 read -r -p "Nhấn Enter để đóng..." _
