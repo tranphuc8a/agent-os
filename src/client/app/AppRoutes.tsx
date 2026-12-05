@@ -1,6 +1,7 @@
 import { Route, Routes } from "react-router-dom";
 import { OverviewPage } from "../routes/OverviewPage.js";
 import { NotFoundPage } from "../routes/NotFoundPage.js";
+import { AgentsPage } from "../features/agents/AgentsPage.js";
 import { PlaceholderPage } from "../routes/PlaceholderPage.js";
 import { AppLayout } from "./AppLayout.js";
 import { PAGES } from "./navigation.js";
@@ -14,7 +15,15 @@ export function AppRoutes() {
           <Route
             key={page.id}
             path={page.path}
-            element={page.id === "overview" ? <OverviewPage /> : <PlaceholderPage page={page} />}
+            element={
+              page.id === "overview" ? (
+                <OverviewPage />
+              ) : page.id === "agents" ? (
+                <AgentsPage />
+              ) : (
+                <PlaceholderPage page={page} />
+              )
+            }
           />
         ))}
         <Route path="*" element={<NotFoundPage />} />

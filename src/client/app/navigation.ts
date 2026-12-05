@@ -85,7 +85,7 @@ export const PAGES: readonly PageDefinition[] = [
     outsideMvp: false,
     description:
       "Sẽ hiển thị cấu hình agent cùng bằng chứng capability của runtime đã phát hiện.",
-    placeholder: true,
+    placeholder: false,
   },
   {
     id: "sessions",
