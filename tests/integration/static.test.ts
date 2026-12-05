@@ -80,14 +80,16 @@ describe("static client", () => {
   });
 
   it.each(["/api/unknown", "/api", "/api/runs/1?x=1"])(
-    "keeps the JSON 404 envelope for %s even when HTML is accepted",
+    "keeps a JSON envelope (never the SPA shell) for %s even when HTML is accepted",
     async (url) => {
+      // No session: API paths answer 401 before routing; the SPA fallback never applies to /api.
       const res = await (await start()).inject({ method: "GET", url, headers: html });
-      expect(res.statusCode).toBe(404);
+      expect(res.statusCode).toBe(401);
       expect(res.headers["content-type"]).toMatch(/application\/json/);
+      expect(res.body).not.toContain("INDEX_MARKER");
       const parsed = apiResultSchema(healthSchema).parse(res.json());
       expect(parsed.ok).toBe(false);
-      if (!parsed.ok) expect(parsed.error.code).toBe("NOT_FOUND");
+      if (!parsed.ok) expect(parsed.error.code).toBe("SESSION_REQUIRED");
     },
   );
 

@@ -3,15 +3,36 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import fastifyStatic from "@fastify/static";
 import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import { BOOTSTRAP_ENV, resolveBootstrapToken } from "../security/bootstrap.js";
+import { buildLoggerOptions } from "../security/redact.js";
+import { SessionStore } from "../security/session.js";
 import { sendError } from "./errors.js";
 import { registerGuards } from "./guards.js";
 import { registerHealthRoute } from "./health.js";
+import { registerSessionSecurity } from "./session.js";
 
 export type AppOptions = {
   port: number;
   logger?: boolean;
   /** Directory holding the built client (index.html + assets). Defaults to dist/client. */
   clientDir?: string;
+  /**
+   * Single-use bootstrap token (ADR 0004). Defaults to env AGENT_OS_BOOTSTRAP_TOKEN (set by the
+   * launcher); when neither is usable the server generates one and prints the launch URL once
+   * when it starts listening.
+   */
+  bootstrapToken?: string;
+  /** Injectable clock (epoch ms) for session expiry; tests only. */
+  clock?: () => number;
+  /** Session lifetime overrides (ms); tests only. Defaults: 12 h absolute, 2 h idle. */
+  sessionTtl?: { absoluteMs?: number; idleMs?: number };
+  /** Destination for the request logger (tests capture it to assert redaction). Enables logging. */
+  loggerStream?: NodeJS.WritableStream;
+  /**
+   * TEST-ONLY hook: registers extra routes AFTER the security hooks, so they sit behind the same
+   * Host/Origin/session/CSRF enforcement as real routes. Never set by production code.
+   */
+  extraRoutes?: (app: FastifyInstance) => void;
 };
 
 // dist/server/server/http/app.js -> dist/client
@@ -44,8 +65,32 @@ export function buildApp({
   port,
   logger = false,
   clientDir = DEFAULT_CLIENT_DIR,
+  bootstrapToken,
+  clock = Date.now,
+  sessionTtl,
+  loggerStream,
+  extraRoutes,
 }: AppOptions): FastifyInstance {
-  const app = Fastify({ logger, genReqId: () => randomUUID() });
+  const app = Fastify({
+    // The request logger masks the bootstrap token in URLs and never prints cookie/CSRF headers.
+    logger: logger || loggerStream !== undefined ? buildLoggerOptions(loggerStream) : false,
+    genReqId: () => randomUUID(),
+  });
+  const bootstrap = resolveBootstrapToken(bootstrapToken ?? process.env[BOOTSTRAP_ENV]);
+  const sessions = new SessionStore({
+    now: clock,
+    ...(sessionTtl?.absoluteMs === undefined ? {} : { absoluteTtlMs: sessionTtl.absoluteMs }),
+    ...(sessionTtl?.idleMs === undefined ? {} : { idleTtlMs: sessionTtl.idleMs }),
+  });
+  if (bootstrap.generated) {
+    // Plain console output on purpose: the token must never pass through the request logger.
+    app.addHook("onListen", (done) => {
+      console.log(
+        `[agent-os] Open this single-use URL in your browser: http://127.0.0.1:${port}/?bootstrap=${bootstrap.token.reveal() ?? ""}`,
+      );
+      done();
+    });
+  }
 
   // Registered before the guards so that guard rejections carry the headers too.
   app.addHook("onRequest", (_request, reply, done) => {
@@ -53,7 +98,10 @@ export function buildApp({
     done();
   });
   registerGuards(app, port);
+  // Before static serving so `/?bootstrap=` is handled instead of serving the SPA shell.
+  registerSessionSecurity(app, { bootstrap: bootstrap.token, sessions, now: clock });
   registerHealthRoute(app);
+  extraRoutes?.(app);
 
   const hasClient = existsSync(`${clientDir}/index.html`);
   if (hasClient) {
