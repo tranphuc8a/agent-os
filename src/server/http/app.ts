@@ -11,6 +11,7 @@ import { buildLoggerOptions } from "../security/redact.js";
 import { SessionStore } from "../security/session.js";
 import { registerCommandRoutes } from "./commands.js";
 import { sendError } from "./errors.js";
+import { registerEventRoutes, type EventStreamOptions } from "./events.js";
 import { registerGuards } from "./guards.js";
 import { registerHealthRoute } from "./health.js";
 import { registerSessionSecurity } from "./session.js";
@@ -38,12 +39,14 @@ export type AppOptions = {
    */
   extraRoutes?: (app: FastifyInstance) => void;
   /**
-   * Persistence (db + journal + bus). When present, POST /api/commands/:operation is served; when
+   * Persistence (db + journal + bus). When present, POST /api/commands/:operation and the event routes (GET /api/events, /api/events/stream) are served; when
    * absent the app is API-only (health/session) and that route does not exist.
    */
   container?: UnitOfWorkDeps;
   /** Command allow-list. Defaults to the built-in registry; tests inject their own. */
   commands?: CommandRegistry;
+  /** Event stream tuning (heartbeat interval, per-client buffer cap, replay batch); tests only. */
+  eventStream?: EventStreamOptions;
 };
 
 // dist/server/server/http/app.js -> dist/client
@@ -83,6 +86,7 @@ export function buildApp({
   extraRoutes,
   container,
   commands,
+  eventStream,
 }: AppOptions): FastifyInstance {
   const app = Fastify({
     // The request logger masks the bootstrap token in URLs and never prints cookie/CSRF headers.
@@ -119,6 +123,12 @@ export function buildApp({
       deps: { db: container.db, journal: container.journal, bus: container.bus },
       registry: commands ?? createDefaultCommandRegistry(),
       clock,
+    });
+    registerEventRoutes(app, {
+      journal: container.journal,
+      bus: container.bus,
+      clock,
+      ...(eventStream === undefined ? {} : { stream: eventStream }),
     });
   }
   extraRoutes?.(app);

@@ -8,6 +8,11 @@ export type CommandRecord = {
   operation: string;
   correlationId: string;
   status: CommandStatus;
+  /**
+   * sha256 hex of the canonical JSON of the validated payload this commandId was first used with.
+   * '' = recorded before migration 2 (unknown payload; the payload comparison is skipped).
+   */
+  payloadHash: string;
   /** JSON-serializable outcome returned verbatim on replay. */
   result: unknown;
   createdAt: string;
@@ -18,6 +23,7 @@ type CommandRow = {
   operation: string;
   correlation_id: string;
   status: CommandStatus;
+  payload_hash: string;
   result_json: string;
   created_at: string;
 };
@@ -32,6 +38,7 @@ export function findCommand(db: Db, commandId: string): CommandRecord | undefine
     operation: row.operation,
     correlationId: row.correlation_id,
     status: row.status,
+    payloadHash: row.payload_hash,
     result: JSON.parse(row.result_json) as unknown,
     createdAt: row.created_at,
   };
@@ -42,13 +49,14 @@ export function saveCommand(db: Db, record: CommandRecord): void {
   const resultJson = JSON.stringify(record.result);
   if (resultJson === undefined) throw new TypeError("command result must be JSON-serializable");
   db.prepare(
-    `INSERT INTO commands (command_id, operation, correlation_id, status, result_json, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO commands (command_id, operation, correlation_id, status, payload_hash, result_json, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     record.commandId,
     record.operation,
     record.correlationId,
     record.status,
+    record.payloadHash,
     resultJson,
     record.createdAt,
   );

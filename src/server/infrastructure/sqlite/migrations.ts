@@ -44,4 +44,13 @@ CREATE TABLE commands (
 );
 `,
   },
+  {
+    version: 2,
+    name: "commands_payload_hash",
+    // sha256 (hex) of the canonical JSON of the validated payload. '' marks rows written before
+    // this migration: they have no recorded payload, so replays of them skip the payload check.
+    sql: `
+ALTER TABLE commands ADD COLUMN payload_hash TEXT NOT NULL DEFAULT '';
+`,
+  },
 ];
