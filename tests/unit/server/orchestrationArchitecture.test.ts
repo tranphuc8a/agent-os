@@ -21,9 +21,10 @@ import {
 } from "../../helpers/astKit.js";
 
 /**
- * Architecture rules of MOD-07 step 7a (ADR 0015, section P2-C6): a run is born queued from a confirmed, hashed plan
- * and may be cancelled while it is still queued, nothing more. The module never starts a session, never dispatches,
- * never decides a permission, never moves a task and never writes a state other than `queued`/`pending`/`cancelled`.
+ * Architecture rules of MOD-07 (ADR 0015 and 0016): a run is born queued from a confirmed, hashed plan; the in-process
+ * scheduler moves it only through the domain state machine and dispatches only through a port the sessions module
+ * implements. The module never starts a session itself, never decides a permission, never moves a task, and writes a
+ * state only through the two repository writers (literals in the run commands, plans of the domain elsewhere).
  * Every rule works on the syntax tree (see astKit). Imports are an ALLOWLIST per layer: whatever is not named below
  * is refused, so a new path to anywhere (a nested directory, a `.ts` specifier, the container, the HTTP layer) fails
  * until someone decides on purpose that it is allowed.
@@ -45,9 +46,19 @@ const OWN_TABLES = new Set([
   "node_attempts",
   "run_state_history",
   "run_node_state_history",
+  "node_attempt_state_history",
+  "run_controls",
+  "run_control_outcomes",
+  "run_dispatch_gate_history",
 ]);
-/** `active_run_tasks` is kept by triggers only: no code of the module writes it, and no other module may either. */
-const ORCHESTRATION_TABLES = new Set([...OWN_TABLES, "active_run_tasks"]);
+/** `active_run_tasks` and `active_run_attempts` are kept by triggers only: no code of the module writes them, and no other module may either. */
+const ORCHESTRATION_TABLES = new Set([...OWN_TABLES, "active_run_tasks", "active_run_attempts"]);
+const SCHEDULER_FILE = path.join(SRC, "application/orchestration/scheduler.ts");
+const STEPS_FILE = path.join(SRC, "application/orchestration/schedulerSteps.ts");
+const PORTS_FILE = path.join(SRC, "application/orchestration/schedulerPorts.ts");
+const CONTROLS_FILE = path.join(SRC, "application/orchestration/runControlCommands.ts");
+/** The only timers of the module: a sweep and a deferred wake-up, both in the one file that owns the loop. */
+const SCHEDULER_TIMERS = /^(setInterval|setImmediate)$/i;
 const sqlViolations = (source: string, isRepository: boolean): string[] => scanSql(source, isRepository, OWN_TABLES);
 
 type Layer = "domain" | "application" | "http" | "repository";
@@ -237,6 +248,38 @@ function writtenStates(source: string): { call: string; to: string }[] {
   return found;
 }
 
+/** The source text of the `to` property of the record each transition writer is called with. */
+function transitionTargets(source: string): string[] {
+  const found: string[] = [];
+  const file = parse(source);
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && TRANSITION_WRITERS.has(node.expression.text)) {
+      const record = node.arguments[2];
+      let target = "?";
+      if (record !== undefined && ts.isObjectLiteralExpression(record)) {
+        for (const property of record.properties) {
+          if (ts.isPropertyAssignment(property) && ts.isIdentifier(property.name) && property.name.text === "to") target = property.initializer.getText(file);
+        }
+      }
+      found.push(target);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
+}
+
+/** The number of arguments of each call of a transition writer (the fourth is the proof of completion). */
+function transitionArgumentCounts(source: string): number[] {
+  const found: number[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && TRANSITION_WRITERS.has(node.expression.text)) found.push(node.arguments.length);
+    ts.forEachChild(node, visit);
+  };
+  visit(parse(source));
+  return found;
+}
+
 /** Writes to a table of the module in source that is not part of the module. */
 function foreignWrites(source: string): string[] {
   const found: string[] = [];
@@ -245,6 +288,8 @@ function foreignWrites(source: string): string[] {
 }
 
 const STATE_WRITERS = /^(appendRunTransition|appendNodeTransition|insertRun|insertRunNode|insertRunSnapshot)$/;
+/** The two controls name the run they act on; no other input may carry an id the server owns. */
+const TARGETS_A_RUN = new Set(["pauseRunInputSchema", "resumeRunInputSchema"]);
 const BROWSER_FORBIDDEN_FIELD = /^(runId|snapshotId|agentSnapshotId|agentSnapshotIds|state|status|lifecycle|confirmedAt|createdAt|updatedAt|archivedAt|evidence|source|eventId|correlationId|attempt|attempts|sessionId|sessionIds)$/;
 
 describe("the checkers find every rewrite of what they forbid", () => {
@@ -392,6 +437,9 @@ describe("the checkers find every rewrite of what they forbid", () => {
     "a task status change": "changeTaskStatus(tx, ctx, req);",
     "the agent message path": "service.recordFromAgent(tx, ctx, m);",
     "a destructuring": "const { execFile } = cp;",
+    "a session started through the supervisor": "supervisor.registerPendingStart(x);",
+    "an authorization call": "authorization.enforce(ctx, x);",
+    "a timeout": "setTimeout(f, 10);",
   };
   for (const [name, source] of Object.entries(nameSamples)) {
     it(`name rules find: ${name}`, () => {
@@ -440,6 +488,19 @@ describe("the checkers find every rewrite of what they forbid", () => {
     expect(writtenStates("const x = 1;")).toEqual([]);
   });
 
+  it("the transition helpers read the target expression and the number of arguments of a writer call", () => {
+    expect(transitionTargets("appendNodeTransition(db, id, { to: step.to, source: s }, proof);")).toEqual(["step.to"]);
+    expect(transitionTargets('appendRunTransition(db, id, { to: "queued" });')).toEqual(['"queued"']);
+    expect(transitionTargets("appendRunTransition(db, id, record);")).toEqual(["?"]);
+    expect(transitionArgumentCounts("appendNodeTransition(db, id, r, proof); appendRunTransition(db, id, r);")).toEqual([4, 3]);
+  });
+
+  it("the scheduler timers are found when used anywhere but the scheduler file", () => {
+    for (const source of ["setImmediate(f);", "setInterval(f, 1);", 'x["set" + "Immediate"](f);']) {
+      expect(namedUses(source, SCHEDULER_TIMERS).length, source).toBeGreaterThan(0);
+    }
+  });
+
   const sqlSamples: Record<string, string> = {
     "an UPDATE of a run": `db.prepare("UPDATE runs SET goal = 'x'").run();`,
     "a quoted DELETE": `db.prepare('DELETE FROM "run_nodes"').run();`,
@@ -479,6 +540,10 @@ describe("the checkers find every rewrite of what they forbid", () => {
     "a schema-qualified write to another module's table": 'db.prepare("INSERT INTO main.tasks (a) VALUES (?)").run(x);',
     "an aliased write to another module's table": 'db.prepare("INSERT INTO tasks AS t (a) VALUES (?)").run(x);',
     "a write to the trigger-kept table": 'db.prepare("INSERT INTO active_run_tasks (task_id) VALUES (?)").run(x);',
+    "a write to the trigger-kept attempt claim": 'db.prepare("INSERT INTO active_run_attempts (node_id) VALUES (?)").run(x);',
+    "an UPDATE of the append-only attempt history": 'db.prepare("UPDATE node_attempt_state_history SET to_state = ?").run(x);',
+    "a DELETE of the gate history": 'db.prepare("DELETE FROM run_dispatch_gate_history").run();',
+    "an UPDATE of a control outcome": 'db.prepare("UPDATE run_control_outcomes SET outcome = ?").run(x);',
     "a dynamic statement": "db.prepare(sql).run();",
     "prepare with bind": "const p = db.prepare.bind(db);",
     "prepare with call on the prototype": "Object.getPrototypeOf(db).prepare.call(db, sql);",
@@ -518,6 +583,9 @@ describe("the checkers find every rewrite of what they forbid", () => {
       'db.prepare("UPDATE runs SET goal = 1").run();',
       'db.prepare("INSERT INTO main.run_nodes (a) VALUES (1)").run();',
       'db.prepare("DELETE FROM active_run_tasks AS a WHERE 1").run();',
+      'db.prepare("INSERT INTO run_dispatch_gate_history (run_id) VALUES (1)").run();',
+      'db.prepare("UPDATE active_run_attempts SET node_id = 1").run();',
+      'db.prepare("INSERT INTO run_controls (control_id) VALUES (1)").run();',
       'db.prepare("INSERT OR IGNORE INTO run_state_history (a) VALUES (1)").run();',
       'db.exec("DROP TABLE runs");',
     ]) {
@@ -544,8 +612,11 @@ const STRICT_SCHEMAS = new Set([
   "planRequestSchema",
   "startRunInputSchema",
   "cancelRunInputSchema",
+  "pauseRunInputSchema",
+  "resumeRunInputSchema",
   "listWorkflowsQuerySchema",
   "listRunsQuerySchema",
+  "listRunControlsQuerySchema",
 ]);
 
 describe("MOD-07 source scan", () => {
@@ -571,7 +642,17 @@ describe("MOD-07 source scan", () => {
   });
 
   it("names no way to start a session, dispatch, decide a permission, move a task, schedule anything or reach the host by a computed name", () => {
-    for (const file of orchestrationFiles) expect(identifierViolations(read(file)), rel(file)).toEqual([]);
+    for (const file of orchestrationFiles) {
+      const found = identifierViolations(read(file)).filter((name) => file !== SCHEDULER_FILE || !SCHEDULER_TIMERS.test(name));
+      expect(found, rel(file)).toEqual([]);
+    }
+  });
+
+  it("only the scheduler file owns timers (a sweep and a deferred wake-up), and nothing else of the module schedules", () => {
+    const timers = orchestrationFiles.filter((file) => namesAny(read(file), SCHEDULER_TIMERS).length > 0).map(rel);
+    expect(timers).toEqual(["src/server/application/orchestration/scheduler.ts"]);
+    expect(namesAny(read(SCHEDULER_FILE), /^(setTimeout|queueMicrotask|nextTick)$/)).toEqual([]);
+    expect(namesAny(read(SCHEDULER_FILE), /^unref$/).length).toBeGreaterThan(0);
   });
 
   it("runs SQL only in its repository, which only inserts into its own tables and selects, and uses `prepare` only as a direct call", () => {
@@ -584,10 +665,12 @@ describe("MOD-07 source scan", () => {
     for (const file of outside) expect(foreignWrites(read(file)), rel(file)).toEqual([]);
   });
 
-  it("writes states only through the two repository transition writers, and only queued/pending (start) and cancelled (cancel)", () => {
+  it("writes states only through the two repository transition writers: literals in the run commands, plans of the domain elsewhere", () => {
     const writers = files(SRC).filter((file) => namesAny(read(file), STATE_WRITERS).length > 0);
     expect(writers.map(rel).sort()).toEqual([
       "src/server/application/orchestration/runCommands.ts",
+      "src/server/application/orchestration/runControlCommands.ts",
+      "src/server/application/orchestration/schedulerSteps.ts",
       "src/server/infrastructure/sqlite/orchestrationRepository.ts",
     ]);
     const states = writtenStates(read(path.join(SRC, "application/orchestration/runCommands.ts")));
@@ -597,17 +680,33 @@ describe("MOD-07 source scan", () => {
       "appendRunTransition:cancelled",
       "appendRunTransition:queued",
     ]);
+    for (const file of [STEPS_FILE, CONTROLS_FILE]) {
+      const source = read(file);
+      const calls = writtenStates(source);
+      expect(calls.length, rel(file)).toBeGreaterThan(0);
+      expect(calls.every((call) => call.to === "?"), rel(file)).toBe(true);
+      expect(transitionTargets(source).every((target) => target === "step.to"), rel(file)).toBe(true);
+      expect(namesAny(source, /^(nodeStepsTo|runStepsTo)$/).length, rel(file)).toBeGreaterThan(0);
+    }
+    expect(namesAny(read(CONTROLS_FILE), /^appendNodeTransition$/)).toEqual([]);
   });
 
-  it("names the state `completed` nowhere in the code that writes: 7a cannot reach it, however the word is built", () => {
+  it("a run or node is completed only with the proof of the domain: the controls never pass one, the scheduler passes the one the state machine made", () => {
+    expect(transitionArgumentCounts(read(CONTROLS_FILE)).every((count) => count === 3)).toBe(true);
+    expect(transitionArgumentCounts(read(STEPS_FILE)).every((count) => count === 4)).toBe(true);
+    expect([...new Set(namesAny(read(STEPS_FILE), /^(verifyNodeCompletion|verifyCompletion)$/))].sort()).toEqual(["verifyCompletion", "verifyNodeCompletion"]);
+  });
+
+  it("names the state `completed` nowhere in the code that writes, however the word is built, except the scheduler steps that hold the proof", () => {
     for (const file of files(path.join(SRC, "application/orchestration")).concat(path.join(SRC, "http/orchestration.ts"))) {
+      if (file === STEPS_FILE) continue;
       expect(completedUses(read(file)), rel(file)).toEqual([]);
     }
   });
 
-  it("the proof of completion is made by the domain state machine and by nothing else", () => {
-    const makers = files(SRC).filter((file) => namesAny(read(file), /^verifyCompletion$/).length > 0);
-    expect(makers.map(rel)).toEqual(["src/server/domain/orchestration/stateMachine.ts"]);
+  it("the proof of completion is made by the domain state machine, and asked for by the scheduler steps and nothing else", () => {
+    const makers = files(SRC).filter((file) => namesAny(read(file), /^(verifyCompletion|verifyNodeCompletion)$/).length > 0);
+    expect(makers.map(rel).sort()).toEqual(["src/server/application/orchestration/schedulerSteps.ts", "src/server/domain/orchestration/stateMachine.ts"]);
   });
 
   it("only the domain state machine defines transitions, and only the repository applies them; no entry leaves a terminal state", () => {
@@ -649,6 +748,25 @@ describe("MOD-07 source scan", () => {
     expect(posts).toEqual(["WORKFLOW_PLAN_PATH"]);
   });
 
+  it("no HTTP file reaches the scheduler, the dispatch port or the claim: dispatch has no route and no command", () => {
+    const http = files(path.join(SRC, "http"));
+    expect(http.length).toBeGreaterThan(5);
+    for (const file of http) {
+      expect(namesAny(read(file), /^(runSchedulerStep|RunScheduler|startForRun|createRunDispatch|SessionDispatchPort|insertAttempt|appendAttemptTransition|appendGateChange)$/), rel(file)).toEqual([]);
+    }
+    const commands = files(path.join(SRC, "application/orchestration"));
+    for (const file of commands) {
+      if (file === STEPS_FILE || file === PORTS_FILE) continue;
+      expect(namesAny(read(file), /^(startForRun|insertAttempt|appendAttemptTransition)$/), rel(file)).toEqual([]);
+    }
+  });
+
+  it("the sessions module is the only implementer of the dispatch port and calls nothing of the scheduler", () => {
+    const implementers = files(SRC).filter((file) => namesAny(read(file), /^createRunDispatch$/).length > 0).map(rel).sort();
+    expect(implementers).toEqual(["src/server/application/sessions/runDispatch.ts", "src/server/bootstrap/container.ts"]);
+    expect(namesAny(read(path.join(SRC, "application/sessions/runDispatch.ts")), /^(RunScheduler|runSchedulerStep|createOrchestrationModule)$/)).toEqual([]);
+  });
+
   it("the plan computation is a read: the plan service neither writes SQL nor appends an event", () => {
     const source = read(path.join(SRC, "application/orchestration/planService.ts"));
     expect(namesAny(source, /^(appendEvent|appendOrchestrationEvent|withTransaction|insert[A-Z]\w*|save[A-Z]\w*|enforce)$/)).toEqual([]);
@@ -662,10 +780,12 @@ describe("MOD-07 source scan", () => {
       "archiveWorkflowInputSchema",
       "planRequestSchema",
       "startRunInputSchema",
+      "pauseRunInputSchema",
+      "resumeRunInputSchema",
     ]) {
       const names = inputFieldNames(contract, [schema]);
       expect(names.length, schema).toBeGreaterThan(0);
-      expect(names.filter((name) => BROWSER_FORBIDDEN_FIELD.test(name)), schema).toEqual([]);
+      expect(names.filter((name) => !(TARGETS_A_RUN.has(schema) && name === "runId") && BROWSER_FORBIDDEN_FIELD.test(name)), schema).toEqual([]);
     }
     const start = inputFieldNames(contract, ["startRunInputSchema"]);
     expect(start).toEqual(expect.arrayContaining(["planHash", "confirmed", "concurrencyLimit", "retryPolicy", "agentIds"]));

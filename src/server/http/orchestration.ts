@@ -5,6 +5,7 @@ import {
   RUNS_PATH,
   WORKFLOWS_PATH,
   WORKFLOW_PLAN_PATH,
+  listRunControlsQuerySchema,
   listRunsQuerySchema,
   listWorkflowsQuerySchema,
   ok,
@@ -13,6 +14,7 @@ import {
   workflowIdSchema,
   type ApiResult,
   type PlanPreview,
+  type RunControlList,
   type RunDetail,
   type RunList,
   type RunSnapshot,
@@ -22,6 +24,7 @@ import {
 } from "../../shared/contracts/index.js";
 import {
   computePlan,
+  listControlViews,
   listRunViews,
   listWorkflowViews,
   loadRunDetail,
@@ -128,6 +131,20 @@ export function registerOrchestrationRoutes(app: FastifyInstance, { db }: Orches
       const detail = loadRunDetail(db, id.data);
       if (detail === undefined) return notFound(request, reply, ORCHESTRATION_ERROR_CODES.runNotFound, "Run not found", id.data);
       return ok(detail, detail.run.evidence);
+    },
+  );
+
+  app.get<{ Params: { runId: string } }>(
+    `${RUNS_PATH}/:runId/controls`,
+    (request, reply): ApiResult<RunControlList> | FastifyReply => {
+      reply.header("cache-control", "no-store");
+      const id = runIdSchema.safeParse(request.params.runId);
+      if (!id.success) return invalid(request, reply, id.error.issues);
+      const query = listRunControlsQuerySchema.safeParse(request.query);
+      if (!query.success) return invalid(request, reply, query.error.issues);
+      const run = findRun(db, id.data);
+      if (run === undefined) return notFound(request, reply, ORCHESTRATION_ERROR_CODES.runNotFound, "Run not found", id.data);
+      return ok(listControlViews(db, id.data, query.data), run.evidence);
     },
   );
 

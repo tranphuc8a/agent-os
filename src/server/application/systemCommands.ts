@@ -8,7 +8,7 @@ import {
 import { agentCommands } from "./agents/agentCommands.js";
 import { createCollaborationCommands, type CollaborationCommandDeps } from "./collaboration/collaborationCommands.js";
 import { CommandRegistry, defineCommand } from "./commands.js";
-import { createOrchestrationCommands } from "./orchestration/orchestrationCommands.js";
+import { createOrchestrationCommands, type OrchestrationCommandOptions } from "./orchestration/orchestrationCommands.js";
 import { createApprovalCommands, type ApprovalCommandDeps } from "./permissions/approvalCommands.js";
 import { createDefaultProjectDeps } from "./projects/defaults.js";
 import type { ProjectModuleDeps } from "./projects/ports.js";
@@ -56,6 +56,8 @@ export type DefaultRegistryOptions = {
   approvals?: ApprovalCommandDeps;
   /** MOD-06 service (message and handoff operations). Without it the collaboration.* operations are not registered. */
   collaboration?: CollaborationCommandDeps;
+  /** MOD-07: how pause/resume read the dispatch gate (the real reader by default). */
+  orchestration?: OrchestrationCommandOptions;
 };
 
 export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {}): CommandRegistry {
@@ -68,6 +70,6 @@ export function createDefaultCommandRegistry(options: DefaultRegistryOptions = {
     ...(options.sessions === undefined ? [] : createSessionCommands(options.sessions)),
     ...(options.approvals === undefined ? [] : createApprovalCommands(options.approvals)),
     ...(options.collaboration === undefined ? [] : createCollaborationCommands(options.collaboration)),
-    ...createOrchestrationCommands(),
+    ...createOrchestrationCommands(options.orchestration),
   ]);
 }
