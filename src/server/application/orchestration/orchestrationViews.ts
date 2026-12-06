@@ -1,7 +1,12 @@
 import {
+  RUN_DETAIL_CONTROLS_SHOWN,
   runSnapshotContentSchema,
+  type NodeAttempt,
   type Run,
+  type RunActiveWork,
+  type RunControl,
   type RunDetail,
+  type RunGate,
   type RunNode,
   type RunSnapshot,
   type RunSnapshotContent,
@@ -10,6 +15,7 @@ import {
   type WorkflowDetail,
   type WorkflowVersion,
 } from "../../../shared/contracts/index.js";
+import { effectiveCause } from "../../domain/orchestration/scheduling.js";
 import type { Db } from "../../infrastructure/sqlite/database.js";
 import {
   findRun,
@@ -17,10 +23,16 @@ import {
   findWorkflow,
   findWorkflowVersion,
   lifecycleOf,
+  listControls,
+  listRunAttempts,
   listRunNodes,
   listRunStateRecords,
   listWorkflowVersionSummaries,
+  readGate,
   type NewSnapshot,
+  type StoredAttempt,
+  type StoredControl,
+  type StoredGate,
   type StoredRun,
   type StoredVersion,
   type StoredWorkflow,
@@ -117,27 +129,90 @@ const summaryOf = (snapshot: RunSnapshot): RunSnapshotSummary => ({
   })),
 });
 
+export const toAttempt = (attempt: StoredAttempt): NodeAttempt => ({
+  attemptId: attempt.attemptId,
+  nodeId: attempt.nodeId,
+  attemptNumber: attempt.attemptNumber,
+  retryOfAttemptId: attempt.retryOfAttemptId,
+  sessionId: attempt.sessionId,
+  state: attempt.state,
+  createdAt: attempt.createdAt,
+  updatedAt: attempt.updatedAt,
+  evidence: attempt.evidence,
+});
+
+export const toControl = (control: StoredControl): RunControl => ({
+  controlId: control.controlId,
+  runId: control.runId,
+  operation: control.operation,
+  outcome: control.outcome,
+  ...(control.outcome === "confirmed" ? { gateState: control.operation === "resume" ? "open" : "closed" } : {}),
+  requestedAt: control.requestedAt,
+  updatedAt: control.updatedAt,
+  ...(control.reason === undefined ? {} : { reason: control.reason }),
+  evidence: control.evidence,
+});
+
+export const toGate = (gate: StoredGate): RunGate => ({
+  state: gate.state,
+  ...(gate.since === undefined ? {} : { since: gate.since }),
+  evidence: gate.evidence,
+});
+
 export function loadRunDetail(db: Db, runId: string): RunDetail | undefined {
   const run = findRun(db, runId);
   if (run === undefined) return undefined;
   const snapshot = loadRunSnapshot(db, run.snapshotId);
   if (snapshot === undefined) throw new Error(`run ${runId} has no snapshot`);
   const edges = snapshot.content.dependencyGraph.edges;
-  const nodes: RunNode[] = listRunNodes(db, runId).map((node) => ({
-    nodeId: node.nodeId,
-    runId: node.runId,
-    key: node.nodeKey,
-    position: node.position,
-    title: node.title,
-    taskId: node.taskId,
-    agentId: node.agentId,
-    agentSnapshotId: node.agentSnapshotId,
-    agentRole: node.agentRole,
-    required: node.required,
-    dependsOn: edges.filter((edge) => edge.to === node.nodeKey).map((edge) => edge.from).sort(),
-    state: node.state,
-    updatedAt: node.updatedAt,
-    attempts: [],
-  }));
-  return { run: toRun(run), snapshot: summaryOf(snapshot), nodes, history: listRunStateRecords(db, runId).map((record) => ({ ...record, evidence: [...record.evidence] })) };
+  const attempts = listRunAttempts(db, runId);
+  const gate = readGate(db, runId);
+  const nodes: RunNode[] = listRunNodes(db, runId).map((node) => {
+    const own = attempts.filter((attempt) => attempt.nodeId === node.nodeId);
+    const latest = own[own.length - 1];
+    const cause = effectiveCause({
+      state: node.state,
+      ...(node.cause === undefined ? {} : { cause: node.cause }),
+      ...(latest === undefined ? {} : { attempt: { attemptId: latest.attemptId, attemptNumber: latest.attemptNumber, state: latest.state } }),
+    });
+    return {
+      nodeId: node.nodeId,
+      runId: node.runId,
+      key: node.nodeKey,
+      position: node.position,
+      title: node.title,
+      taskId: node.taskId,
+      agentId: node.agentId,
+      agentSnapshotId: node.agentSnapshotId,
+      agentRole: node.agentRole,
+      required: node.required,
+      dependsOn: edges.filter((edge) => edge.to === node.nodeKey).map((edge) => edge.from).sort(),
+      state: node.state,
+      updatedAt: node.updatedAt,
+      ...(cause === undefined ? {} : { cause }),
+      attempts: own.map(toAttempt),
+      ...(latest === undefined ? {} : { currentAttemptId: latest.attemptId, sessionId: latest.sessionId }),
+    };
+  });
+  const activeWork: RunActiveWork[] = nodes.flatMap((node) =>
+    node.attempts
+      .filter((attempt) => attempt.state === "pending" || attempt.state === "running")
+      .map((attempt) => ({
+        nodeId: node.nodeId,
+        nodeKey: node.key,
+        nodeState: node.state,
+        attemptId: attempt.attemptId,
+        attemptState: attempt.state,
+        sessionId: attempt.sessionId,
+      })),
+  );
+  return {
+    run: toRun(run),
+    snapshot: summaryOf(snapshot),
+    nodes,
+    history: listRunStateRecords(db, runId).map((record) => ({ ...record, evidence: [...record.evidence] })),
+    gate: toGate(gate),
+    controls: listControls(db, runId, { limit: RUN_DETAIL_CONTROLS_SHOWN }).map((control) => toControl(control)),
+    activeWork,
+  };
 }

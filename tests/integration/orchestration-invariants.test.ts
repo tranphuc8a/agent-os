@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import { verifyCompletion, type VerifiedCompletion } from "../../src/server/domain/orchestration/stateMachine.js";
+import { verifyCompletion, verifyNodeCompletion, type VerifiedCompletion } from "../../src/server/domain/orchestration/stateMachine.js";
 import {
   appendNodeTransition,
   appendRunTransition,
@@ -16,7 +16,13 @@ import {
   nextNodeState,
   nextRunState,
   pendingEvidence,
+  endAttempt,
+  rawCompleteNode,
   rawHistoryRow,
+  rawPauseRun,
+  rawRunNode,
+  rawVerifyCriteria,
+  seedAttempt,
   seedRun,
   setupOrchestration,
   snapshotContent,
@@ -62,10 +68,9 @@ describe("a node of an ended run", () => {
     const run = await startRun(env);
     const [first, second] = run.nodes.map((node) => node.nodeId);
     nextRunState(env, run.run.runId, "running");
-    for (const node of [first, second]) {
-      nextNodeState(env, node!, "queued");
-      nextNodeState(env, node!, "running");
-    }
+    const attempts = [first, second].map((node) => rawRunNode(env, node!));
+    endAttempt(env, attempts[0]!.attemptId);
+    rawVerifyCriteria(env, run.nodes[0]!.taskId);
     nextRunState(env, run.run.runId, "cancelled", { source: "user" });
     expect(() => nextNodeState(env, first!, "completed", { evidence: [verified()] })).toThrow(/ended run can only be cancelled or failed/);
     expect(() => nextNodeState(env, first!, "waiting")).toThrow(/ended run can only be cancelled or failed/);
@@ -106,6 +111,7 @@ describe("a state change names a real event and well-formed evidence", () => {
     const env = await open();
     const run = await startRun(env);
     const node = run.nodes[0]!.nodeId;
+    seedAttempt(env, node);
     expect(() => rawHistoryRow(env, "node", node, { to: "queued", eventId: "no-such-event" })).toThrow(/names an event of the journal/);
     expect(() => rawHistoryRow(env, "node", node, { to: "queued", evidence: [1] })).toThrow(/well-formed evidence/);
     expect(() => rawHistoryRow(env, "node", node, { to: "queued", evidence: [{ source: "s", occurredAt: STAMP, status: "x" }] })).toThrow(/well-formed evidence/);
@@ -171,7 +177,8 @@ describe("a task is held by at most one run that has not ended", () => {
     for (const state of ["running", "waiting", "paused", "blocked", "awaiting_approval"] as const) {
       const seeded = seedRun(env);
       nextRunState(env, seeded.runId, "running");
-      if (state !== "running") nextRunState(env, seeded.runId, state);
+      if (state === "paused") rawPauseRun(env, seeded.runId);
+      else if (state !== "running") nextRunState(env, seeded.runId, state);
       expect(listActiveRunIds(dbOf(env)), state).toContain(seeded.runId);
     }
     for (const terminal of ["failed", "cancelled"] as const) {
@@ -181,9 +188,7 @@ describe("a task is held by at most one run that has not ended", () => {
     }
     const done = seedRun(env, { nodeB: { required: false } });
     nextRunState(env, done.runId, "running");
-    nextNodeState(env, done.nodeA, "queued");
-    nextNodeState(env, done.nodeA, "running");
-    nextNodeState(env, done.nodeA, "completed", { evidence: [verified()] });
+    rawCompleteNode(env, done.nodeA);
     nextRunState(env, done.runId, "completed", { evidence: [verified()] });
     expect(listActiveRunIds(dbOf(env))).not.toContain(done.runId);
   });
@@ -248,13 +253,19 @@ describe("appendRunTransition and appendNodeTransition apply the state machine b
     if (!right.ok) throw new Error("fixture");
     expect(step(env, "completed", right.proof)).toThrow(/every required node completed/);
     for (const node of run.nodes) {
+      const { attemptId } = seedAttempt(env, node.nodeId);
       for (const to of ["queued", "running"] as const) {
         appendNodeTransition(dbOf(env), node.nodeId, { to, source: "scheduler", evidence: [verified()], eventId: journalEvent(env), correlationId: randomUUID(), occurredAt: STAMP });
       }
-      expect(() =>
-        appendNodeTransition(dbOf(env), node.nodeId, { to: "completed", source: "runtime", evidence: [pendingEvidence()], eventId: journalEvent(env), correlationId: randomUUID(), occurredAt: STAMP }),
-      ).toThrow(/completed needs verified evidence/);
-      appendNodeTransition(dbOf(env), node.nodeId, { to: "completed", source: "runtime", evidence: [verified()], eventId: journalEvent(env), correlationId: randomUUID(), occurredAt: STAMP });
+      endAttempt(env, attemptId);
+      rawVerifyCriteria(env, node.taskId);
+      const proof = verifyNodeCompletion({ attemptState: "completed", acceptanceVerified: true, acceptanceEvidence: [verified()] });
+      if (!proof.ok) throw new Error("fixture");
+      const complete = (evidence: ReturnType<typeof verified>[], completion?: typeof proof.proof) => () =>
+        appendNodeTransition(dbOf(env), node.nodeId, { to: "completed", source: "runtime", evidence, eventId: journalEvent(env), correlationId: randomUUID(), occurredAt: STAMP }, completion);
+      expect(complete([pendingEvidence()], proof.proof)).toThrow(/completed needs verified evidence/);
+      expect(complete([verified()])).toThrow(/needs verified completion of the node/);
+      complete([verified()], proof.proof)();
     }
     step(env, "completed", right.proof)();
     expect(findRun(dbOf(env), run.run.runId)?.status).toBe("completed");

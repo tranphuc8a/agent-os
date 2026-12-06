@@ -31,7 +31,16 @@ import {
   nextNodeState,
   nextRunState,
   pendingEvidence,
+  endAttempt,
+  rawCompleteNode,
+  rawConfirmedControl,
+  rawFinishNode,
+  rawPauseRun,
+  rawRunNode,
+  rawVerifyCriteria,
+  seedAttempt,
   seedRun,
+  seedSession,
   setupOrchestration,
   verified,
   type OrchEnv,
@@ -350,25 +359,28 @@ describe("snapshots, runs and nodes", () => {
     ).toThrow(/before its first state/);
   });
 
-  it("node_attempts links retries to the previous attempt of the same node and is unused by 7a", async () => {
+  it("node_attempts: one dispatch per attempt, a retry links to the previous attempt of the same node, nothing is edited", async () => {
     const env = await open();
     const run = seedRun(env);
     const db = dbOf(env);
-    const attempt = (nodeId: string, n: number, retryOf: string | null) =>
+    const attempt = (nodeId: string, n: number, retryOf: string | null, sessionId: string = seedSession(env, nodeId)) =>
       db
         .prepare(
-          "INSERT INTO node_attempts (attempt_id, node_id, attempt_number, retry_of_attempt_id, created_at) VALUES (?, ?, ?, ?, ?)",
+          "INSERT INTO node_attempts (attempt_id, node_id, attempt_number, retry_of_attempt_id, session_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
         )
-        .run(randomUUID(), nodeId, n, retryOf, STAMP);
+        .run(randomUUID(), nodeId, n, retryOf, sessionId, STAMP);
     expect(db.prepare("SELECT COUNT(*) AS n FROM node_attempts").get()).toEqual({ n: 0 });
-    const first = randomUUID();
-    db.prepare("INSERT INTO node_attempts (attempt_id, node_id, attempt_number, created_at) VALUES (?, ?, 1, ?)").run(first, run.nodeA, STAMP);
+    const first = seedAttempt(env, run.nodeA);
     expect(() => attempt(run.nodeA, 2, null)).toThrow(/CHECK/);
-    expect(() => attempt(run.nodeA, 1, first)).toThrow(/CHECK|previous attempt/);
-    expect(() => attempt(run.nodeA, 3, first)).toThrow(/previous attempt/);
-    expect(() => attempt(run.nodeB, 2, first)).toThrow(/previous attempt/);
-    expect(() => attempt(run.nodeA, 2, first)).not.toThrow();
+    expect(() => attempt(run.nodeA, 1, first.attemptId)).toThrow(/CHECK|previous attempt/);
+    expect(() => attempt(run.nodeA, 3, first.attemptId)).toThrow(/previous attempt/);
+    expect(() => attempt(run.nodeB, 2, first.attemptId)).toThrow(/previous attempt/);
+    expect(() => attempt(run.nodeA, 2, first.attemptId)).toThrow(/UNIQUE constraint failed: active_run_attempts.node_id/);
+    endAttempt(env, first.attemptId, "failed");
+    expect(() => attempt(run.nodeA, 2, first.attemptId, first.sessionId)).toThrow(/UNIQUE constraint failed: node_attempts.session_id/);
+    expect(() => attempt(run.nodeA, 2, first.attemptId)).not.toThrow();
     expect(() => db.exec("DELETE FROM node_attempts")).toThrow(/rejected/);
+    expect(() => db.exec("UPDATE node_attempts SET session_id = session_id")).toThrow(/rejected/);
   });
 
   it("reads a run with its derived state, its nodes in order, and lists with a cursor and a state filter", async () => {
@@ -395,6 +407,7 @@ describe("snapshots, runs and nodes", () => {
       [1, null, "queued"],
       [2, "queued", "running"],
     ]);
+    seedAttempt(env, first.nodeA);
     nextNodeState(env, first.nodeA, "queued");
     expect(listRunNodes(db, first.runId)[0]?.state).toBe("queued");
   });
@@ -444,6 +457,7 @@ describe("state history chain", () => {
     const env = await open();
     const { runId, nodeA } = seedRun(env);
     const db = dbOf(env);
+    seedAttempt(env, nodeA);
     const raw = (step: number, from: string | null, to: string) =>
       db
         .prepare(
@@ -495,12 +509,17 @@ describe("state history chain", () => {
 describe("transition pairs agree with the TypeScript tables", () => {
   function reachRun(env: OrchEnv, runId: string, target: RunState): void {
     const path = shortestPath(RUN_TRANSITIONS, "queued", target);
-    for (const step of path) nextRunState(env, runId, step);
+    for (const step of path) {
+      if (step === "paused") rawPauseRun(env, runId);
+      else nextRunState(env, runId, step);
+    }
   }
 
-  function reachNode(env: OrchEnv, nodeId: string, target: NodeState): void {
+  function reachNode(env: OrchEnv, nodeId: string, target: NodeState): string {
+    const { attemptId } = seedAttempt(env, nodeId);
     const path = shortestPath(NODE_TRANSITIONS, "pending", target);
     for (const step of path) nextNodeState(env, nodeId, step, { evidence: step === "completed" ? [verified()] : [pendingEvidence()] });
+    return attemptId;
   }
 
   it("every run (from, to) pair other than completed is accepted by SQL exactly when the TS table allows it", async () => {
@@ -515,6 +534,8 @@ describe("transition pairs agree with the TypeScript tables", () => {
         const allowed = RUN_TRANSITIONS[from].includes(to);
         let outcome: "accepted" | "rejected" = "accepted";
         try {
+          if (to === "paused") rawConfirmedControl(env, runId, "pause");
+          if (from === "paused" && to === "running") rawConfirmedControl(env, runId, "resume");
           nextRunState(env, runId, to);
         } catch {
           outcome = "rejected";
@@ -534,10 +555,14 @@ describe("transition pairs agree with the TypeScript tables", () => {
     for (const from of NODE_STATES.filter((s) => s !== "completed")) {
       for (const to of NODE_STATES) {
         const { nodeA } = seedRun(env);
-        reachNode(env, nodeA, from);
+        const attemptId = reachNode(env, nodeA, from);
         const allowed = NODE_TRANSITIONS[from].includes(to);
         let outcome: "accepted" | "rejected" = "accepted";
         try {
+          if (to === "completed") {
+            endAttempt(env, attemptId);
+            rawVerifyCriteria(env, taskOfNode(env, nodeA));
+          }
           nextNodeState(env, nodeA, to, { evidence: [verified()] });
         } catch {
           outcome = "rejected";
@@ -565,8 +590,9 @@ describe("completion needs verified evidence", () => {
   it("a node completes only with at least one verified evidence item", async () => {
     const env = await open();
     const { nodeA } = seedRun(env);
-    nextNodeState(env, nodeA, "queued");
-    nextNodeState(env, nodeA, "running");
+    const { attemptId } = rawRunNode(env, nodeA);
+    endAttempt(env, attemptId);
+    rawVerifyCriteria(env, taskOfNode(env, nodeA));
     expect(() => nextNodeState(env, nodeA, "completed", { evidence: [pendingEvidence()] })).toThrow(/verified evidence/);
     expect(() =>
       nextNodeState(env, nodeA, "completed", { evidence: [{ source: "s", occurredAt: STAMP, status: "unknown" }] }),
@@ -584,11 +610,8 @@ describe("completion needs verified evidence", () => {
     const run = seedRun(env);
     nextRunState(env, run.runId, "running");
     expect(() => nextRunState(env, run.runId, "completed", { evidence: [verified()] })).toThrow(/every required node completed/);
-    for (const node of [run.nodeA, run.nodeB]) {
-      nextNodeState(env, node, "queued");
-      nextNodeState(env, node, "running");
-    }
-    nextNodeState(env, run.nodeA, "completed", { evidence: [verified()] });
+    const attempts = [run.nodeA, run.nodeB].map((node) => rawRunNode(env, node));
+    rawFinishNode(env, run.nodeA, attempts[0]!.attemptId);
     expect(() => nextRunState(env, run.runId, "completed", { evidence: [verified()] })).toThrow(/every required node completed/);
     nextNodeState(env, run.nodeB, "failed");
     expect(() => nextRunState(env, run.runId, "completed", { evidence: [verified()] })).toThrow(/every required node completed/);
@@ -596,11 +619,7 @@ describe("completion needs verified evidence", () => {
 
     const good = seedRun(env);
     nextRunState(env, good.runId, "running");
-    for (const node of [good.nodeA, good.nodeB]) {
-      nextNodeState(env, node, "queued");
-      nextNodeState(env, node, "running");
-      nextNodeState(env, node, "completed", { evidence: [verified()] });
-    }
+    for (const node of [good.nodeA, good.nodeB]) rawCompleteNode(env, node);
     expect(() => nextRunState(env, good.runId, "completed", { evidence: [pendingEvidence()] })).toThrow(/verified evidence/);
     nextRunState(env, good.runId, "completed", { evidence: [verified()] });
     expect(findRun(dbOf(env), good.runId)?.status).toBe("completed");
@@ -610,13 +629,15 @@ describe("completion needs verified evidence", () => {
     const env = await open();
     const run = seedRun(env, { nodeB: { required: false } });
     nextRunState(env, run.runId, "running");
-    nextNodeState(env, run.nodeA, "queued");
-    nextNodeState(env, run.nodeA, "running");
-    nextNodeState(env, run.nodeA, "completed", { evidence: [verified()] });
+    rawCompleteNode(env, run.nodeA);
     nextRunState(env, run.runId, "completed", { evidence: [verified()] });
     expect(findRun(dbOf(env), run.runId)?.status).toBe("completed");
   });
 });
+
+function taskOfNode(env: OrchEnv, nodeId: string): string {
+  return (dbOf(env).prepare("SELECT task_id FROM run_nodes WHERE node_id = ?").get(nodeId) as { task_id: string }).task_id;
+}
 
 function seedRunIdOf(env: OrchEnv, nodeId: string): string {
   return (dbOf(env).prepare("SELECT run_id FROM run_nodes WHERE node_id = ?").get(nodeId) as { run_id: string }).run_id;
