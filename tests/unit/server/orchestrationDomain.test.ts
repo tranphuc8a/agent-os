@@ -25,6 +25,7 @@ import {
   NODE_TRANSITIONS,
   RUN_TRANSITIONS,
   verifyCompletion,
+  verifyNodeCompletion,
   type CompletionFacts,
 } from "../../../src/server/domain/orchestration/stateMachine.js";
 
@@ -210,7 +211,10 @@ describe("run state machine", () => {
       for (const to of NODE_STATES) expect(checkNodeTransition({ from, to, source: "scheduler", evidence: [evidence()] }).ok).toBe(false);
     }
     expect(checkNodeTransition({ from: "running", to: "completed", source: "runtime", evidence: [evidence("pending")] }).ok).toBe(false);
-    expect(checkNodeTransition({ from: "running", to: "completed", source: "runtime", evidence: [evidence()] }).ok).toBe(true);
+    const completion = verifyNodeCompletion({ attemptState: "completed", acceptanceVerified: true, acceptanceEvidence: [evidence()] });
+    if (!completion.ok) throw new Error("fixture");
+    expect(checkNodeTransition({ from: "running", to: "completed", source: "runtime", evidence: [evidence()] }).ok).toBe(false);
+    expect(checkNodeTransition({ from: "running", to: "completed", source: "runtime", evidence: [evidence()] }, completion.proof).ok).toBe(true);
     expect(checkNodeTransition({ from: "pending", to: "running", source: "scheduler", evidence: [evidence()] }).ok).toBe(false);
     expect(NODE_TRANSITIONS.pending).toEqual(["queued", "cancelled", "blocked"]);
   });

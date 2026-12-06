@@ -12,6 +12,7 @@ import {
   nextRunState,
   planRequestOf,
   previewOf,
+  rawPauseRun,
   setupOrchestration,
   startPayload,
   type OrchEnv,
@@ -247,7 +248,7 @@ describe("workflow.run.cancel (a run that has not started)", () => {
     for (const state of ["running", "paused"] as const) {
       const live = dataOf<RunDetail>((await start(payload)).body);
       nextRunState(env, live.run.runId, "running");
-      if (state === "paused") nextRunState(env, live.run.runId, "paused");
+      if (state === "paused") rawPauseRun(env, live.run.runId);
       const before = { history: rows("run_state_history"), nodeHistory: rows("run_node_state_history"), events: env.h.container.journal.latestSeq() };
       const res = await cancel({ runId: live.run.runId });
       expect([res.status, codeOf(res.body)], state).toEqual([409, "RUN_NOT_CANCELLABLE"]);

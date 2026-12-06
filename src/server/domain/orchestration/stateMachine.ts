@@ -2,8 +2,12 @@ import {
   NODE_TERMINAL_STATES,
   RUN_STATE_SOURCES,
   RUN_TERMINAL_STATES,
+  type AttemptState,
+  type DispatchGateState,
   type EvidenceRef,
   type NodeState,
+  type RunControlOperation,
+  type RunControlOutcomeState,
   type RunState,
   type RunStateSource,
 } from "../../../shared/contracts/index.js";
@@ -121,8 +125,39 @@ export function checkRunTransition(
   return { ok: true };
 }
 
+declare const nodeCompletionBrand: unique symbol;
+
+/**
+ * Proof that a NODE may be recorded as completed: its latest attempt ended without error AND its task's required
+ * acceptance criteria are verified by owner evidence. Only `verifyNodeCompletion` makes one.
+ */
+export type VerifiedNodeCompletion = { readonly [nodeCompletionBrand]: true; readonly evidence: readonly EvidenceRef[] };
+
+export type NodeCompletionFacts = {
+  /** State of the node's latest attempt; absent when the node never had one. */
+  attemptState: AttemptState | undefined;
+  /** MOD-04's verdict on the task's required acceptance criteria. */
+  acceptanceVerified: boolean;
+  /** The owner evidence behind that verdict. */
+  acceptanceEvidence: readonly EvidenceRef[];
+};
+
+export type NodeCompletionVerdict = { ok: true; proof: VerifiedNodeCompletion } | { ok: false; missing: string };
+
+export function verifyNodeCompletion(facts: NodeCompletionFacts): NodeCompletionVerdict {
+  if (facts.attemptState !== "completed") {
+    return { ok: false, missing: `the latest attempt is ${facts.attemptState ?? "absent"}, not completed` };
+  }
+  if (!facts.acceptanceVerified) return { ok: false, missing: "the acceptance criteria of the task are not verified" };
+  if (!facts.acceptanceEvidence.some((item) => item.status === "verified")) {
+    return { ok: false, missing: "there is no verified acceptance evidence" };
+  }
+  return { ok: true, proof: { evidence: facts.acceptanceEvidence } as unknown as VerifiedNodeCompletion };
+}
+
 export function checkNodeTransition(
   transition: { from: NodeState | null; to: NodeState; source: RunStateSource; evidence: readonly EvidenceRef[] },
+  completion?: VerifiedNodeCompletion,
 ): TransitionVerdict {
   const { from, to, source, evidence } = transition;
   const common = commonChecks(source, evidence);
@@ -133,5 +168,102 @@ export function checkNodeTransition(
   if (to === "completed" && !evidence.some((item) => item.status === "verified")) {
     return { ok: false, reason: "completed needs verified evidence" };
   }
+  if (to === "completed" && completion === undefined) {
+    return { ok: false, reason: "completed needs verified completion of the node" };
+  }
   return { ok: true };
+}
+
+/** An attempt: created `pending` with its session, `running` while the session lives, then one of three ends. */
+export const ATTEMPT_TRANSITIONS: Readonly<Record<AttemptState, readonly AttemptState[]>> = {
+  pending: ["running", "completed", "failed", "cancelled"],
+  running: ["completed", "failed", "cancelled"],
+  completed: [],
+  failed: [],
+  cancelled: [],
+};
+
+export const isTerminalAttemptState = (state: AttemptState): boolean => ATTEMPT_TRANSITIONS[state].length === 0;
+
+export function checkAttemptTransition(transition: {
+  from: AttemptState | null;
+  to: AttemptState;
+  source: RunStateSource;
+  evidence: readonly EvidenceRef[];
+}): TransitionVerdict {
+  const { from, to, source, evidence } = transition;
+  const common = commonChecks(source, evidence);
+  if (common !== undefined) return { ok: false, reason: common };
+  if (from === null) {
+    return to === "pending" && source === "scheduler"
+      ? { ok: true }
+      : { ok: false, reason: "an attempt is created pending, by the scheduler" };
+  }
+  if (isTerminalAttemptState(from)) return { ok: false, reason: `a ${from} attempt never changes state` };
+  if (!ATTEMPT_TRANSITIONS[from].includes(to)) return { ok: false, reason: `${from} -> ${to} is not an allowed attempt transition` };
+  if (to === "completed" && !evidence.some((item) => item.status === "verified")) {
+    return { ok: false, reason: "completed needs verified evidence that the session ended" };
+  }
+  return { ok: true };
+}
+
+/**
+ * The shortest way from one state to another along a transition table, as the states to enter in order (`[]` when
+ * `from` is `to`, `undefined` when there is no way). The tables are the contract: where the target is reachable only
+ * through another state (a `waiting` node reaches `completed` only through `running`), the intermediate state is
+ * written too, each step with its own evidence.
+ */
+function pathBetween<S extends string>(table: Readonly<Record<S, readonly S[]>>, from: S, to: S): S[] | undefined {
+  if (from === to) return [];
+  const previous = new Map<S, S>();
+  const queue: S[] = [from];
+  const seen = new Set<S>([from]);
+  while (queue.length > 0) {
+    const current = queue.shift() as S;
+    for (const next of table[current]) {
+      if (seen.has(next)) continue;
+      seen.add(next);
+      previous.set(next, current);
+      if (next === to) {
+        const path: S[] = [];
+        for (let cursor: S | undefined = to; cursor !== undefined && cursor !== from; cursor = previous.get(cursor)) path.unshift(cursor);
+        return path;
+      }
+      queue.push(next);
+    }
+  }
+  return undefined;
+}
+
+export const nodePath = (from: NodeState, to: NodeState): NodeState[] | undefined => pathBetween(NODE_TRANSITIONS, from, to);
+
+export const runPath = (from: RunState, to: RunState): RunState[] | undefined => pathBetween(RUN_TRANSITIONS, from, to);
+
+/** Controls: `pending` when asked, then exactly one verdict; `unknown` may still become `confirmed` or `rejected`. */
+export const CONTROL_OUTCOME_TRANSITIONS: Readonly<Record<RunControlOutcomeState, readonly RunControlOutcomeState[]>> = {
+  pending: ["confirmed", "unknown", "rejected"],
+  unknown: ["confirmed", "rejected"],
+  confirmed: [],
+  rejected: [],
+};
+
+export const isAllowedControlOutcome = (from: RunControlOutcomeState, to: RunControlOutcomeState): boolean =>
+  CONTROL_OUTCOME_TRANSITIONS[from].includes(to);
+
+/** The gate state an operation, once confirmed, has evidenced. */
+export const GATE_STATE_OF_OPERATION: Readonly<Record<RunControlOperation, DispatchGateState>> = {
+  pause: "closed",
+  stop: "closed",
+  resume: "open",
+};
+
+export type GateObservation = { state: DispatchGateState } | "unknown";
+
+/**
+ * The verdict on a pause/resume: `confirmed` ONLY when the dispatch gate was observed in the state the operation asks
+ * for; a gate that cannot be read leaves the control `unknown` (never `confirmed`), and a gate observed in the other
+ * state `unknown` too (the scheduler is not in the state the user asked for, which is not a refusal either).
+ */
+export function decideControlOutcome(operation: RunControlOperation, observed: GateObservation): "confirmed" | "unknown" {
+  return observed !== "unknown" && observed.state === GATE_STATE_OF_OPERATION[operation] ? "confirmed" : "unknown";
 }

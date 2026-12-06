@@ -14,6 +14,8 @@ export const WORKFLOW_UPDATE = "workflow.update";
 export const WORKFLOW_ARCHIVE = "workflow.archive";
 export const WORKFLOW_RUN_START = "workflow.run.start";
 export const WORKFLOW_RUN_CANCEL = "workflow.run.cancel";
+export const WORKFLOW_RUN_PAUSE = "workflow.run.pause";
+export const WORKFLOW_RUN_RESUME = "workflow.run.resume";
 /** Name of the read-only plan computation (`POST WORKFLOW_PLAN_PATH`); it is not a command and stores nothing. */
 export const WORKFLOW_RUN_PLAN = "workflow.run.plan";
 
@@ -47,6 +49,10 @@ export const RUN_GOAL_MAX_LENGTH = 2000;
 export const ORCHESTRATION_LIST_DEFAULT_LIMIT = 50;
 export const ORCHESTRATION_LIST_MAX_LIMIT = 200;
 export const RUN_REASON_MAX_LENGTH = 500;
+/** The safety sweep of the scheduler: it also wakes on events, so this only catches what no event announced. */
+export const ORCHESTRATION_SCHEDULER_SWEEP_INTERVAL_MS = 5_000;
+/** Controls shown inline in a run's detail (newest first); `GET /api/runs/:id/controls` pages through all of them. */
+export const RUN_DETAIL_CONTROLS_SHOWN = 20;
 
 /** Run states (docs/spec.md §8.1, contracts.md); codes use snake_case like the other enums. */
 export const RUN_STATES = [
@@ -82,6 +88,11 @@ export const nodeStateSchema = z.enum(NODE_STATES);
 export type NodeState = z.infer<typeof nodeStateSchema>;
 export const NODE_TERMINAL_STATES: readonly NodeState[] = ["completed", "failed", "cancelled"];
 
+/**
+ * An attempt is one dispatch of a node: `pending` while its session is being created, `running` while the session
+ * lives, `completed` when the session ended without error (NOT a verdict on the node: that needs acceptance
+ * evidence), `failed` and `cancelled` as the session reported.
+ */
 export const ATTEMPT_STATES = ["pending", "running", "completed", "failed", "cancelled"] as const;
 export const attemptStateSchema = z.enum(ATTEMPT_STATES);
 export type AttemptState = z.infer<typeof attemptStateSchema>;
@@ -105,6 +116,12 @@ export const ORCHESTRATION_EVENT_TYPES = {
   workflowArchived: "WorkflowArchived",
   runStarted: "RunStarted",
   runCancelled: "RunCancelled",
+  runStateChanged: "RunStateChanged",
+  nodeStateChanged: "NodeStateChanged",
+  attemptDispatched: "AttemptDispatched",
+  attemptStateChanged: "AttemptStateChanged",
+  runControlRecorded: "RunControlRecorded",
+  runGateChanged: "RunDispatchGateChanged",
 } as const;
 
 export const ORCHESTRATION_ERROR_CODES = {
@@ -125,6 +142,8 @@ export const ORCHESTRATION_ERROR_CODES = {
   planNotStartable: "PLAN_NOT_STARTABLE",
   taskAlreadyActive: "RUN_TASK_ALREADY_ACTIVE",
   notCancellable: "RUN_NOT_CANCELLABLE",
+  notPausable: "RUN_NOT_PAUSABLE",
+  notResumable: "RUN_NOT_RESUMABLE",
 } as const;
 export type OrchestrationErrorCode = (typeof ORCHESTRATION_ERROR_CODES)[keyof typeof ORCHESTRATION_ERROR_CODES];
 
@@ -308,6 +327,22 @@ export const cancelRunInputSchema = z.strictObject({
     .optional(),
 });
 export type CancelRunInput = z.infer<typeof cancelRunInputSchema>;
+
+const controlReasonSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(RUN_REASON_MAX_LENGTH)
+  .refine(noControls, { message: "reason contains control characters" });
+
+/**
+ * `workflow.run.pause` / `workflow.run.resume`: scheduler-level control (WO-009). Only the run and an optional reason
+ * come from the browser; the control id, the dispatch gate and the outcome are the server's.
+ */
+export const pauseRunInputSchema = z.strictObject({ runId: runIdSchema, reason: controlReasonSchema.optional() });
+export type PauseRunInput = z.infer<typeof pauseRunInputSchema>;
+export const resumeRunInputSchema = z.strictObject({ runId: runIdSchema, reason: controlReasonSchema.optional() });
+export type ResumeRunInput = z.infer<typeof resumeRunInputSchema>;
 
 /**
  * A blocker refuses the start (PLAN_NOT_STARTABLE). The baseline a run cannot do without is a blocker: a workspace
@@ -553,15 +588,56 @@ export const runSchema = z.object({
 });
 export type Run = z.infer<typeof runSchema>;
 
-/** The declared shape of an attempt; 7a never creates one (7b does, with its own state storage). */
+/**
+ * Why a node is in a state that needs an explanation (blocked, waiting). Ids and codes only, never free text:
+ * `nodeKey`/`taskId` name the prerequisite or the task concerned, `code` is a stable code (MOD-09's or ours).
+ */
+export const NODE_CAUSE_KINDS = [
+  "prerequisite_failed",
+  "prerequisite_blocked",
+  "prerequisite_cancelled",
+  "external_prerequisite",
+  "dispatch_refused",
+  "approval_pending",
+  "attempt_failed",
+  "attempt_cancelled",
+  "session_waiting_input",
+  "awaiting_acceptance_evidence",
+  "not_needed",
+  "bridge",
+] as const;
+export const nodeCauseSchema = z.strictObject({
+  kind: z.enum(NODE_CAUSE_KINDS),
+  nodeKey: nodeKeySchema.optional(),
+  taskId: z.uuid().optional(),
+  attemptNumber: z.number().int().min(1).optional(),
+  code: z.string().min(1).max(64).optional(),
+  approvalId: z.uuid().optional(),
+  /** For `bridge`: the intermediate state the transition table forces between two states. */
+  via: nodeStateSchema.optional(),
+});
+export type NodeCause = z.infer<typeof nodeCauseSchema>;
+
+export const RUN_CAUSE_KINDS = ["bridge", "no_progress_possible", "work_available", "completed_required_nodes"] as const;
+export const runCauseSchema = z.strictObject({
+  kind: z.enum(RUN_CAUSE_KINDS),
+  via: runStateSchema.optional(),
+});
+export type RunCause = z.infer<typeof runCauseSchema>;
+
 export const nodeAttemptSchema = z.object({
   attemptId: z.uuid(),
   nodeId: z.uuid(),
   attemptNumber: z.number().int().min(1),
   retryOfAttemptId: z.uuid().nullable(),
-  sessionId: z.string().nullable(),
+  /** The one session this attempt started (a session belongs to exactly one attempt). */
+  sessionId: z.uuid(),
   state: attemptStateSchema,
   createdAt: z.iso.datetime(),
+  /** When the attempt entered its current state. */
+  updatedAt: z.iso.datetime(),
+  /** Evidence of the transition into the current state. */
+  evidence: z.array(evidenceRefSchema),
 });
 export type NodeAttempt = z.infer<typeof nodeAttemptSchema>;
 
@@ -579,7 +655,12 @@ export const runNodeSchema = z.object({
   dependsOn: z.array(nodeKeySchema),
   state: nodeStateSchema,
   updatedAt: z.iso.datetime(),
+  /** Why the node is blocked or waiting, as recorded with the transition into its state. */
+  cause: nodeCauseSchema.optional(),
   attempts: z.array(nodeAttemptSchema),
+  /** The latest attempt, and the session it started. */
+  currentAttemptId: z.uuid().optional(),
+  sessionId: z.uuid().optional(),
 });
 export type RunNode = z.infer<typeof runNodeSchema>;
 
@@ -590,18 +671,76 @@ export const runStateRecordSchema = z.object({
   source: runStateSourceSchema,
   evidence: z.array(evidenceRefSchema).min(1),
   reason: z.string().optional(),
+  cause: runCauseSchema.optional(),
   eventId: z.string().min(1),
   occurredAt: z.iso.datetime(),
 });
 export type RunStateRecord = z.infer<typeof runStateRecordSchema>;
+
+/** Scheduler-level controls (design RunControlOutcome). `stop` is declared for 7b-2; 7b-1 only writes pause and resume. */
+export const RUN_CONTROL_OPERATIONS = ["pause", "resume", "stop"] as const;
+export const runControlOperationSchema = z.enum(RUN_CONTROL_OPERATIONS);
+export type RunControlOperation = z.infer<typeof runControlOperationSchema>;
+export const RUN_CONTROL_OUTCOMES = ["pending", "confirmed", "unknown", "rejected"] as const;
+export const runControlOutcomeSchema = z.enum(RUN_CONTROL_OUTCOMES);
+export type RunControlOutcomeState = z.infer<typeof runControlOutcomeSchema>;
+export const DISPATCH_GATE_STATES = ["open", "closed"] as const;
+export const dispatchGateStateSchema = z.enum(DISPATCH_GATE_STATES);
+export type DispatchGateState = z.infer<typeof dispatchGateStateSchema>;
+
+export const runControlSchema = z.object({
+  controlId: z.uuid(),
+  runId: runIdSchema,
+  operation: runControlOperationSchema,
+  /** `confirmed` only after the dispatch gate was evidenced in the state the operation asks for. */
+  outcome: runControlOutcomeSchema,
+  /** The state of the gate this control evidenced; absent while the outcome is not `confirmed`. */
+  gateState: dispatchGateStateSchema.optional(),
+  requestedAt: z.iso.datetime(),
+  updatedAt: z.iso.datetime(),
+  reason: z.string().optional(),
+  evidence: z.array(evidenceRefSchema),
+});
+export type RunControl = z.infer<typeof runControlSchema>;
+
+export const runGateSchema = z.object({
+  /** Derived from the last row of the gate history; `open` when the gate was never closed. */
+  state: dispatchGateStateSchema,
+  /** When the current state was evidenced; absent when the gate was never closed. */
+  since: z.iso.datetime().optional(),
+  evidence: z.array(evidenceRefSchema),
+});
+export type RunGate = z.infer<typeof runGateSchema>;
+
+/** A node whose session may still be running: shown apart from the run's own state (a paused run still has them). */
+export const runActiveWorkSchema = z.object({
+  nodeId: z.uuid(),
+  nodeKey: nodeKeySchema,
+  nodeState: nodeStateSchema,
+  attemptId: z.uuid(),
+  attemptState: attemptStateSchema,
+  sessionId: z.uuid(),
+});
+export type RunActiveWork = z.infer<typeof runActiveWorkSchema>;
 
 export const runDetailSchema = z.object({
   run: runSchema,
   snapshot: runSnapshotSummarySchema,
   nodes: z.array(runNodeSchema),
   history: z.array(runStateRecordSchema),
+  gate: runGateSchema,
+  /** The latest controls, newest first (see RUN_DETAIL_CONTROLS_SHOWN); the rest is paged at `/controls`. */
+  controls: z.array(runControlSchema),
+  activeWork: z.array(runActiveWorkSchema),
 });
 export type RunDetail = z.infer<typeof runDetailSchema>;
+
+/** What `workflow.run.pause` / `workflow.run.resume` answer. */
+export const runControlResultSchema = z.object({ control: runControlSchema, run: runSchema, gate: runGateSchema });
+export type RunControlResult = z.infer<typeof runControlResultSchema>;
+
+export const runControlListSchema = z.object({ controls: z.array(runControlSchema), nextCursor: z.string().optional() });
+export type RunControlList = z.infer<typeof runControlListSchema>;
 
 export const runListSchema = z.object({ runs: z.array(runSchema), nextCursor: z.string().optional() });
 export type RunList = z.infer<typeof runListSchema>;
@@ -629,3 +768,6 @@ export const listRunsQuerySchema = z.strictObject({
   cursor: cursorSchema.optional(),
 });
 export type ListRunsQuery = z.infer<typeof listRunsQuerySchema>;
+
+export const listRunControlsQuerySchema = z.strictObject({ limit: limitSchema.optional(), cursor: cursorSchema.optional() });
+export type ListRunControlsQuery = z.infer<typeof listRunControlsQuerySchema>;

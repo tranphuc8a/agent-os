@@ -1186,4 +1186,366 @@ CREATE TRIGGER run_node_state_history_no_delete BEFORE DELETE ON run_node_state_
 BEGIN SELECT RAISE(ABORT, 'run_node_state_history is append-only: DELETE rejected'); END;
 `,
   },
+  {
+    version: 13,
+    name: "orchestration_scheduler_attempts_gates_controls",
+    // MOD-07 step 7b-1 (the scheduler core). Migration 12 is not touched; this one adds what the scheduler needs and
+    // tightens what it may write, again with nothing a statement could overwrite: attempts, the dispatch gate and the
+    // controls are append-only chains whose current value is the LAST row.
+    // - node_attempts (declared in 12, written here for the first time): an attempt is ONE dispatch, so it must name
+    //   the session it started (session_id is NULL-checked by a trigger because the column exists since 12 and cannot
+    //   gain NOT NULL), a session belongs to at most one attempt (unique index), and that session must carry the run
+    //   id, task, agent and agent snapshot of the node. node_attempt_state_history chains pending -> running ->
+    //   completed|failed|cancelled like the other histories. active_run_attempts (kept by triggers, like
+    //   active_run_tasks) holds the attempts that are pending or running: UNIQUE(node_id) is the database's "one live
+    //   attempt per node", and a BEFORE INSERT trigger on node_attempts refuses an attempt beyond the run's confirmed
+    //   concurrency limit, for a run that is not queued/running, with the gate closed, or for a node that ended.
+    // - run_dispatch_gate_history: the dispatch gate is the last row (no row = never closed = open, evidenced by the
+    //   run's confirmation). Each row names the control that caused it. run_controls (requests, immutable) and
+    //   run_control_outcomes (pending -> confirmed|unknown|rejected, unknown -> confirmed|rejected): `confirmed`
+    //   needs the gate row of that control in the state the operation asks for, and a run is `paused` only after a
+    //   confirmed pause (and resumes only after a confirmed resume).
+    // - node states: a node enters `queued` only for a live run (queued/running) with the gate open and an active
+    //   attempt; `running` needs an active attempt, except the step a `waiting` node whose attempt completed takes on
+    //   its way to `completed` (the table has no waiting -> completed); `completed` needs that completed attempt AND
+    //   every required acceptance criterion of the task verified (at least one exists), read from MOD-04's own table.
+    // - cause_json (nullable object) is added to both state histories: why a node is blocked, why a step is a bridge.
+    sql: `
+ALTER TABLE run_node_state_history ADD COLUMN cause_json TEXT NULL CHECK (cause_json IS NULL OR (json_valid(cause_json) AND json_type(cause_json) = 'object'));
+ALTER TABLE run_state_history ADD COLUMN cause_json TEXT NULL CHECK (cause_json IS NULL OR (json_valid(cause_json) AND json_type(cause_json) = 'object'));
+
+CREATE UNIQUE INDEX uq_node_attempts_session ON node_attempts (session_id);
+
+CREATE TRIGGER node_attempts_session_required BEFORE INSERT ON node_attempts
+WHEN NEW.session_id IS NULL
+BEGIN
+  SELECT RAISE(ABORT, 'an attempt is one dispatch and names the session it started');
+END;
+CREATE TRIGGER node_attempts_session_matches BEFORE INSERT ON node_attempts
+WHEN NOT EXISTS (
+  SELECT 1 FROM sessions s
+  JOIN run_nodes n ON n.node_id = NEW.node_id
+  JOIN runs r ON r.run_id = n.run_id
+  WHERE s.session_id = NEW.session_id AND s.run_id = n.run_id AND s.task_id = n.task_id
+    AND s.agent_id = n.agent_id AND s.agent_snapshot_id = n.agent_snapshot_id AND s.project_id = r.project_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'the session of an attempt carries the run, task, agent and agent snapshot of its node');
+END;
+CREATE TRIGGER node_attempts_live_run BEFORE INSERT ON node_attempts
+WHEN COALESCE((
+    SELECT h.to_state FROM run_state_history h JOIN run_nodes n ON n.run_id = h.run_id
+    WHERE n.node_id = NEW.node_id ORDER BY h.step DESC LIMIT 1
+  ), 'none') NOT IN ('queued', 'running')
+  OR COALESCE((
+    SELECT g.to_state FROM run_dispatch_gate_history g JOIN run_nodes n ON n.run_id = g.run_id
+    WHERE n.node_id = NEW.node_id ORDER BY g.step DESC LIMIT 1
+  ), 'open') <> 'open'
+BEGIN
+  SELECT RAISE(ABORT, 'an attempt is dispatched only for a queued or running run whose dispatch gate is open');
+END;
+CREATE TRIGGER node_attempts_node_live BEFORE INSERT ON node_attempts
+WHEN COALESCE((
+    SELECT h.to_state FROM run_node_state_history h WHERE h.node_id = NEW.node_id ORDER BY h.step DESC LIMIT 1
+  ), 'none') IN ('none', 'completed', 'failed', 'cancelled')
+BEGIN
+  SELECT RAISE(ABORT, 'an attempt is dispatched only for a node that has not ended');
+END;
+CREATE TRIGGER node_attempts_concurrency BEFORE INSERT ON node_attempts
+WHEN (SELECT COUNT(*) FROM active_run_attempts WHERE run_id = (SELECT run_id FROM run_nodes WHERE node_id = NEW.node_id))
+     >= (SELECT r.concurrency_limit FROM runs r JOIN run_nodes n ON n.run_id = r.run_id WHERE n.node_id = NEW.node_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a run never has more live attempts than its confirmed concurrency limit');
+END;
+
+CREATE TABLE node_attempt_state_history (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+  attempt_id     TEXT NOT NULL REFERENCES node_attempts (attempt_id) ON DELETE RESTRICT,
+  step           INTEGER NOT NULL CHECK (step >= 1),
+  from_state     TEXT NULL CHECK (from_state IS NULL OR from_state IN ('pending', 'running', 'completed', 'failed', 'cancelled')),
+  to_state       TEXT NOT NULL CHECK (to_state IN ('pending', 'running', 'completed', 'failed', 'cancelled')),
+  source         TEXT NOT NULL CHECK (source IN ('user', 'scheduler', 'approval', 'runtime', 'recovery')),
+  evidence_json  TEXT NOT NULL CHECK (json_valid(evidence_json) AND json_type(evidence_json) = 'array' AND json_array_length(evidence_json) >= 1),
+  reason         TEXT NULL CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 500),
+  event_id       TEXT NOT NULL CHECK (length(event_id) >= 1),
+  correlation_id TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  occurred_at    TEXT NOT NULL CHECK (occurred_at GLOB '????-??-??T??:??:??*Z'),
+  UNIQUE (attempt_id, step),
+  CHECK ((from_state IS NULL) = (step = 1)),
+  CHECK (step <> 1 OR (to_state = 'pending' AND source = 'scheduler')),
+  CHECK (
+    from_state IS NULL
+    OR (from_state = 'pending' AND to_state IN ('running', 'completed', 'failed', 'cancelled'))
+    OR (from_state = 'running' AND to_state IN ('completed', 'failed', 'cancelled'))
+  )
+);
+CREATE TRIGGER node_attempt_state_history_chain BEFORE INSERT ON node_attempt_state_history
+WHEN NEW.step <> COALESCE((SELECT MAX(step) FROM node_attempt_state_history WHERE attempt_id = NEW.attempt_id), 0) + 1
+  OR NEW.from_state IS NOT (SELECT to_state FROM node_attempt_state_history WHERE attempt_id = NEW.attempt_id AND step = NEW.step - 1)
+BEGIN
+  SELECT RAISE(ABORT, 'an attempt state change continues the previous state of the same attempt');
+END;
+CREATE TRIGGER node_attempt_state_history_evidence BEFORE INSERT ON node_attempt_state_history
+WHEN (
+  NOT EXISTS (SELECT 1 FROM events WHERE event_id = NEW.event_id)
+  OR (json_valid(NEW.evidence_json) AND EXISTS (
+    SELECT 1 FROM json_each(NEW.evidence_json)
+    WHERE CASE
+      WHEN type <> 'object' THEN 1
+      WHEN json_type(value, '$.source') IS NOT 'text' OR length(json_extract(value, '$.source')) < 1 THEN 1
+      WHEN json_type(value, '$.occurredAt') IS NOT 'text' THEN 1
+      WHEN COALESCE(json_extract(value, '$.status'), '') NOT IN ('verified', 'pending', 'unknown') THEN 1
+      ELSE 0
+    END = 1
+  ))
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a state change names an event of the journal and carries well-formed evidence items');
+END;
+CREATE TRIGGER node_attempt_state_history_completion BEFORE INSERT ON node_attempt_state_history
+WHEN NEW.to_state = 'completed'
+  AND NOT EXISTS (SELECT 1 FROM json_each(NEW.evidence_json) WHERE json_extract(value, '$.status') = 'verified')
+BEGIN
+  SELECT RAISE(ABORT, 'an attempt completes only with verified evidence that its session ended');
+END;
+CREATE TRIGGER node_attempt_state_history_no_update BEFORE UPDATE ON node_attempt_state_history
+BEGIN SELECT RAISE(ABORT, 'node_attempt_state_history is append-only: UPDATE rejected'); END;
+CREATE TRIGGER node_attempt_state_history_no_delete BEFORE DELETE ON node_attempt_state_history
+BEGIN SELECT RAISE(ABORT, 'node_attempt_state_history is append-only: DELETE rejected'); END;
+
+CREATE TABLE active_run_attempts (
+  attempt_id TEXT NOT NULL PRIMARY KEY REFERENCES node_attempts (attempt_id) ON DELETE RESTRICT,
+  node_id    TEXT NOT NULL UNIQUE REFERENCES run_nodes (node_id) ON DELETE RESTRICT,
+  run_id     TEXT NOT NULL REFERENCES runs (run_id) ON DELETE RESTRICT
+);
+CREATE INDEX idx_active_run_attempts_run ON active_run_attempts (run_id);
+CREATE TRIGGER active_run_attempts_claim AFTER INSERT ON node_attempts
+BEGIN
+  INSERT INTO active_run_attempts (attempt_id, node_id, run_id)
+  SELECT NEW.attempt_id, NEW.node_id, n.run_id FROM run_nodes n WHERE n.node_id = NEW.node_id;
+END;
+CREATE TRIGGER active_run_attempts_no_update BEFORE UPDATE ON active_run_attempts
+BEGIN SELECT RAISE(ABORT, 'active_run_attempts cannot be updated'); END;
+CREATE TRIGGER active_run_attempts_release_ended BEFORE DELETE ON active_run_attempts
+WHEN NOT EXISTS (SELECT 1 FROM node_attempt_state_history WHERE attempt_id = OLD.attempt_id AND to_state IN ('completed', 'failed', 'cancelled'))
+BEGIN
+  SELECT RAISE(ABORT, 'an attempt is released only when it has ended');
+END;
+CREATE TRIGGER active_run_attempts_release AFTER INSERT ON node_attempt_state_history
+WHEN NEW.to_state IN ('completed', 'failed', 'cancelled')
+BEGIN
+  DELETE FROM active_run_attempts WHERE attempt_id = NEW.attempt_id;
+END;
+
+CREATE TABLE run_controls (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+  control_id     TEXT NOT NULL UNIQUE,
+  run_id         TEXT NOT NULL REFERENCES runs (run_id) ON DELETE RESTRICT,
+  operation      TEXT NOT NULL CHECK (operation IN ('pause', 'resume', 'stop')),
+  requested_by   TEXT NOT NULL CHECK (requested_by = 'user'),
+  reason         TEXT NULL CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 500),
+  event_id       TEXT NOT NULL CHECK (length(event_id) >= 1),
+  correlation_id TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  requested_at   TEXT NOT NULL CHECK (requested_at GLOB '????-??-??T??:??:??*Z')
+);
+CREATE INDEX idx_run_controls_run ON run_controls (run_id, seq);
+CREATE TRIGGER run_controls_valid BEFORE INSERT ON run_controls
+WHEN NOT EXISTS (SELECT 1 FROM events WHERE event_id = NEW.event_id)
+  OR COALESCE((SELECT h.to_state FROM run_state_history h WHERE h.run_id = NEW.run_id ORDER BY h.step DESC LIMIT 1), 'completed')
+     IN ('completed', 'failed', 'cancelled')
+BEGIN
+  SELECT RAISE(ABORT, 'a control names an event of the journal and is asked of a run that has not ended');
+END;
+
+CREATE TABLE run_control_outcomes (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+  control_id     TEXT NOT NULL REFERENCES run_controls (control_id) ON DELETE RESTRICT,
+  step           INTEGER NOT NULL CHECK (step >= 1),
+  from_outcome   TEXT NULL CHECK (from_outcome IS NULL OR from_outcome IN ('pending', 'confirmed', 'unknown', 'rejected')),
+  outcome        TEXT NOT NULL CHECK (outcome IN ('pending', 'confirmed', 'unknown', 'rejected')),
+  gate_step      INTEGER NULL CHECK (gate_step IS NULL OR gate_step >= 1),
+  evidence_json  TEXT NOT NULL CHECK (json_valid(evidence_json) AND json_type(evidence_json) = 'array' AND json_array_length(evidence_json) >= 1),
+  reason         TEXT NULL CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 500),
+  event_id       TEXT NOT NULL CHECK (length(event_id) >= 1),
+  correlation_id TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  occurred_at    TEXT NOT NULL CHECK (occurred_at GLOB '????-??-??T??:??:??*Z'),
+  UNIQUE (control_id, step),
+  CHECK ((from_outcome IS NULL) = (step = 1)),
+  CHECK (step <> 1 OR outcome = 'pending'),
+  CHECK (from_outcome IS NULL
+    OR (from_outcome = 'pending' AND outcome IN ('confirmed', 'unknown', 'rejected'))
+    OR (from_outcome = 'unknown' AND outcome IN ('confirmed', 'rejected'))),
+  CHECK ((outcome = 'confirmed') = (gate_step IS NOT NULL))
+);
+CREATE TRIGGER run_control_outcomes_chain BEFORE INSERT ON run_control_outcomes
+WHEN NEW.step <> COALESCE((SELECT MAX(step) FROM run_control_outcomes WHERE control_id = NEW.control_id), 0) + 1
+  OR NEW.from_outcome IS NOT (SELECT outcome FROM run_control_outcomes WHERE control_id = NEW.control_id AND step = NEW.step - 1)
+BEGIN
+  SELECT RAISE(ABORT, 'a control outcome continues the previous outcome of the same control');
+END;
+CREATE TRIGGER run_control_outcomes_evidence BEFORE INSERT ON run_control_outcomes
+WHEN (
+  NOT EXISTS (SELECT 1 FROM events WHERE event_id = NEW.event_id)
+  OR (json_valid(NEW.evidence_json) AND EXISTS (
+    SELECT 1 FROM json_each(NEW.evidence_json)
+    WHERE CASE
+      WHEN type <> 'object' THEN 1
+      WHEN json_type(value, '$.source') IS NOT 'text' OR length(json_extract(value, '$.source')) < 1 THEN 1
+      WHEN json_type(value, '$.occurredAt') IS NOT 'text' THEN 1
+      WHEN COALESCE(json_extract(value, '$.status'), '') NOT IN ('verified', 'pending', 'unknown') THEN 1
+      ELSE 0
+    END = 1
+  ))
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a control outcome names an event of the journal and carries well-formed evidence items');
+END;
+CREATE TRIGGER run_control_outcomes_confirmed BEFORE INSERT ON run_control_outcomes
+WHEN NEW.outcome = 'confirmed' AND (
+  NOT EXISTS (SELECT 1 FROM json_each(NEW.evidence_json) WHERE json_extract(value, '$.status') = 'verified')
+  OR NOT EXISTS (
+    SELECT 1 FROM run_dispatch_gate_history g
+    JOIN run_controls c ON c.control_id = NEW.control_id
+    WHERE g.run_id = c.run_id AND g.step = NEW.gate_step AND g.control_id = c.control_id
+      AND g.to_state = CASE c.operation WHEN 'resume' THEN 'open' ELSE 'closed' END
+  )
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a control is confirmed only by verified evidence of the dispatch gate in the state it asks for');
+END;
+CREATE TRIGGER run_controls_no_update BEFORE UPDATE ON run_controls
+BEGIN SELECT RAISE(ABORT, 'run_controls is immutable: UPDATE rejected'); END;
+CREATE TRIGGER run_controls_no_delete BEFORE DELETE ON run_controls
+BEGIN SELECT RAISE(ABORT, 'run_controls is immutable: DELETE rejected'); END;
+CREATE TRIGGER run_control_outcomes_no_update BEFORE UPDATE ON run_control_outcomes
+BEGIN SELECT RAISE(ABORT, 'run_control_outcomes is append-only: UPDATE rejected'); END;
+CREATE TRIGGER run_control_outcomes_no_delete BEFORE DELETE ON run_control_outcomes
+BEGIN SELECT RAISE(ABORT, 'run_control_outcomes is append-only: DELETE rejected'); END;
+
+CREATE TABLE run_dispatch_gate_history (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+  run_id         TEXT NOT NULL REFERENCES runs (run_id) ON DELETE RESTRICT,
+  step           INTEGER NOT NULL CHECK (step >= 1),
+  from_state     TEXT NULL CHECK (from_state IS NULL OR from_state IN ('open', 'closed')),
+  to_state       TEXT NOT NULL CHECK (to_state IN ('open', 'closed')),
+  control_id     TEXT NOT NULL REFERENCES run_controls (control_id) ON DELETE RESTRICT,
+  source         TEXT NOT NULL CHECK (source IN ('user', 'scheduler', 'recovery')),
+  evidence_json  TEXT NOT NULL CHECK (json_valid(evidence_json) AND json_type(evidence_json) = 'array' AND json_array_length(evidence_json) >= 1),
+  event_id       TEXT NOT NULL CHECK (length(event_id) >= 1),
+  correlation_id TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  occurred_at    TEXT NOT NULL CHECK (occurred_at GLOB '????-??-??T??:??:??*Z'),
+  UNIQUE (run_id, step),
+  CHECK ((from_state IS NULL) = (step = 1)),
+  CHECK (step <> 1 OR to_state = 'closed'),
+  CHECK (from_state IS NULL OR from_state <> to_state)
+);
+CREATE TRIGGER run_dispatch_gate_history_chain BEFORE INSERT ON run_dispatch_gate_history
+WHEN NEW.step <> COALESCE((SELECT MAX(step) FROM run_dispatch_gate_history WHERE run_id = NEW.run_id), 0) + 1
+  OR NEW.from_state IS NOT (SELECT to_state FROM run_dispatch_gate_history WHERE run_id = NEW.run_id AND step = NEW.step - 1)
+BEGIN
+  SELECT RAISE(ABORT, 'a gate change continues the previous state of the same gate');
+END;
+CREATE TRIGGER run_dispatch_gate_history_control BEFORE INSERT ON run_dispatch_gate_history
+WHEN NOT EXISTS (
+    SELECT 1 FROM run_controls c
+    WHERE c.control_id = NEW.control_id AND c.run_id = NEW.run_id
+      AND c.operation = CASE NEW.to_state WHEN 'open' THEN 'resume' ELSE c.operation END
+      AND (NEW.to_state = 'open' OR c.operation IN ('pause', 'stop'))
+  )
+  OR NOT EXISTS (SELECT 1 FROM events WHERE event_id = NEW.event_id)
+  OR COALESCE((SELECT h.to_state FROM run_state_history h WHERE h.run_id = NEW.run_id ORDER BY h.step DESC LIMIT 1), 'completed')
+     IN ('completed', 'failed', 'cancelled')
+  OR (json_valid(NEW.evidence_json) AND EXISTS (
+    SELECT 1 FROM json_each(NEW.evidence_json)
+    WHERE CASE
+      WHEN type <> 'object' THEN 1
+      WHEN json_type(value, '$.source') IS NOT 'text' OR length(json_extract(value, '$.source')) < 1 THEN 1
+      WHEN json_type(value, '$.occurredAt') IS NOT 'text' THEN 1
+      WHEN COALESCE(json_extract(value, '$.status'), '') NOT IN ('verified', 'pending', 'unknown') THEN 1
+      ELSE 0
+    END = 1
+  ))
+BEGIN
+  SELECT RAISE(ABORT, 'a gate change is caused by a control of its run (closing by pause or stop, opening by resume), names an event of the journal, carries well-formed evidence and concerns a run that has not ended');
+END;
+CREATE TRIGGER run_dispatch_gate_history_no_update BEFORE UPDATE ON run_dispatch_gate_history
+BEGIN SELECT RAISE(ABORT, 'run_dispatch_gate_history is append-only: UPDATE rejected'); END;
+CREATE TRIGGER run_dispatch_gate_history_no_delete BEFORE DELETE ON run_dispatch_gate_history
+BEGIN SELECT RAISE(ABORT, 'run_dispatch_gate_history is append-only: DELETE rejected'); END;
+
+CREATE TRIGGER run_state_history_paused BEFORE INSERT ON run_state_history
+WHEN NEW.to_state = 'paused' AND NOT EXISTS (
+  SELECT 1 FROM run_controls c
+  WHERE c.run_id = NEW.run_id
+    AND c.seq = (SELECT MAX(seq) FROM run_controls WHERE run_id = NEW.run_id)
+    AND c.operation = 'pause'
+    AND (SELECT o.outcome FROM run_control_outcomes o WHERE o.control_id = c.control_id ORDER BY o.step DESC LIMIT 1) = 'confirmed'
+    AND (SELECT g.control_id FROM run_dispatch_gate_history g WHERE g.run_id = NEW.run_id ORDER BY g.step DESC LIMIT 1) = c.control_id
+    AND (SELECT g.to_state FROM run_dispatch_gate_history g WHERE g.run_id = NEW.run_id ORDER BY g.step DESC LIMIT 1) = 'closed'
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a run is paused only after a confirmed pause whose dispatch gate is closed');
+END;
+CREATE TRIGGER run_state_history_resumed BEFORE INSERT ON run_state_history
+WHEN NEW.from_state = 'paused' AND NEW.to_state = 'running' AND NOT EXISTS (
+  SELECT 1 FROM run_controls c
+  WHERE c.run_id = NEW.run_id
+    AND c.seq = (SELECT MAX(seq) FROM run_controls WHERE run_id = NEW.run_id)
+    AND c.operation = 'resume'
+    AND (SELECT o.outcome FROM run_control_outcomes o WHERE o.control_id = c.control_id ORDER BY o.step DESC LIMIT 1) = 'confirmed'
+    AND (SELECT g.control_id FROM run_dispatch_gate_history g WHERE g.run_id = NEW.run_id ORDER BY g.step DESC LIMIT 1) = c.control_id
+    AND (SELECT g.to_state FROM run_dispatch_gate_history g WHERE g.run_id = NEW.run_id ORDER BY g.step DESC LIMIT 1) = 'open'
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a paused run resumes only after a confirmed resume whose dispatch gate is open');
+END;
+
+CREATE TRIGGER run_node_state_history_dispatch BEFORE INSERT ON run_node_state_history
+WHEN NEW.to_state = 'queued' AND (
+  NOT EXISTS (SELECT 1 FROM active_run_attempts WHERE node_id = NEW.node_id)
+  OR COALESCE((
+       SELECT h.to_state FROM run_state_history h JOIN run_nodes n ON n.run_id = h.run_id
+       WHERE n.node_id = NEW.node_id ORDER BY h.step DESC LIMIT 1
+     ), 'none') NOT IN ('queued', 'running')
+  OR COALESCE((
+       SELECT g.to_state FROM run_dispatch_gate_history g JOIN run_nodes n ON n.run_id = g.run_id
+       WHERE n.node_id = NEW.node_id ORDER BY g.step DESC LIMIT 1
+     ), 'open') <> 'open'
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a node is queued only with a live attempt, for a queued or running run whose dispatch gate is open');
+END;
+CREATE TRIGGER run_node_state_history_running BEFORE INSERT ON run_node_state_history
+WHEN NEW.to_state = 'running'
+  AND NOT EXISTS (SELECT 1 FROM active_run_attempts WHERE node_id = NEW.node_id)
+  AND NOT (
+    NEW.from_state = 'waiting'
+    AND (
+      SELECT h.to_state FROM node_attempts a JOIN node_attempt_state_history h ON h.attempt_id = a.attempt_id
+      WHERE a.node_id = NEW.node_id ORDER BY a.attempt_number DESC, h.step DESC LIMIT 1
+    ) IS 'completed'
+  )
+BEGIN
+  SELECT RAISE(ABORT, 'a node runs only with a live attempt (or on its way to completed after its attempt completed)');
+END;
+CREATE TRIGGER run_node_state_history_completed_by_attempt BEFORE INSERT ON run_node_state_history
+WHEN NEW.to_state = 'completed' AND (
+  (
+    SELECT h.to_state FROM node_attempts a JOIN node_attempt_state_history h ON h.attempt_id = a.attempt_id
+    WHERE a.node_id = NEW.node_id ORDER BY a.attempt_number DESC, h.step DESC LIMIT 1
+  ) IS NOT 'completed'
+  OR NOT EXISTS (
+    SELECT 1 FROM acceptance_criteria c JOIN run_nodes n ON n.task_id = c.task_id
+    WHERE n.node_id = NEW.node_id AND c.required = 1
+  )
+  OR EXISTS (
+    SELECT 1 FROM acceptance_criteria c JOIN run_nodes n ON n.task_id = c.task_id
+    WHERE n.node_id = NEW.node_id AND c.required = 1 AND c.lifecycle <> 'verified'
+  )
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a node completes only after its latest attempt completed and every required acceptance criterion of its task is verified');
+END;
+`,
+  },
 ];
