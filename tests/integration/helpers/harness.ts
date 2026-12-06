@@ -4,6 +4,7 @@ import { CommandRegistry } from "../../../src/server/application/commands.js";
 import { createDefaultCommandRegistry } from "../../../src/server/application/systemCommands.js";
 import type { RuntimeModuleDeps } from "../../../src/server/application/runtime/ports.js";
 import type { CollaborationModuleOptions } from "../../../src/server/application/collaboration/index.js";
+import type { OrchestrationModuleOptions } from "../../../src/server/application/orchestration/index.js";
 import type { ApprovalModuleOptions } from "../../../src/server/application/permissions/index.js";
 import type { SessionModuleOptions } from "../../../src/server/application/sessions/module.js";
 import { createContainer, type Container } from "../../../src/server/bootstrap/container.js";
@@ -40,6 +41,8 @@ export type HarnessOptions = {
   approvals?: ApprovalModuleOptions;
   /** MOD-06 run lookup / transport / timeout; by default none of them exists. */
   collaboration?: CollaborationModuleOptions;
+  /** MOD-07 scheduler. It is OFF in the harness unless a test turns it on (`scheduler: true`): most tests drive state by hand. */
+  orchestration?: OrchestrationModuleOptions;
   app?: Partial<AppOptions>;
 };
 
@@ -57,6 +60,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       ...(options.sessions === undefined ? {} : { sessions: options.sessions }),
       ...(options.approvals === undefined ? {} : { approvals: options.approvals }),
       ...(options.collaboration === undefined ? {} : { collaboration: options.collaboration }),
+      orchestration: { ...options.orchestration, scheduler: options.orchestration?.scheduler ?? false },
     },
   );
   const app = buildApp({
@@ -69,6 +73,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         sessions: container.sessions.commandDeps,
         approvals: container.approvals.service,
         collaboration: container.collaboration,
+        orchestration: { observeGate: container.orchestration.observeGate },
       }),
     ...options.app,
   });

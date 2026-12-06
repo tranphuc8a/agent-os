@@ -1,10 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
-  APPROVAL_ERROR_CODES,
   archiveSessionPayloadSchema,
-  CAPABILITY_NAMES,
   continueSessionPayloadSchema,
-  RUNTIME_ERROR_CODES,
   renameSessionPayloadSchema,
   SESSION_ARCHIVE,
   SESSION_CONTINUE,
@@ -21,21 +18,20 @@ import { isArchivableLifecycle, isLiveLifecycle } from "../../domain/sessions/li
 import { isTerminalTask } from "../../domain/tasks/taskRules.js";
 import { findAgent } from "../../infrastructure/sqlite/agentRepository.js";
 import { getProject } from "../../infrastructure/sqlite/projectRepository.js";
-import { findRuntime, latestCapabilities } from "../../infrastructure/sqlite/runtimeRepository.js";
-import type { Db } from "../../infrastructure/sqlite/database.js";
+import { latestCapabilities } from "../../infrastructure/sqlite/runtimeRepository.js";
 import {
   findSession,
   insertHistory,
-  insertSession,
   touchActivity,
   updateName,
 } from "../../infrastructure/sqlite/sessionRepository.js";
 import { findTask } from "../../infrastructure/sqlite/taskRepository.js";
 import { createAgentSnapshot } from "../agents/agentSnapshots.js";
 import { defineCommand, type Command, type CommandFailure, type CommandOutcome } from "../commands.js";
-import type { AuthorizationService, EnforceOutcome } from "../permissions/authorization.js";
+import type { AuthorizationService } from "../permissions/authorization.js";
 import { USER_ACTOR } from "../permissions/approvalSupport.js";
 import type { SessionRuntimePort, SessionStartRequest } from "./runtimePort.js";
+import { blockedReason, checkRuntime, recordSessionStart } from "./sessionStartup.js";
 import {
   appendSessionEvent,
   applySessionTransition,
@@ -55,60 +51,6 @@ export type SessionCommandDeps = {
 
 const linkInvalid = (message: string, entityId?: string): CommandFailure =>
   sessionFailure(SESSION_ERROR_CODES.linkInvalid, message, entityId);
-
-/** Runtime gates of `session.start`: exists -> ready -> start/output/stop capability verified. */
-function checkRuntime(db: Db, runtimeId: string): CommandFailure | undefined {
-  const runtime = findRuntime(db, runtimeId);
-  if (runtime === undefined) {
-    return sessionFailure(RUNTIME_ERROR_CODES.notFound, "Runtime not found", runtimeId);
-  }
-  if (runtime.lifecycle !== "ready") {
-    const why = runtime.reason === null ? "" : ` ${runtime.reason.message}`;
-    return sessionFailure(
-      SESSION_ERROR_CODES.runtimeNotReady,
-      `The runtime is ${runtime.lifecycle}, not ready.${why}`,
-      runtime.runtimeId,
-    );
-  }
-  const capabilities = latestCapabilities(db, runtime.runtimeId).states;
-  for (const name of CAPABILITY_NAMES) {
-    if (capabilities[name] === "unsupported") {
-      return sessionFailure(
-        SESSION_ERROR_CODES.startCapabilityUnsupported,
-        `The runtime does not support "${name}", which a session needs`,
-        runtime.runtimeId,
-      );
-    }
-    if (capabilities[name] === "unknown") {
-      return sessionFailure(
-        SESSION_ERROR_CODES.startCapabilityUnknown,
-        `The runtime's "${name}" capability has not been verified`,
-        runtime.runtimeId,
-      );
-    }
-  }
-  return undefined;
-}
-
-/** Why MOD-09 did not grant: its own stable code and, where there is one, the guard reason. */
-function blockedReason(outcome: EnforceOutcome): string {
-  switch (outcome.kind) {
-    case "refused":
-      return `${outcome.decision.reason}, ${outcome.code}`;
-    case "approval":
-      return `${outcome.decision.reason}, ${APPROVAL_ERROR_CODES.approvalRequired}`;
-    case "invalid":
-      return outcome.message;
-    case "limit":
-      return APPROVAL_ERROR_CODES.tooManyPending;
-    case "persistence":
-      return outcome.stage === "audit" ? APPROVAL_ERROR_CODES.auditPersistenceFailed : APPROVAL_ERROR_CODES.approvalNotPersisted;
-    case "run_policy_not_confirmed":
-      return APPROVAL_ERROR_CODES.runPolicyNotConfirmed;
-    case "granted":
-      return "granted";
-  }
-}
 
 type StopPrepared = { kind: "skipped" } | { kind: "outcome"; outcome: StopOutcome };
 type SendPrepared = { kind: "skipped" } | { kind: "sent" } | { kind: "send_failed" };
@@ -204,51 +146,18 @@ export function createSessionCommands(deps: SessionCommandDeps): Command[] {
         };
       }
 
-      const at = ctx.now();
-      insertSession(tx.db, {
-        sessionId,
-        runtimeId: payload.runtimeId,
-        ...(payload.agentId === undefined ? {} : { agentId: payload.agentId }),
-        ...(agentSnapshotId === undefined ? {} : { agentSnapshotId }),
-        projectId: project.projectId,
-        ...(payload.taskId === undefined ? {} : { taskId: payload.taskId }),
-        createdAt: at,
-      });
-      insertHistory(tx.db, {
-        sessionId,
-        from: null,
-        to: "creating",
-        evidence: [ownerEvidence(at)],
-        correlationId: ctx.correlationId,
-        at,
-      });
-      appendSessionEvent(tx, ctx, sessionId, SESSION_EVENT_TYPES.created, {
+      recordSessionStart(tx, ctx, supervisor, {
         sessionId,
         runtimeId: payload.runtimeId,
         projectId: project.projectId,
-        lifecycle: "creating",
+        cwd,
+        ...(authorized.check.workspaceRoot === "" ? {} : { workspaceRoot: authorized.check.workspaceRoot }),
         ...(payload.agentId === undefined ? {} : { agentId: payload.agentId }),
         ...(agentSnapshotId === undefined ? {} : { agentSnapshotId }),
         ...(payload.taskId === undefined ? {} : { taskId: payload.taskId }),
+        ...(payload.initialPrompt === undefined ? {} : { initialPrompt: payload.initialPrompt }),
+        ...(agentSpec === undefined ? {} : { agent: agentSpec }),
       });
-      supervisor.registerPendingStart(
-        sessionId,
-        {
-          session: {
-            sessionId,
-            runtimeId: payload.runtimeId,
-            projectId: project.projectId,
-            ...(payload.agentId === undefined ? {} : { agentId: payload.agentId }),
-            ...(payload.taskId === undefined ? {} : { taskId: payload.taskId }),
-            correlationId: ctx.correlationId,
-          },
-          cwd,
-          ...(authorized.check.workspaceRoot === "" ? {} : { workspaceRoot: authorized.check.workspaceRoot }),
-          ...(payload.initialPrompt === undefined ? {} : { initialPrompt: payload.initialPrompt }),
-          ...(agentSpec === undefined ? {} : { agent: agentSpec }),
-        },
-        ctx.correlationId,
-      );
       return { data: loadSessionDto(tx, sessionId) };
     },
   });
