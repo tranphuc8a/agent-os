@@ -51,6 +51,13 @@ export const ORCHESTRATION_LIST_MAX_LIMIT = 200;
 export const RUN_REASON_MAX_LENGTH = 500;
 /** The safety sweep of the scheduler: it also wakes on events, so this only catches what no event announced. */
 export const ORCHESTRATION_SCHEDULER_SWEEP_INTERVAL_MS = 5_000;
+/**
+ * A node the scheduler could not dispatch is not asked again until a change that can matter is announced (approval,
+ * task, agent, runtime or workspace-grant events) or its backoff passes: the first backoff, doubled after every
+ * further refusal, up to the maximum.
+ */
+export const ORCHESTRATION_RETRY_BACKOFF_BASE_MS = 5_000;
+export const ORCHESTRATION_RETRY_BACKOFF_MAX_MS = 600_000;
 /** Controls shown inline in a run's detail (newest first); `GET /api/runs/:id/controls` pages through all of them. */
 export const RUN_DETAIL_CONTROLS_SHOWN = 20;
 
@@ -602,6 +609,7 @@ export const NODE_CAUSE_KINDS = [
   "attempt_failed",
   "attempt_cancelled",
   "session_waiting_input",
+  "session_stopped_by_user",
   "awaiting_acceptance_evidence",
   "not_needed",
   "bridge",
@@ -653,9 +661,11 @@ export const runNodeSchema = z.object({
   agentRole: agentRoleSchema,
   required: z.boolean(),
   dependsOn: z.array(nodeKeySchema),
+  /** Derived, never stored: the predecessor nodes (ids) a `pending` node still waits for to complete. */
+  waitingOn: z.array(z.uuid()),
   state: nodeStateSchema,
   updatedAt: z.iso.datetime(),
-  /** Why the node is blocked or waiting, as recorded with the transition into its state. */
+  /** Why the node is blocked or waiting: recorded with the transition into its state, or the latest refusal noted since. */
   cause: nodeCauseSchema.optional(),
   attempts: z.array(nodeAttemptSchema),
   /** The latest attempt, and the session it started. */

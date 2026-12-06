@@ -1,3 +1,4 @@
+import { APPROVAL_ERROR_CODES } from "../../../shared/contracts/index.js";
 import type {
   AttemptState,
   DependencyLifecycle,
@@ -19,12 +20,16 @@ export type SessionObservation = {
   verified: boolean;
   /** The evidence of that transition, as the session owner stored it. */
   evidence: readonly EvidenceRef[];
+  /** Set when the `stopped` was asked for (a stop of the user, of a run, a shutdown): it is not an end of the work. */
+  stopReason?: string;
 };
 
 export type AttemptFacts = {
   attemptId: string;
   attemptNumber: number;
   state: AttemptState;
+  /** The stable code recorded with the attempt's current state (why it failed or was cancelled). */
+  reasonCode?: string;
   session?: SessionObservation;
 };
 
@@ -47,7 +52,10 @@ export type NodeFacts = {
   acceptanceVerified: boolean;
   /** MOD-04 prerequisites of the task that are outside the workflow. */
   externals: readonly ExternalFact[];
-  /** What MOD-09 says about the approval named by an `approval_pending` cause (`closed`: denied, expired, cancelled, consumed). */
+  /**
+   * What MOD-09 says about the approval named by an `approval_pending` cause (`closed`: denied, expired, cancelled,
+   * consumed by another dispatch); `undefined` when the approval cannot be found.
+   */
   approval?: "pending" | "approved" | "closed";
 };
 
@@ -99,7 +107,9 @@ export type PredecessorVerdict = { kind: "satisfied" } | { kind: "unmet" } | { k
  * failed waits for the user's retry decision (it is not `failed`), but its dependents are blocked meanwhile with the
  * attempt named as the cause.
  */
-export function predecessorVerdict(predecessor: Pick<NodeFacts, "key" | "taskId" | "state" | "attempt">): PredecessorVerdict {
+export type PredecessorFacts = Pick<NodeFacts, "key" | "taskId" | "state"> & { attempt?: Pick<AttemptFacts, "state"> };
+
+export function predecessorVerdict(predecessor: PredecessorFacts): PredecessorVerdict {
   const named = { nodeKey: predecessor.key, taskId: predecessor.taskId };
   switch (predecessor.state) {
     case "completed":
@@ -148,12 +158,29 @@ export function readinessOf(node: NodeFacts, byKey: ReadonlyMap<string, NodeFact
   return waiting ? { kind: "wait" } : { kind: "ready" };
 }
 
-/** A node the scheduler may (re)consider for dispatch or blocking: not started, or blocked for a reason that can pass. */
+/**
+ * A node the scheduler may (re)consider for dispatch or blocking: not started, or blocked for a reason that can pass.
+ * A node blocked by a refusal or an approval is asked again (the owner of the answer, MOD-09/MOD-05, decides afresh),
+ * except behind a pending approval and after the user's own denial, which stays until the user asks again.
+ */
 export function isReconsiderable(node: NodeFacts): boolean {
   if (node.state === "pending") return true;
   if (node.state !== "blocked" || node.cause === undefined) return false;
   if (REEVALUABLE_BLOCK_KINDS.includes(node.cause.kind)) return true;
-  return node.cause.kind === "approval_pending" && node.approval === "approved";
+  if (node.cause.kind === "approval_pending") return node.approval !== "pending";
+  return node.cause.kind === "dispatch_refused" && node.cause.code !== APPROVAL_ERROR_CODES.denied;
+}
+
+/** The predecessor nodes a `pending` node still waits for (derived on every read; never stored). */
+export function waitingOnKeys(
+  node: Pick<NodeFacts, "state" | "dependsOn">,
+  byKey: ReadonlyMap<string, PredecessorFacts>,
+): string[] {
+  if (node.state !== "pending") return [];
+  return [...node.dependsOn].sort().filter((key) => {
+    const predecessor = byKey.get(key);
+    return predecessor !== undefined && predecessorVerdict(predecessor).kind === "unmet";
+  });
 }
 
 /** The states to enter, in order, to get a node from `from` to `to`; each intermediate state is marked as a bridge. */
@@ -212,6 +239,24 @@ function followSession(node: NodeFacts, attempt: AttemptFacts, session: SessionO
     }
     case "stopped": {
       if (!session.verified) return { kind: "none" };
+      if (session.stopReason !== undefined) {
+        // Stopped on request: the work did not end, so nothing here completes it.
+        const byUser = session.stopReason === "user_stop";
+        const cause: NodeCause = byUser
+          ? { kind: "session_stopped_by_user", attemptNumber, code: session.stopReason }
+          : { kind: "attempt_cancelled", attemptNumber, code: session.stopReason };
+        const nodeSteps: NodeStep[] =
+          node.state === "queued" ? [{ to: "blocked", cause }] : node.state === "running" ? [{ to: "waiting", cause }] : [];
+        return {
+          kind: "settle_attempt",
+          nodeKey: node.key,
+          attemptId: attempt.attemptId,
+          attemptTo: "cancelled",
+          attemptReasonCode: session.stopReason,
+          nodeSteps,
+          completesNode: false,
+        };
+      }
       const target = node.acceptanceVerified ? "completed" : "waiting";
       const cause: NodeCause | undefined = node.acceptanceVerified ? undefined : { kind: "awaiting_acceptance_evidence", attemptNumber };
       const nodeSteps = node.state === target ? [] : (nodeStepsTo(node.state, target, cause) ?? []);
@@ -247,7 +292,8 @@ function planFromEvidence(node: NodeFacts): Plan {
   return { kind: "none" };
 }
 
-const DISPATCHABLE_RUN_STATES: readonly RunState[] = ["queued", "running"];
+/** `waiting` too: a run with no live attempt that finds a node to dispatch goes back to `running` with that dispatch. */
+const DISPATCHABLE_RUN_STATES: readonly RunState[] = ["queued", "running", "waiting"];
 
 export const canDispatchInRunState = (state: RunState): boolean => DISPATCHABLE_RUN_STATES.includes(state);
 
@@ -294,12 +340,17 @@ export function planNext(facts: RunFacts, skip: ReadonlySet<string> = new Set())
     const first = candidates[0];
     if (first !== undefined) return { kind: "dispatch", nodeKey: first.key };
   }
-  return settleRun(facts, candidates.length > 0);
+  return settleRun(facts);
 }
 
-function settleRun(facts: RunFacts, workAvailable: boolean): Plan {
-  if (facts.runState === "paused") return { kind: "none" };
-  const target: RunState = facts.activeAttempts > 0 || (facts.gate === "open" && workAvailable) ? "running" : "waiting";
+/**
+ * The run's own state follows its attempts: `running` while one is alive, `waiting` when none is and nothing can be
+ * dispatched. A `queued` run has not started and a `paused` run is the user's: neither is touched here. A run goes
+ * to `running` only with a successful dispatch (or a live attempt), never because a node merely looks ready.
+ */
+function settleRun(facts: RunFacts): Plan {
+  if (facts.runState === "paused" || facts.runState === "queued") return { kind: "none" };
+  const target: RunState = facts.activeAttempts > 0 ? "running" : "waiting";
   if (target === facts.runState) return { kind: "none" };
   if (runStepsTo(facts.runState, target) === undefined) return { kind: "none" };
   return {
@@ -331,6 +382,8 @@ export function describeCause(cause: NodeCause): string {
       return `attempt ${cause.attemptNumber ?? "?"} was cancelled${code}`;
     case "session_waiting_input":
       return `the session of attempt ${cause.attemptNumber ?? "?"} waits for input`;
+    case "session_stopped_by_user":
+      return `the session of attempt ${cause.attemptNumber ?? "?"} was stopped by the user`;
     case "awaiting_acceptance_evidence":
       return `attempt ${cause.attemptNumber ?? "?"} ended; the acceptance criteria are not verified yet`;
     case "not_needed":
@@ -344,14 +397,16 @@ export function describeCause(cause: NodeCause): string {
  * The cause to show for a node: what was recorded when it blocked, and for a waiting node what its attempt says now
  * (the node does not change state when only the reason changes).
  */
-export function effectiveCause(node: Pick<NodeFacts, "state" | "cause" | "attempt">): NodeCause | undefined {
+export function effectiveCause(node: Pick<NodeFacts, "state" | "cause"> & { attempt?: Pick<AttemptFacts, "attemptNumber" | "state" | "reasonCode"> }): NodeCause | undefined {
   if (node.state === "waiting" && node.attempt !== undefined) {
     const attemptNumber = node.attempt.attemptNumber;
     switch (node.attempt.state) {
       case "failed":
         return { kind: "attempt_failed", attemptNumber };
       case "cancelled":
-        return { kind: "attempt_cancelled", attemptNumber };
+        return node.attempt.reasonCode === "user_stop"
+          ? { kind: "session_stopped_by_user", attemptNumber, code: "user_stop" }
+          : { kind: "attempt_cancelled", attemptNumber };
       case "completed":
         return { kind: "awaiting_acceptance_evidence", attemptNumber };
       default:

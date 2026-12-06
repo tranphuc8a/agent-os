@@ -15,7 +15,7 @@ import {
   type WorkflowDetail,
   type WorkflowVersion,
 } from "../../../shared/contracts/index.js";
-import { effectiveCause } from "../../domain/orchestration/scheduling.js";
+import { effectiveCause, waitingOnKeys } from "../../domain/orchestration/scheduling.js";
 import type { Db } from "../../infrastructure/sqlite/database.js";
 import {
   findRun,
@@ -167,13 +167,31 @@ export function loadRunDetail(db: Db, runId: string): RunDetail | undefined {
   const edges = snapshot.content.dependencyGraph.edges;
   const attempts = listRunAttempts(db, runId);
   const gate = readGate(db, runId);
-  const nodes: RunNode[] = listRunNodes(db, runId).map((node) => {
+  const storedNodes = listRunNodes(db, runId);
+  const byKey = new Map(
+    storedNodes.map((node) => {
+      const own = attempts.filter((attempt) => attempt.nodeId === node.nodeId);
+      const latest = own[own.length - 1];
+      return [node.nodeKey, { key: node.nodeKey, taskId: node.taskId, state: node.state, ...(latest === undefined ? {} : { attempt: { state: latest.state } }) }] as const;
+    }),
+  );
+  const idByKey = new Map(storedNodes.map((node) => [node.nodeKey, node.nodeId] as const));
+  const nodes: RunNode[] = storedNodes.map((node) => {
     const own = attempts.filter((attempt) => attempt.nodeId === node.nodeId);
     const latest = own[own.length - 1];
+    const dependsOn = edges.filter((edge) => edge.to === node.nodeKey).map((edge) => edge.from).sort();
     const cause = effectiveCause({
       state: node.state,
       ...(node.cause === undefined ? {} : { cause: node.cause }),
-      ...(latest === undefined ? {} : { attempt: { attemptId: latest.attemptId, attemptNumber: latest.attemptNumber, state: latest.state } }),
+      ...(latest === undefined
+        ? {}
+        : {
+            attempt: {
+              attemptNumber: latest.attemptNumber,
+              state: latest.state,
+              ...(latest.reason === undefined ? {} : { reasonCode: latest.reason }),
+            },
+          }),
     });
     return {
       nodeId: node.nodeId,
@@ -186,7 +204,8 @@ export function loadRunDetail(db: Db, runId: string): RunDetail | undefined {
       agentSnapshotId: node.agentSnapshotId,
       agentRole: node.agentRole,
       required: node.required,
-      dependsOn: edges.filter((edge) => edge.to === node.nodeKey).map((edge) => edge.from).sort(),
+      dependsOn,
+      waitingOn: waitingOnKeys({ state: node.state, dependsOn }, byKey).flatMap((key) => idByKey.get(key) ?? []),
       state: node.state,
       updatedAt: node.updatedAt,
       ...(cause === undefined ? {} : { cause }),
