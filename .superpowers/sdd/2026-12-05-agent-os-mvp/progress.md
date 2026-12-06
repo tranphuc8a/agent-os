@@ -81,3 +81,6 @@ Plan: docs/superpowers/plans/2026-12-05-agent-os-mvp-implementation.md
 ## Tiếp theo
 - Owner review/merge PR Slice A → demo D1 (Projects, Agents, Tasks)
 - Slice B (MOD-01/05; ADR 0009 cho Gemini CLI + Antigravity trước khi code adapter Antigravity), rồi C, D, E
+
+## Handoff phiên PM kế tiếp
+- Xem `handoff-pm-session-2.md` (7b-1 chờ sửa theo review; WIP ở nhánh local `phase2/mod07b1-scheduler`, commit c211ee3).
