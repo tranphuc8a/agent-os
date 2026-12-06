@@ -1,13 +1,23 @@
 import os from "node:os";
 import { createCollaborationModule, type CollaborationModule, type CollaborationModuleOptions } from "../application/collaboration/index.js";
 import { EventBus } from "../application/eventBus.js";
-import { createRunLookupPort, createRunPolicyPort } from "../application/orchestration/index.js";
+import {
+  createOrchestrationModule,
+  createRunLookupPort,
+  createRunPolicyPort,
+  type OrchestrationModule,
+  type OrchestrationModuleOptions,
+} from "../application/orchestration/index.js";
+import { createApprovalState } from "../application/permissions/approvalState.js";
 import { createApprovalModule, type ApprovalModule, type ApprovalModuleOptions } from "../application/permissions/index.js";
 import { createDefaultProjectDeps } from "../application/projects/defaults.js";
 import type { ProjectModuleDeps } from "../application/projects/ports.js";
 import { createDefaultRuntimeDeps, type RuntimeModuleDeps } from "../application/runtime/ports.js";
 import { demoteReadyRuntimesAfterRestart } from "../application/runtime/restartRecovery.js";
 import { createSessionModule, type SessionModule, type SessionModuleOptions } from "../application/sessions/index.js";
+import { createRunDispatch } from "../application/sessions/runDispatch.js";
+import { createRunSessionObservation } from "../application/sessions/runObservation.js";
+import { externalPrerequisites, readAcceptanceEvidence } from "../application/tasks/runFacts.js";
 import { createDefaultSessionPort } from "../infrastructure/runtime-adapters/defaultSessionPort.js";
 import { killRunningFixedCommandsSync } from "../infrastructure/runtime-adapters/runFixedCommand.js";
 import { revalidateProjects, type RevalidationSummary } from "../application/projects/revalidate.js";
@@ -36,6 +46,8 @@ export type Container = UnitOfWorkDeps & {
   approvals: ApprovalModule;
   /** MOD-06: the message/handoff service the collaboration commands use (and the dispatcher, only with a transport). */
   collaboration: CollaborationModule;
+  /** MOD-07: the scheduler that runs the runs through MOD-05 (internal dispatch only; nothing is reachable from the browser). */
+  orchestration: OrchestrationModule;
   /**
    * Stops every process the backend started (live sessions with reason `shutdown`, sessions still starting, a
    * running verification, running version/auth probes), concurrently, with bounded waits. The database stays open
@@ -62,6 +74,8 @@ export type ContainerOptions = {
   approvals?: ApprovalModuleOptions;
   /** MOD-06 run lookup (default: the stored runs of MOD-07), transport and timeout. By default there is no transport. Tests only. */
   collaboration?: CollaborationModuleOptions;
+  /** MOD-07 scheduler: clock, sweep interval and whether it runs at all. Tests only. */
+  orchestration?: OrchestrationModuleOptions;
 };
 
 /**
@@ -100,9 +114,22 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       { db, journal, bus },
       { ...options.collaboration, runLookup: options.collaboration?.runLookup ?? createRunLookupPort(db) },
     );
+    const dispatch = createRunDispatch(sessions.commandDeps);
+    const orchestration = createOrchestrationModule(
+      { db, journal, bus },
+      {
+        dispatch: { startForRun: (tx, ctx, request) => dispatch.startForRun(tx, ctx, request) },
+        acceptance: { read: (taskId) => readAcceptanceEvidence(db, taskId) },
+        prerequisites: { externalsOf: (taskId, inside) => externalPrerequisites(db, taskId, inside) },
+        observation: createRunSessionObservation(db),
+        approvals: createApprovalState(db),
+      },
+      { ...(options.sessions?.clock === undefined ? {} : { clock: options.sessions.clock }), ...options.orchestration },
+    );
     // The port and the verifier are stopped at the same time as the supervisor (not after it): a session that is still
     // waiting for its init must be cancelled too, and the supervisor waits for such a start to finish.
     const stopProcesses = async (): Promise<void> => {
+      orchestration.detach();
       killRunningFixedCommandsSync();
       await Promise.allSettled([
         sessions.supervisor.shutdown(),
@@ -124,6 +151,7 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       }
     };
     const closeDatabase = (): void => {
+      orchestration.detach();
       collaboration.detach();
       sessions.detach();
       if (db.open) db.close();
@@ -141,6 +169,7 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
       sessions,
       approvals,
       collaboration,
+      orchestration,
       stopProcesses,
       killAllSync,
       shutdown: async () => {
