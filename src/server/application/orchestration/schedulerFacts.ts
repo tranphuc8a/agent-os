@@ -30,6 +30,7 @@ function attemptFacts(attempt: StoredAttempt | undefined, ports: SchedulerPorts)
     attemptId: attempt.attemptId,
     attemptNumber: attempt.attemptNumber,
     state: attempt.state,
+    ...(attempt.reason === undefined ? {} : { reasonCode: attempt.reason }),
     ...(session === undefined ? {} : { session }),
   };
 }
