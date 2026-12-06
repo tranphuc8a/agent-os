@@ -1,0 +1,362 @@
+import type {
+  AttemptState,
+  DependencyLifecycle,
+  DispatchGateState,
+  EvidenceRef,
+  NodeCause,
+  NodeState,
+  RunCause,
+  RunState,
+  SessionLifecycle,
+} from "../../../shared/contracts/index.js";
+import { isTerminalRunState, nodePath, runPath } from "./stateMachine.js";
+
+/** What the session owner (MOD-05) says about the session of an attempt; read from its stored lifecycle, never from output text. */
+export type SessionObservation = {
+  lifecycle: SessionLifecycle;
+  failureCode?: string;
+  /** The transition into this lifecycle carries at least one verified evidence item. */
+  verified: boolean;
+  /** The evidence of that transition, as the session owner stored it. */
+  evidence: readonly EvidenceRef[];
+};
+
+export type AttemptFacts = {
+  attemptId: string;
+  attemptNumber: number;
+  state: AttemptState;
+  session?: SessionObservation;
+};
+
+export type ExternalFact = { taskId: string; lifecycle: DependencyLifecycle };
+
+export type NodeFacts = {
+  nodeId: string;
+  key: string;
+  taskId: string;
+  position: number;
+  required: boolean;
+  state: NodeState;
+  /** Recorded with the transition into the node's current state. */
+  cause?: NodeCause;
+  /** Keys of the nodes that must be completed first (workflow edges and task dependencies of the snapshot). */
+  dependsOn: readonly string[];
+  /** The node's latest attempt. */
+  attempt?: AttemptFacts;
+  /** MOD-04's verdict on the task's required acceptance criteria. */
+  acceptanceVerified: boolean;
+  /** MOD-04 prerequisites of the task that are outside the workflow. */
+  externals: readonly ExternalFact[];
+  /** What MOD-09 says about the approval named by an `approval_pending` cause (`closed`: denied, expired, cancelled, consumed). */
+  approval?: "pending" | "approved" | "closed";
+};
+
+export type RunFacts = {
+  runState: RunState;
+  gate: DispatchGateState;
+  concurrencyLimit: number;
+  /** Attempts that are `pending` or `running`, counted by the database's own claim table. */
+  activeAttempts: number;
+  nodes: readonly NodeFacts[];
+};
+
+export type NodeStep = { to: NodeState; cause?: NodeCause };
+
+export type Plan =
+  | { kind: "none" }
+  /** An attempt reached the end its session reported, and the node follows (possibly to `completed`). */
+  | {
+      kind: "settle_attempt";
+      nodeKey: string;
+      attemptId: string;
+      attemptTo: AttemptState;
+      attemptReasonCode?: string;
+      nodeSteps: readonly NodeStep[];
+      completesNode: boolean;
+    }
+  /** The session lives on: the attempt and node mirror it (running, or waiting for input). */
+  | { kind: "follow_session"; nodeKey: string; attemptId: string; attemptTo?: AttemptState; nodeSteps: readonly NodeStep[] }
+  /** The attempt ended earlier and the node waited for acceptance evidence that is verified now. */
+  | { kind: "complete_node"; nodeKey: string; nodeSteps: readonly NodeStep[] }
+  | { kind: "block_node"; nodeKey: string; cause: NodeCause }
+  | { kind: "dispatch"; nodeKey: string }
+  | { kind: "complete_run"; cancelNodeKeys: readonly string[] }
+  | { kind: "settle_run"; to: RunState; cause?: RunCause };
+
+export const REEVALUABLE_BLOCK_KINDS: readonly NodeCause["kind"][] = [
+  "prerequisite_failed",
+  "prerequisite_blocked",
+  "prerequisite_cancelled",
+  "external_prerequisite",
+];
+
+const isActiveAttempt = (attempt: AttemptFacts): boolean => attempt.state === "pending" || attempt.state === "running";
+
+export type PredecessorVerdict = { kind: "satisfied" } | { kind: "unmet" } | { kind: "failed"; cause: NodeCause };
+
+/**
+ * Whether a predecessor node is done, still to come, or can no longer be satisfied (WO-003). A node whose attempt
+ * failed waits for the user's retry decision (it is not `failed`), but its dependents are blocked meanwhile with the
+ * attempt named as the cause.
+ */
+export function predecessorVerdict(predecessor: Pick<NodeFacts, "key" | "taskId" | "state" | "attempt">): PredecessorVerdict {
+  const named = { nodeKey: predecessor.key, taskId: predecessor.taskId };
+  switch (predecessor.state) {
+    case "completed":
+      return { kind: "satisfied" };
+    case "failed":
+      return { kind: "failed", cause: { kind: "prerequisite_failed", ...named, code: "node_failed" } };
+    case "cancelled":
+      return { kind: "failed", cause: { kind: "prerequisite_cancelled", ...named, code: "node_cancelled" } };
+    case "blocked":
+      return { kind: "failed", cause: { kind: "prerequisite_blocked", ...named, code: "node_blocked" } };
+    case "waiting":
+      if (predecessor.attempt?.state === "failed") {
+        return { kind: "failed", cause: { kind: "prerequisite_failed", ...named, code: "attempt_failed" } };
+      }
+      if (predecessor.attempt?.state === "cancelled") {
+        return { kind: "failed", cause: { kind: "prerequisite_cancelled", ...named, code: "attempt_cancelled" } };
+      }
+      return { kind: "unmet" };
+    default:
+      return { kind: "unmet" };
+  }
+}
+
+export type Readiness = { kind: "ready" } | { kind: "wait" } | { kind: "blocked"; cause: NodeCause };
+
+/**
+ * A node is ready only when EVERY prerequisite is satisfied by evidence: each predecessor node completed and each
+ * MOD-04 prerequisite outside the workflow `satisfied`. One that can no longer be satisfied blocks the node with that
+ * prerequisite as the cause; one that is merely not done yet makes it wait.
+ */
+export function readinessOf(node: NodeFacts, byKey: ReadonlyMap<string, NodeFacts>): Readiness {
+  let waiting = false;
+  for (const key of [...node.dependsOn].sort()) {
+    const predecessor = byKey.get(key);
+    if (predecessor === undefined) throw new Error(`node ${node.key} depends on unknown node ${key}`);
+    const verdict = predecessorVerdict(predecessor);
+    if (verdict.kind === "failed") return { kind: "blocked", cause: verdict.cause };
+    if (verdict.kind === "unmet") waiting = true;
+  }
+  for (const external of [...node.externals].sort((a, b) => (a.taskId < b.taskId ? -1 : 1))) {
+    if (external.lifecycle === "failed" || external.lifecycle === "blocked") {
+      return { kind: "blocked", cause: { kind: "external_prerequisite", taskId: external.taskId, code: external.lifecycle } };
+    }
+    if (external.lifecycle !== "satisfied") waiting = true;
+  }
+  return waiting ? { kind: "wait" } : { kind: "ready" };
+}
+
+/** A node the scheduler may (re)consider for dispatch or blocking: not started, or blocked for a reason that can pass. */
+export function isReconsiderable(node: NodeFacts): boolean {
+  if (node.state === "pending") return true;
+  if (node.state !== "blocked" || node.cause === undefined) return false;
+  if (REEVALUABLE_BLOCK_KINDS.includes(node.cause.kind)) return true;
+  return node.cause.kind === "approval_pending" && node.approval === "approved";
+}
+
+/** The states to enter, in order, to get a node from `from` to `to`; each intermediate state is marked as a bridge. */
+export function nodeStepsTo(from: NodeState, to: NodeState, cause?: NodeCause): NodeStep[] | undefined {
+  const path = nodePath(from, to);
+  if (path === undefined) return undefined;
+  return path.map((state, index): NodeStep => {
+    if (index < path.length - 1) return { to: state, cause: { kind: "bridge", via: state } };
+    return cause === undefined ? { to: state } : { to: state, cause };
+  });
+}
+
+export function runStepsTo(from: RunState, to: RunState, cause?: RunCause): { to: RunState; cause?: RunCause }[] | undefined {
+  const path = runPath(from, to);
+  if (path === undefined) return undefined;
+  return path.map((state, index) => {
+    if (index < path.length - 1) return { to: state, cause: { kind: "bridge" as const, via: state } };
+    return cause === undefined ? { to: state } : { to: state, cause };
+  });
+}
+
+function followSession(node: NodeFacts, attempt: AttemptFacts, session: SessionObservation): Plan {
+  const attemptNumber = attempt.attemptNumber;
+  const failure = (to: "failed" | "cancelled", kind: "attempt_failed" | "attempt_cancelled", code: string | undefined): Plan => {
+    const cause: NodeCause = { kind, attemptNumber, ...(code === undefined ? {} : { code }) };
+    // Only a node that never ran (`queued`) has no way to `waiting`; it is blocked, a start that failed.
+    const nodeSteps: NodeStep[] =
+      node.state === "queued" ? [{ to: "blocked", cause }] : node.state === "running" ? [{ to: "waiting", cause }] : [];
+    return {
+      kind: "settle_attempt",
+      nodeKey: node.key,
+      attemptId: attempt.attemptId,
+      attemptTo: to,
+      ...(code === undefined ? {} : { attemptReasonCode: code }),
+      nodeSteps,
+      completesNode: false,
+    };
+  };
+  switch (session.lifecycle) {
+    case "creating":
+      return { kind: "none" };
+    case "running": {
+      const nodeSteps = node.state === "queued" || node.state === "waiting" ? (nodeStepsTo(node.state, "running") ?? []) : [];
+      const attemptTo = attempt.state === "pending" ? "running" : undefined;
+      if (nodeSteps.length === 0 && attemptTo === undefined) return { kind: "none" };
+      return { kind: "follow_session", nodeKey: node.key, attemptId: attempt.attemptId, ...(attemptTo === undefined ? {} : { attemptTo }), nodeSteps };
+    }
+    case "waiting": {
+      const nodeSteps =
+        node.state === "queued" || node.state === "running"
+          ? (nodeStepsTo(node.state, "waiting", { kind: "session_waiting_input", attemptNumber }) ?? [])
+          : [];
+      const attemptTo = attempt.state === "pending" ? "running" : undefined;
+      if (nodeSteps.length === 0 && attemptTo === undefined) return { kind: "none" };
+      return { kind: "follow_session", nodeKey: node.key, attemptId: attempt.attemptId, ...(attemptTo === undefined ? {} : { attemptTo }), nodeSteps };
+    }
+    case "stopped": {
+      if (!session.verified) return { kind: "none" };
+      const target = node.acceptanceVerified ? "completed" : "waiting";
+      const cause: NodeCause | undefined = node.acceptanceVerified ? undefined : { kind: "awaiting_acceptance_evidence", attemptNumber };
+      const nodeSteps = node.state === target ? [] : (nodeStepsTo(node.state, target, cause) ?? []);
+      return {
+        kind: "settle_attempt",
+        nodeKey: node.key,
+        attemptId: attempt.attemptId,
+        attemptTo: "completed",
+        nodeSteps,
+        completesNode: node.acceptanceVerified,
+      };
+    }
+    case "failed":
+      return failure("failed", "attempt_failed", session.failureCode);
+    case "cancelled":
+      return failure("cancelled", "attempt_cancelled", session.failureCode);
+    case "archived":
+      return failure("failed", "attempt_failed", "SESSION_ARCHIVED_UNOBSERVED");
+  }
+}
+
+/** What to do about a node because of what its attempt or session evidence says; `none` when nothing follows from it. */
+function planFromEvidence(node: NodeFacts): Plan {
+  const attempt = node.attempt;
+  if (attempt === undefined) return { kind: "none" };
+  if (isActiveAttempt(attempt)) {
+    return attempt.session === undefined ? { kind: "none" } : followSession(node, attempt, attempt.session);
+  }
+  if (attempt.state === "completed" && node.state === "waiting" && node.acceptanceVerified) {
+    const nodeSteps = nodeStepsTo("waiting", "completed");
+    return nodeSteps === undefined ? { kind: "none" } : { kind: "complete_node", nodeKey: node.key, nodeSteps };
+  }
+  return { kind: "none" };
+}
+
+const DISPATCHABLE_RUN_STATES: readonly RunState[] = ["queued", "running"];
+
+export const canDispatchInRunState = (state: RunState): boolean => DISPATCHABLE_RUN_STATES.includes(state);
+
+/** Nodes (by position) that are ready to be dispatched now, except those the caller already tried without progress. */
+export function dispatchCandidates(facts: RunFacts, skip: ReadonlySet<string> = new Set()): NodeFacts[] {
+  const byKey = new Map(facts.nodes.map((node) => [node.key, node]));
+  return [...facts.nodes]
+    .sort((a, b) => a.position - b.position)
+    .filter((node) => !skip.has(node.key) && isReconsiderable(node) && readinessOf(node, byKey).kind === "ready");
+}
+
+function runCompletable(facts: RunFacts): boolean {
+  const required = facts.nodes.filter((node) => node.required);
+  return required.length > 0 && required.every((node) => node.state === "completed") && facts.activeAttempts === 0;
+}
+
+/**
+ * The single next thing the scheduler should do for a run, from facts only (the application reads the facts and
+ * performs the step in one transaction, then asks again until `none`). Order: what the evidence of sessions says
+ * first, then completion, then blocking, then dispatch within the confirmed concurrency limit, last the run's own state.
+ */
+export function planNext(facts: RunFacts, skip: ReadonlySet<string> = new Set()): Plan {
+  if (isTerminalRunState(facts.runState)) return { kind: "none" };
+  const byPosition = [...facts.nodes].sort((a, b) => a.position - b.position);
+  for (const node of byPosition) {
+    const plan = planFromEvidence(node);
+    if (plan.kind !== "none") return plan;
+  }
+  if (runCompletable(facts)) {
+    return {
+      kind: "complete_run",
+      cancelNodeKeys: byPosition.filter((node) => !node.required && node.state !== "completed" && node.state !== "cancelled" && node.state !== "failed").map((node) => node.key),
+    };
+  }
+  const byKey = new Map(facts.nodes.map((node) => [node.key, node]));
+  for (const node of byPosition) {
+    if (node.state !== "pending") continue;
+    const readiness = readinessOf(node, byKey);
+    if (readiness.kind === "blocked") return { kind: "block_node", nodeKey: node.key, cause: readiness.cause };
+  }
+  const candidates = dispatchCandidates(facts, skip);
+  const gateOpen = facts.gate === "open";
+  if (gateOpen && canDispatchInRunState(facts.runState) && facts.activeAttempts < facts.concurrencyLimit) {
+    const first = candidates[0];
+    if (first !== undefined) return { kind: "dispatch", nodeKey: first.key };
+  }
+  return settleRun(facts, candidates.length > 0);
+}
+
+function settleRun(facts: RunFacts, workAvailable: boolean): Plan {
+  if (facts.runState === "paused") return { kind: "none" };
+  const target: RunState = facts.activeAttempts > 0 || (facts.gate === "open" && workAvailable) ? "running" : "waiting";
+  if (target === facts.runState) return { kind: "none" };
+  if (runStepsTo(facts.runState, target) === undefined) return { kind: "none" };
+  return {
+    kind: "settle_run",
+    to: target,
+    cause: target === "running" ? { kind: "work_available" } : { kind: "no_progress_possible" },
+  };
+}
+
+/** Human-readable text of a cause for the `reason` column and views (ids and codes only). */
+export function describeCause(cause: NodeCause): string {
+  const code = cause.code === undefined ? "" : ` (${cause.code})`;
+  switch (cause.kind) {
+    case "prerequisite_failed":
+      return `prerequisite node "${cause.nodeKey ?? "?"}" failed${code}`;
+    case "prerequisite_blocked":
+      return `prerequisite node "${cause.nodeKey ?? "?"}" is blocked`;
+    case "prerequisite_cancelled":
+      return `prerequisite node "${cause.nodeKey ?? "?"}" was cancelled${code}`;
+    case "external_prerequisite":
+      return `prerequisite task ${cause.taskId ?? "?"} outside the workflow cannot be satisfied${code}`;
+    case "dispatch_refused":
+      return `dispatch refused${code}`;
+    case "approval_pending":
+      return `waiting for approval ${cause.approvalId ?? "?"}`;
+    case "attempt_failed":
+      return `attempt ${cause.attemptNumber ?? "?"} failed${code}`;
+    case "attempt_cancelled":
+      return `attempt ${cause.attemptNumber ?? "?"} was cancelled${code}`;
+    case "session_waiting_input":
+      return `the session of attempt ${cause.attemptNumber ?? "?"} waits for input`;
+    case "awaiting_acceptance_evidence":
+      return `attempt ${cause.attemptNumber ?? "?"} ended; the acceptance criteria are not verified yet`;
+    case "not_needed":
+      return "not needed: every required node completed";
+    case "bridge":
+      return `passes through ${cause.via ?? "?"}: the transition table has no direct move`;
+  }
+}
+
+/**
+ * The cause to show for a node: what was recorded when it blocked, and for a waiting node what its attempt says now
+ * (the node does not change state when only the reason changes).
+ */
+export function effectiveCause(node: Pick<NodeFacts, "state" | "cause" | "attempt">): NodeCause | undefined {
+  if (node.state === "waiting" && node.attempt !== undefined) {
+    const attemptNumber = node.attempt.attemptNumber;
+    switch (node.attempt.state) {
+      case "failed":
+        return { kind: "attempt_failed", attemptNumber };
+      case "cancelled":
+        return { kind: "attempt_cancelled", attemptNumber };
+      case "completed":
+        return { kind: "awaiting_acceptance_evidence", attemptNumber };
+      default:
+        return { kind: "session_waiting_input", attemptNumber };
+    }
+  }
+  return node.cause;
+}

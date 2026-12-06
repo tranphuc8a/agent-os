@@ -1,18 +1,33 @@
 import { z } from "zod";
 import {
   evidenceRefSchema,
+  nodeCauseSchema,
+  runCauseSchema,
   workflowEdgeSchema,
   workflowNodeSchema,
   type AgentRole,
+  type AttemptState,
+  type DispatchGateState,
   type EvidenceRef,
+  type NodeCause,
   type NodeState,
+  type RunCause,
+  type RunControlOperation,
+  type RunControlOutcomeState,
   type RunState,
   type RunStateSource,
   type WorkflowEdge,
   type WorkflowLifecycle,
   type WorkflowNode,
 } from "../../../shared/contracts/index.js";
-import { checkNodeTransition, checkRunTransition, type VerifiedCompletion } from "../../domain/orchestration/stateMachine.js";
+import {
+  checkAttemptTransition,
+  checkNodeTransition,
+  checkRunTransition,
+  isAllowedControlOutcome,
+  type VerifiedCompletion,
+  type VerifiedNodeCompletion,
+} from "../../domain/orchestration/stateMachine.js";
 import type { Db } from "./database.js";
 
 const structureSchema = z.object({ nodes: z.array(workflowNodeSchema), edges: z.array(workflowEdgeSchema) });
@@ -390,7 +405,13 @@ export function insertRunNode(db: Db, node: NewRunNode): void {
   );
 }
 
-export type StoredRunNode = NewRunNode & { state: NodeState; updatedAt: string };
+export type StoredRunNode = NewRunNode & {
+  state: NodeState;
+  updatedAt: string;
+  cause?: NodeCause;
+  /** Evidence of the transition into the current state. */
+  evidence: EvidenceRef[];
+};
 
 type NodeRow = {
   node_id: string;
@@ -405,13 +426,15 @@ type NodeRow = {
   required: number;
   state: NodeState;
   updated_at: string;
+  cause_json: string | null;
+  evidence_json: string;
 };
 
 export function listRunNodes(db: Db, runId: string): StoredRunNode[] {
   const rows = db
     .prepare(
       `SELECT n.node_id, n.run_id, n.node_key, n.position, n.title, n.task_id, n.agent_id, n.agent_snapshot_id,
-              n.agent_role, n.required, h.to_state AS state, h.occurred_at AS updated_at
+              n.agent_role, n.required, h.to_state AS state, h.occurred_at AS updated_at, h.cause_json, h.evidence_json
          FROM run_nodes n
          JOIN run_node_state_history h ON h.node_id = n.node_id
           AND h.step = (SELECT MAX(step) FROM run_node_state_history WHERE node_id = n.node_id)
@@ -432,6 +455,8 @@ export function listRunNodes(db: Db, runId: string): StoredRunNode[] {
     required: row.required === 1,
     state: row.state,
     updatedAt: row.updated_at,
+    evidence: evidenceListSchema.parse(JSON.parse(row.evidence_json)),
+    ...(row.cause_json === null ? {} : { cause: nodeCauseSchema.parse(JSON.parse(row.cause_json)) }),
   }));
 }
 
@@ -468,11 +493,12 @@ export class TransitionRejectedError extends Error {
   }
 }
 
-export type NewTransition<S extends string> = {
+export type NewTransition<S extends string, C = never> = {
   to: S;
   source: RunStateSource;
   evidence: readonly EvidenceRef[];
   reason?: string;
+  cause?: C;
   eventId: string;
   correlationId: string;
   occurredAt: string;
@@ -481,7 +507,12 @@ export type NewTransition<S extends string> = {
 const RUN_STEP = "SELECT step, to_state FROM run_state_history WHERE run_id = ? ORDER BY step DESC LIMIT 1";
 const NODE_STEP = "SELECT step, to_state FROM run_node_state_history WHERE node_id = ? ORDER BY step DESC LIMIT 1";
 
-const historyValues = (id: string, step: number, from: string | null, transition: NewTransition<string>): (string | number | null)[] => [
+const historyValues = (
+  id: string,
+  step: number,
+  from: string | null,
+  transition: Omit<NewTransition<string>, "cause">,
+): (string | number | null)[] => [
   id,
   step,
   from,
@@ -494,20 +525,23 @@ const historyValues = (id: string, step: number, from: string | null, transition
   transition.occurredAt,
 ];
 
-function insertRunHistoryRow(db: Db, runId: string, step: number, from: string | null, transition: NewTransition<string>): void {
+const causeValue = (transition: NewTransition<string, object>): string | null =>
+  transition.cause === undefined ? null : JSON.stringify(transition.cause);
+
+function insertRunHistoryRow(db: Db, runId: string, step: number, from: string | null, transition: NewTransition<string, object>): void {
   db.prepare(
     `INSERT INTO run_state_history
-       (run_id, step, from_state, to_state, source, evidence_json, reason, event_id, correlation_id, occurred_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(...historyValues(runId, step, from, transition));
+       (run_id, step, from_state, to_state, source, evidence_json, reason, event_id, correlation_id, occurred_at, cause_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(...historyValues(runId, step, from, transition), causeValue(transition));
 }
 
-function insertNodeHistoryRow(db: Db, nodeId: string, step: number, from: string | null, transition: NewTransition<string>): void {
+function insertNodeHistoryRow(db: Db, nodeId: string, step: number, from: string | null, transition: NewTransition<string, object>): void {
   db.prepare(
     `INSERT INTO run_node_state_history
-       (node_id, step, from_state, to_state, source, evidence_json, reason, event_id, correlation_id, occurred_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(...historyValues(nodeId, step, from, transition));
+       (node_id, step, from_state, to_state, source, evidence_json, reason, event_id, correlation_id, occurred_at, cause_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(...historyValues(nodeId, step, from, transition), causeValue(transition));
 }
 
 /**
@@ -515,7 +549,12 @@ function insertNodeHistoryRow(db: Db, nodeId: string, step: number, from: string
  * history, and the state machine decides whether the move is allowed before anything is written. `completed` needs a
  * `VerifiedCompletion` that names exactly the run's required nodes. The database re-checks all of it (triggers).
  */
-export function appendRunTransition(db: Db, runId: string, transition: NewTransition<RunState>, completion?: VerifiedCompletion): void {
+export function appendRunTransition(
+  db: Db,
+  runId: string,
+  transition: NewTransition<RunState, RunCause>,
+  completion?: VerifiedCompletion,
+): void {
   const last = db.prepare(RUN_STEP).get(runId) as { step: number; to_state: RunState } | undefined;
   const from = last?.to_state ?? null;
   const verdict = checkRunTransition(
@@ -537,10 +576,19 @@ export function appendRunTransition(db: Db, runId: string, transition: NewTransi
   insertRunHistoryRow(db, runId, (last?.step ?? 0) + 1, from, transition);
 }
 
-export function appendNodeTransition(db: Db, nodeId: string, transition: NewTransition<NodeState>): void {
+/** `completed` needs a `VerifiedNodeCompletion` (only `verifyNodeCompletion` makes one); the database re-checks it. */
+export function appendNodeTransition(
+  db: Db,
+  nodeId: string,
+  transition: NewTransition<NodeState, NodeCause>,
+  completion?: VerifiedNodeCompletion,
+): void {
   const last = db.prepare(NODE_STEP).get(nodeId) as { step: number; to_state: NodeState } | undefined;
   const from = last?.to_state ?? null;
-  const verdict = checkNodeTransition({ from, to: transition.to, source: transition.source, evidence: transition.evidence });
+  const verdict = checkNodeTransition(
+    { from, to: transition.to, source: transition.source, evidence: transition.evidence },
+    completion,
+  );
   if (!verdict.ok) throw new TransitionRejectedError(verdict.reason);
   insertNodeHistoryRow(db, nodeId, (last?.step ?? 0) + 1, from, transition);
 }
@@ -558,7 +606,7 @@ export function findActiveRunOfTask(db: Db, taskId: string): string | undefined 
   return row?.run_id;
 }
 
-export type StoredRunStateRecord = Omit<NewStateRecord<RunState>, "correlationId">;
+export type StoredRunStateRecord = Omit<NewStateRecord<RunState>, "correlationId"> & { cause?: RunCause };
 
 export function listRunStateRecords(db: Db, runId: string): StoredRunStateRecord[] {
   const rows = db
@@ -572,6 +620,7 @@ export function listRunStateRecords(db: Db, runId: string): StoredRunStateRecord
     reason: string | null;
     event_id: string;
     occurred_at: string;
+    cause_json: string | null;
   }[];
   return rows.map((row) => ({
     step: row.step,
@@ -580,7 +629,315 @@ export function listRunStateRecords(db: Db, runId: string): StoredRunStateRecord
     source: row.source,
     evidence: evidenceListSchema.parse(JSON.parse(row.evidence_json)),
     ...(row.reason === null ? {} : { reason: row.reason }),
+    ...(row.cause_json === null ? {} : { cause: runCauseSchema.parse(JSON.parse(row.cause_json)) }),
     eventId: row.event_id,
     occurredAt: row.occurred_at,
   }));
+}
+
+export type NewAttempt = {
+  attemptId: string;
+  nodeId: string;
+  attemptNumber: number;
+  retryOfAttemptId: string | null;
+  sessionId: string;
+  createdAt: string;
+};
+
+export type StoredAttempt = NewAttempt & {
+  seq: number;
+  runId: string;
+  state: AttemptState;
+  updatedAt: string;
+  evidence: EvidenceRef[];
+  reason?: string;
+};
+
+type AttemptRow = {
+  seq: number;
+  attempt_id: string;
+  node_id: string;
+  run_id: string;
+  attempt_number: number;
+  retry_of_attempt_id: string | null;
+  session_id: string;
+  created_at: string;
+  state: AttemptState;
+  updated_at: string;
+  evidence_json: string;
+  reason: string | null;
+};
+
+const ATTEMPT_SELECT = `SELECT a.seq, a.attempt_id, a.node_id, n.run_id, a.attempt_number, a.retry_of_attempt_id, a.session_id,
+       a.created_at, h.to_state AS state, h.occurred_at AS updated_at, h.evidence_json, h.reason
+  FROM node_attempts a
+  JOIN run_nodes n ON n.node_id = a.node_id
+  JOIN node_attempt_state_history h ON h.attempt_id = a.attempt_id
+   AND h.step = (SELECT MAX(step) FROM node_attempt_state_history WHERE attempt_id = a.attempt_id)`;
+
+const toAttempt = (row: AttemptRow): StoredAttempt => ({
+  seq: row.seq,
+  attemptId: row.attempt_id,
+  nodeId: row.node_id,
+  runId: row.run_id,
+  attemptNumber: row.attempt_number,
+  retryOfAttemptId: row.retry_of_attempt_id,
+  sessionId: row.session_id,
+  createdAt: row.created_at,
+  state: row.state,
+  updatedAt: row.updated_at,
+  evidence: evidenceListSchema.parse(JSON.parse(row.evidence_json)),
+  ...(row.reason === null ? {} : { reason: row.reason }),
+});
+
+const ATTEMPT_STEP = "SELECT step, to_state FROM node_attempt_state_history WHERE attempt_id = ? ORDER BY step DESC LIMIT 1";
+
+/**
+ * Records one dispatch: the attempt row and its first state (`pending`), in the caller's transaction. The database
+ * refuses an attempt for a run that is not live, with the gate closed, beyond the concurrency limit, for a node that
+ * already has a live attempt, or whose session does not carry the node's run, task, agent and agent snapshot.
+ */
+export function insertAttempt(
+  db: Db,
+  attempt: NewAttempt,
+  first: { evidence: readonly EvidenceRef[]; eventId: string; correlationId: string },
+): void {
+  const verdict = checkAttemptTransition({ from: null, to: "pending", source: "scheduler", evidence: first.evidence });
+  if (!verdict.ok) throw new TransitionRejectedError(verdict.reason);
+  db.prepare(
+    `INSERT INTO node_attempts (attempt_id, node_id, attempt_number, retry_of_attempt_id, session_id, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run(attempt.attemptId, attempt.nodeId, attempt.attemptNumber, attempt.retryOfAttemptId, attempt.sessionId, attempt.createdAt);
+  db.prepare(
+    `INSERT INTO node_attempt_state_history
+       (attempt_id, step, from_state, to_state, source, evidence_json, reason, event_id, correlation_id, occurred_at)
+     VALUES (?, 1, NULL, 'pending', 'scheduler', ?, NULL, ?, ?, ?)`,
+  ).run(attempt.attemptId, JSON.stringify(first.evidence), first.eventId, first.correlationId, attempt.createdAt);
+}
+
+export function appendAttemptTransition(db: Db, attemptId: string, transition: NewTransition<AttemptState>): void {
+  const last = db.prepare(ATTEMPT_STEP).get(attemptId) as { step: number; to_state: AttemptState } | undefined;
+  const from = last?.to_state ?? null;
+  const verdict = checkAttemptTransition({ from, to: transition.to, source: transition.source, evidence: transition.evidence });
+  if (!verdict.ok) throw new TransitionRejectedError(verdict.reason);
+  db.prepare(
+    `INSERT INTO node_attempt_state_history
+       (attempt_id, step, from_state, to_state, source, evidence_json, reason, event_id, correlation_id, occurred_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(...historyValues(attemptId, (last?.step ?? 0) + 1, from, transition));
+}
+
+export function listRunAttempts(db: Db, runId: string): StoredAttempt[] {
+  return (db.prepare(`${ATTEMPT_SELECT} WHERE n.run_id = ? ORDER BY a.seq`).all(runId) as AttemptRow[]).map(toAttempt);
+}
+
+export function findAttemptBySession(db: Db, sessionId: string): StoredAttempt | undefined {
+  const row = db.prepare(`${ATTEMPT_SELECT} WHERE a.session_id = ?`).get(sessionId) as AttemptRow | undefined;
+  return row === undefined ? undefined : toAttempt(row);
+}
+
+/** Attempts that are pending or running, from the database's claim table (the number the concurrency limit is held to). */
+export function countActiveAttempts(db: Db, runId: string): number {
+  return (db.prepare("SELECT COUNT(*) AS n FROM active_run_attempts WHERE run_id = ?").get(runId) as { n: number }).n;
+}
+
+/** Runs that have an attempt in flight, whatever the state of the run. */
+export function listRunIdsWithActiveAttempts(db: Db): string[] {
+  return (db.prepare("SELECT DISTINCT run_id FROM active_run_attempts ORDER BY run_id").all() as { run_id: string }[]).map(
+    (row) => row.run_id,
+  );
+}
+
+export type StoredGate = { state: DispatchGateState; step: number; since?: string; evidence: EvidenceRef[]; controlId?: string };
+
+/** The gate is the last row of its history; a run whose gate was never closed has no row and is open. */
+export function readGate(db: Db, runId: string): StoredGate {
+  const row = db
+    .prepare(
+      "SELECT step, to_state, control_id, evidence_json, occurred_at FROM run_dispatch_gate_history WHERE run_id = ? ORDER BY step DESC LIMIT 1",
+    )
+    .get(runId) as { step: number; to_state: DispatchGateState; control_id: string; evidence_json: string; occurred_at: string } | undefined;
+  if (row === undefined) return { state: "open", step: 0, evidence: [] };
+  return {
+    state: row.to_state,
+    step: row.step,
+    since: row.occurred_at,
+    evidence: evidenceListSchema.parse(JSON.parse(row.evidence_json)),
+    controlId: row.control_id,
+  };
+}
+
+export type NewGateChange = {
+  to: DispatchGateState;
+  controlId: string;
+  source: "user" | "scheduler" | "recovery";
+  evidence: readonly EvidenceRef[];
+  eventId: string;
+  correlationId: string;
+  occurredAt: string;
+};
+
+/** Appends the gate's next state; the step and the previous state come from the stored history. Returns the step. */
+export function appendGateChange(db: Db, runId: string, change: NewGateChange): number {
+  const last = readGate(db, runId);
+  if (last.step > 0 && last.state === change.to) throw new TransitionRejectedError(`the dispatch gate is already ${change.to}`);
+  if (change.evidence.length === 0) throw new TransitionRejectedError("a gate change needs evidence");
+  const step = last.step + 1;
+  db.prepare(
+    `INSERT INTO run_dispatch_gate_history
+       (run_id, step, from_state, to_state, control_id, source, evidence_json, event_id, correlation_id, occurred_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    runId,
+    step,
+    last.step === 0 ? null : last.state,
+    change.to,
+    change.controlId,
+    change.source,
+    JSON.stringify(change.evidence),
+    change.eventId,
+    change.correlationId,
+    change.occurredAt,
+  );
+  return step;
+}
+
+export type NewControl = {
+  controlId: string;
+  runId: string;
+  operation: RunControlOperation;
+  reason?: string;
+  eventId: string;
+  correlationId: string;
+  requestedAt: string;
+};
+
+export type StoredControl = {
+  seq: number;
+  controlId: string;
+  runId: string;
+  operation: RunControlOperation;
+  outcome: RunControlOutcomeState;
+  outcomeStep: number;
+  gateStep?: number;
+  requestedAt: string;
+  updatedAt: string;
+  reason?: string;
+  evidence: EvidenceRef[];
+};
+
+type ControlRow = {
+  seq: number;
+  control_id: string;
+  run_id: string;
+  operation: RunControlOperation;
+  reason: string | null;
+  requested_at: string;
+  outcome: RunControlOutcomeState;
+  outcome_step: number;
+  gate_step: number | null;
+  updated_at: string;
+  evidence_json: string;
+};
+
+const CONTROL_SELECT = `SELECT c.seq, c.control_id, c.run_id, c.operation, c.reason, c.requested_at,
+       o.outcome, o.step AS outcome_step, o.gate_step, o.occurred_at AS updated_at, o.evidence_json
+  FROM run_controls c
+  JOIN run_control_outcomes o ON o.control_id = c.control_id
+   AND o.step = (SELECT MAX(step) FROM run_control_outcomes WHERE control_id = c.control_id)`;
+
+const toControl = (row: ControlRow): StoredControl => ({
+  seq: row.seq,
+  controlId: row.control_id,
+  runId: row.run_id,
+  operation: row.operation,
+  outcome: row.outcome,
+  outcomeStep: row.outcome_step,
+  ...(row.gate_step === null ? {} : { gateStep: row.gate_step }),
+  requestedAt: row.requested_at,
+  updatedAt: row.updated_at,
+  ...(row.reason === null ? {} : { reason: row.reason }),
+  evidence: evidenceListSchema.parse(JSON.parse(row.evidence_json)),
+});
+
+/** Records the request and its first outcome (`pending`) together, so a control never exists without an outcome. */
+export function insertControl(db: Db, control: NewControl, pending: { evidence: readonly EvidenceRef[]; eventId: string }): void {
+  if (pending.evidence.length === 0) throw new TransitionRejectedError("a control outcome needs evidence");
+  db.prepare(
+    `INSERT INTO run_controls (control_id, run_id, operation, requested_by, reason, event_id, correlation_id, requested_at)
+     VALUES (?, ?, ?, 'user', ?, ?, ?, ?)`,
+  ).run(control.controlId, control.runId, control.operation, control.reason ?? null, control.eventId, control.correlationId, control.requestedAt);
+  db.prepare(
+    `INSERT INTO run_control_outcomes
+       (control_id, step, from_outcome, outcome, gate_step, evidence_json, reason, event_id, correlation_id, occurred_at)
+     VALUES (?, 1, NULL, 'pending', NULL, ?, NULL, ?, ?, ?)`,
+  ).run(control.controlId, JSON.stringify(pending.evidence), pending.eventId, control.correlationId, control.requestedAt);
+}
+
+export type NewControlOutcome = {
+  outcome: Exclude<RunControlOutcomeState, "pending">;
+  /** The gate row that evidences a confirmation; required for `confirmed`, refused otherwise. */
+  gateStep?: number;
+  evidence: readonly EvidenceRef[];
+  reason?: string;
+  eventId: string;
+  correlationId: string;
+  occurredAt: string;
+};
+
+export function appendControlOutcome(db: Db, controlId: string, next: NewControlOutcome): void {
+  const last = db
+    .prepare("SELECT step, outcome FROM run_control_outcomes WHERE control_id = ? ORDER BY step DESC LIMIT 1")
+    .get(controlId) as { step: number; outcome: RunControlOutcomeState } | undefined;
+  if (last === undefined) throw new TransitionRejectedError("a control has no outcome yet");
+  if (!isAllowedControlOutcome(last.outcome, next.outcome)) {
+    throw new TransitionRejectedError(`${last.outcome} -> ${next.outcome} is not an allowed control outcome`);
+  }
+  if ((next.outcome === "confirmed") !== (next.gateStep !== undefined)) {
+    throw new TransitionRejectedError("only a confirmed control names the gate step that evidences it");
+  }
+  if (next.evidence.length === 0) throw new TransitionRejectedError("a control outcome needs evidence");
+  db.prepare(
+    `INSERT INTO run_control_outcomes
+       (control_id, step, from_outcome, outcome, gate_step, evidence_json, reason, event_id, correlation_id, occurred_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    controlId,
+    last.step + 1,
+    last.outcome,
+    next.outcome,
+    next.gateStep ?? null,
+    JSON.stringify(next.evidence),
+    next.reason ?? null,
+    next.eventId,
+    next.correlationId,
+    next.occurredAt,
+  );
+}
+
+export function findControl(db: Db, controlId: string): StoredControl | undefined {
+  const row = db.prepare(`${CONTROL_SELECT} WHERE c.control_id = ?`).get(controlId) as ControlRow | undefined;
+  return row === undefined ? undefined : toControl(row);
+}
+
+/** The newest control of a run, whatever its outcome. */
+export function findLatestControl(db: Db, runId: string): StoredControl | undefined {
+  const row = db.prepare(`${CONTROL_SELECT} WHERE c.run_id = ? ORDER BY c.seq DESC LIMIT 1`).get(runId) as ControlRow | undefined;
+  return row === undefined ? undefined : toControl(row);
+}
+
+/** Newest first; the cursor is the `seq` of the last control of the previous page. */
+export function listControls(db: Db, runId: string, page: { cursor?: number; limit: number }): StoredControl[] {
+  const rows =
+    page.cursor === undefined
+      ? (db.prepare(`${CONTROL_SELECT} WHERE c.run_id = ? ORDER BY c.seq DESC LIMIT ?`).all(runId, page.limit) as ControlRow[])
+      : (db
+          .prepare(`${CONTROL_SELECT} WHERE c.run_id = ? AND c.seq < ? ORDER BY c.seq DESC LIMIT ?`)
+          .all(runId, page.cursor, page.limit) as ControlRow[]);
+  return rows.map(toControl);
+}
+
+/** Controls still `pending` or `unknown`: the ones the scheduler must try to settle (oldest first). */
+export function listUnsettledControls(db: Db): StoredControl[] {
+  return (db.prepare(`${CONTROL_SELECT} WHERE o.outcome IN ('pending', 'unknown') ORDER BY c.seq`).all() as ControlRow[]).map(toControl);
 }

@@ -6,7 +6,7 @@ import { createRunLookupPort, createRunPolicyPort } from "../../src/server/appli
 import { findRun } from "../../src/server/infrastructure/sqlite/orchestrationRepository.js";
 import { getProject, saveProject } from "../../src/server/infrastructure/sqlite/projectRepository.js";
 import { command } from "./helpers/agentsKit.js";
-import { nextRunState, setupOrchestration, startRun, type OrchEnv } from "./helpers/orchestrationKit.js";
+import { nextRunState, rawPauseRun, setupOrchestration, startRun, type OrchEnv } from "./helpers/orchestrationKit.js";
 
 let env: OrchEnv;
 
@@ -60,7 +60,8 @@ describe("RunPolicyPort backed by MOD-07 (MOD-09 gate)", () => {
     for (const state of ["waiting", "paused", "blocked", "awaiting_approval"] as const) {
       outcomes[state] = await stateOf((id) => {
         nextRunState(env, id, "running");
-        nextRunState(env, id, state);
+        if (state === "paused") rawPauseRun(env, id);
+        else nextRunState(env, id, state);
       });
     }
     outcomes.planning = await stateOf((id) => nextRunState(env, id, "planning"));
@@ -85,7 +86,7 @@ describe("RunPolicyPort backed by MOD-07 (MOD-09 gate)", () => {
     const run = await startRun(env);
     nextRunState(env, run.run.runId, "running");
     expect(enforce(run.run.runId).kind).not.toBe("run_policy_not_confirmed");
-    nextRunState(env, run.run.runId, "paused");
+    rawPauseRun(env, run.run.runId);
     expect(enforce(run.run.runId)).toMatchObject({ kind: "run_policy_not_confirmed" });
   });
 

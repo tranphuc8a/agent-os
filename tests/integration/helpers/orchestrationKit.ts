@@ -14,6 +14,11 @@ import {
   type WorkflowDetail,
 } from "../../../src/shared/contracts/index.js";
 import {
+  appendAttemptTransition,
+  appendControlOutcome,
+  appendGateChange,
+  insertAttempt,
+  insertControl,
   insertRun,
   insertRunNode,
   insertRunSnapshot,
@@ -24,6 +29,7 @@ import {
   type NewSnapshot,
 } from "../../../src/server/infrastructure/sqlite/orchestrationRepository.js";
 import { insertGrant } from "../../../src/server/infrastructure/sqlite/projectRepository.js";
+import { insertSession } from "../../../src/server/infrastructure/sqlite/sessionRepository.js";
 import { createTask, seedProject } from "./tasksKit.js";
 import { command, createAgent, snapshotNow } from "./agentsKit.js";
 import { HOST_HEADER, startHarness, type Auth, type Harness, type HarnessOptions } from "./harness.js";
@@ -414,4 +420,138 @@ export async function startRun(env: OrchEnv, overrides: Partial<PlanRequest> = {
   const body = res.body;
   if (!body.ok) throw new Error(`workflow.run.start failed: ${body.error.code} ${body.error.message}`);
   return runDetailSchema.parse(body.data);
+}
+
+type NodeRow = { run_id: string; task_id: string; agent_id: string; agent_snapshot_id: string; project_id: string };
+
+function nodeRow(env: OrchEnv, nodeId: string): NodeRow {
+  return env.h.container.db
+    .prepare(
+      `SELECT n.run_id, n.task_id, n.agent_id, n.agent_snapshot_id, r.project_id
+         FROM run_nodes n JOIN runs r ON r.run_id = n.run_id WHERE n.node_id = ?`,
+    )
+    .get(nodeId) as NodeRow;
+}
+
+/** A session carrying the run, task, agent and agent snapshot of a node, as the dispatch writes it. */
+export function seedSession(env: OrchEnv, nodeId: string): string {
+  const node = nodeRow(env, nodeId);
+  const sessionId = randomUUID();
+  insertSession(env.h.container.db, {
+    sessionId,
+    runtimeId: env.runtimeId,
+    agentId: node.agent_id,
+    agentSnapshotId: node.agent_snapshot_id,
+    projectId: node.project_id,
+    taskId: node.task_id,
+    runId: node.run_id,
+    createdAt: STAMP,
+  });
+  return sessionId;
+}
+
+/** Raw: one dispatch of a node (session + attempt, `pending`); the database decides whether it is allowed. */
+export function seedAttempt(env: OrchEnv, nodeId: string, sessionId: string = seedSession(env, nodeId)): { attemptId: string; sessionId: string } {
+  const db = env.h.container.db;
+  const last = db.prepare("SELECT attempt_id, attempt_number FROM node_attempts WHERE node_id = ? ORDER BY attempt_number DESC LIMIT 1").get(nodeId) as
+    | { attempt_id: string; attempt_number: number }
+    | undefined;
+  const attemptId = randomUUID();
+  insertAttempt(
+    db,
+    {
+      attemptId,
+      nodeId,
+      attemptNumber: (last?.attempt_number ?? 0) + 1,
+      retryOfAttemptId: last?.attempt_id ?? null,
+      sessionId,
+      createdAt: STAMP,
+    },
+    { evidence: [pendingEvidence()], eventId: journalEvent(env), correlationId: randomUUID() },
+  );
+  return { attemptId, sessionId };
+}
+
+export function endAttempt(env: OrchEnv, attemptId: string, to: "completed" | "failed" | "cancelled" = "completed"): void {
+  appendAttemptTransition(env.h.container.db, attemptId, {
+    to,
+    source: "runtime",
+    evidence: [verified()],
+    eventId: journalEvent(env),
+    correlationId: randomUUID(),
+    occurredAt: STAMP,
+  });
+}
+
+/** Raw: gives the task one required criterion that owner evidence verified (what MOD-14 will write). */
+export function rawVerifyCriteria(env: OrchEnv, taskId: string): void {
+  const db = env.h.container.db;
+  const existing = db.prepare("SELECT COUNT(*) AS n FROM acceptance_criteria WHERE task_id = ? AND required = 1").get(taskId) as { n: number };
+  if (existing.n === 0) {
+    db.prepare(
+      `INSERT INTO acceptance_criteria (criterion_id, task_id, position, description, required, lifecycle, evidence_json, verified_at, created_at, updated_at)
+       VALUES (?, ?, 0, 'Done', 1, 'verified', ?, ?, ?, ?)`,
+    ).run(randomUUID(), taskId, JSON.stringify([verified()]), STAMP, STAMP, STAMP);
+  } else {
+    db.prepare("UPDATE acceptance_criteria SET lifecycle = 'verified', verified_at = ? WHERE task_id = ? AND required = 1").run(STAMP, taskId);
+  }
+}
+
+/** Raw: ends the attempt of a running node, verifies its task's criteria and records the node `completed`. */
+export function rawFinishNode(env: OrchEnv, nodeId: string, attemptId: string): void {
+  endAttempt(env, attemptId);
+  rawVerifyCriteria(env, nodeRow(env, nodeId).task_id);
+  nextNodeState(env, nodeId, "completed", { evidence: [verified()] });
+}
+
+/** Raw: takes a node of a live run through queued -> running -> completed with the evidence the database asks for. */
+export function rawCompleteNode(env: OrchEnv, nodeId: string): void {
+  const { attemptId } = seedAttempt(env, nodeId);
+  nextNodeState(env, nodeId, "queued");
+  nextNodeState(env, nodeId, "running");
+  rawFinishNode(env, nodeId, attemptId);
+}
+
+/** Raw: a node that is `running` with a live attempt. */
+export function rawRunNode(env: OrchEnv, nodeId: string): { attemptId: string; sessionId: string } {
+  const attempt = seedAttempt(env, nodeId);
+  nextNodeState(env, nodeId, "queued");
+  nextNodeState(env, nodeId, "running");
+  return attempt;
+}
+
+/** Raw: a pause or resume that was requested, evidenced by the gate in the state it asks for, and confirmed. */
+export function rawConfirmedControl(env: OrchEnv, runId: string, operation: "pause" | "resume"): string {
+  const db = env.h.container.db;
+  const controlId = randomUUID();
+  insertControl(
+    db,
+    { controlId, runId, operation, eventId: journalEvent(env), correlationId: randomUUID(), requestedAt: STAMP },
+    { evidence: [pendingEvidence()], eventId: journalEvent(env) },
+  );
+  const gateStep = appendGateChange(db, runId, {
+    to: operation === "pause" ? "closed" : "open",
+    controlId,
+    source: "user",
+    evidence: [verified()],
+    eventId: journalEvent(env),
+    correlationId: randomUUID(),
+    occurredAt: STAMP,
+  });
+  appendControlOutcome(db, controlId, {
+    outcome: "confirmed",
+    gateStep,
+    evidence: [verified()],
+    eventId: journalEvent(env),
+    correlationId: randomUUID(),
+    occurredAt: STAMP,
+  });
+  return controlId;
+}
+
+/** Raw: a confirmed pause, then the run `paused` (what the command does). */
+export function rawPauseRun(env: OrchEnv, runId: string): string {
+  const controlId = rawConfirmedControl(env, runId, "pause");
+  nextRunState(env, runId, "paused", { source: "user" });
+  return controlId;
 }
