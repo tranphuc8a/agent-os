@@ -1210,6 +1210,9 @@ BEGIN SELECT RAISE(ABORT, 'run_node_state_history is append-only: DELETE rejecte
     //   its way to `completed` (the table has no waiting -> completed); `completed` needs that completed attempt AND
     //   every required acceptance criterion of the task verified (at least one exists), read from MOD-04's own table.
     // - cause_json (nullable object) is added to both state histories: why a node is blocked, why a step is a bridge.
+    // - run_node_blocker_history: a blocked node cannot change its recorded cause (blocked -> blocked is not in the
+    //   transition table), so a refusal that differs from the cause it was blocked with is APPENDED here, tied to the
+    //   node's current blocked state (node_state_step); the effective cause of a node is its latest note of that state.
     sql: `
 ALTER TABLE run_node_state_history ADD COLUMN cause_json TEXT NULL CHECK (cause_json IS NULL OR (json_valid(cause_json) AND json_type(cause_json) = 'object'));
 ALTER TABLE run_state_history ADD COLUMN cause_json TEXT NULL CHECK (cause_json IS NULL OR (json_valid(cause_json) AND json_type(cause_json) = 'object'));
@@ -1546,6 +1549,31 @@ WHEN NEW.to_state = 'completed' AND (
 BEGIN
   SELECT RAISE(ABORT, 'a node completes only after its latest attempt completed and every required acceptance criterion of its task is verified');
 END;
+
+CREATE TABLE run_node_blocker_history (
+  seq             INTEGER PRIMARY KEY AUTOINCREMENT,
+  node_id         TEXT NOT NULL REFERENCES run_nodes (node_id) ON DELETE RESTRICT,
+  step            INTEGER NOT NULL CHECK (step >= 1),
+  node_state_step INTEGER NOT NULL CHECK (node_state_step >= 1),
+  cause_json      TEXT NOT NULL CHECK (json_valid(cause_json) AND json_type(cause_json) = 'object'
+                    AND json_extract(cause_json, '$.kind') IN ('dispatch_refused', 'approval_pending')),
+  event_id        TEXT NOT NULL CHECK (length(event_id) >= 1),
+  correlation_id  TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  occurred_at     TEXT NOT NULL CHECK (occurred_at GLOB '????-??-??T??:??:??*Z'),
+  UNIQUE (node_id, step)
+);
+CREATE TRIGGER run_node_blocker_history_valid BEFORE INSERT ON run_node_blocker_history
+WHEN NEW.step <> COALESCE((SELECT MAX(step) FROM run_node_blocker_history WHERE node_id = NEW.node_id), 0) + 1
+  OR NEW.node_state_step IS NOT (SELECT MAX(step) FROM run_node_state_history WHERE node_id = NEW.node_id)
+  OR (SELECT to_state FROM run_node_state_history WHERE node_id = NEW.node_id AND step = NEW.node_state_step) IS NOT 'blocked'
+  OR NOT EXISTS (SELECT 1 FROM events WHERE event_id = NEW.event_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a blocker note continues the notes of its node, belongs to the node''s current blocked state and names an event of the journal');
+END;
+CREATE TRIGGER run_node_blocker_history_no_update BEFORE UPDATE ON run_node_blocker_history
+BEGIN SELECT RAISE(ABORT, 'run_node_blocker_history is append-only: UPDATE rejected'); END;
+CREATE TRIGGER run_node_blocker_history_no_delete BEFORE DELETE ON run_node_blocker_history
+BEGIN SELECT RAISE(ABORT, 'run_node_blocker_history is append-only: DELETE rejected'); END;
 `,
   },
 ];

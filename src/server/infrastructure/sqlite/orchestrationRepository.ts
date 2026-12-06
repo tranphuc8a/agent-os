@@ -430,11 +430,33 @@ type NodeRow = {
   evidence_json: string;
 };
 
+/**
+ * What a blocked node is blocked by now: the cause it was blocked with, or the latest refusal noted since (a blocked
+ * node cannot be rewritten, so the newer cause is appended to its own history of notes).
+ */
+export type NewBlockerNote = { cause: NodeCause; eventId: string; correlationId: string; occurredAt: string };
+
+export function appendBlockerNote(db: Db, nodeId: string, note: NewBlockerNote): void {
+  const step = (db.prepare("SELECT COALESCE(MAX(step), 0) + 1 AS next FROM run_node_blocker_history WHERE node_id = ?").get(nodeId) as { next: number }).next;
+  const stateStep = (db.prepare("SELECT MAX(step) AS current FROM run_node_state_history WHERE node_id = ?").get(nodeId) as { current: number | null }).current;
+  if (stateStep === null) throw new Error("a blocker note needs a node with a state");
+  db.prepare(
+    `INSERT INTO run_node_blocker_history (node_id, step, node_state_step, cause_json, event_id, correlation_id, occurred_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  ).run(nodeId, step, stateStep, JSON.stringify(nodeCauseSchema.parse(note.cause)), note.eventId, note.correlationId, note.occurredAt);
+}
+
 export function listRunNodes(db: Db, runId: string): StoredRunNode[] {
   const rows = db
     .prepare(
       `SELECT n.node_id, n.run_id, n.node_key, n.position, n.title, n.task_id, n.agent_id, n.agent_snapshot_id,
-              n.agent_role, n.required, h.to_state AS state, h.occurred_at AS updated_at, h.cause_json, h.evidence_json
+              n.agent_role, n.required, h.to_state AS state, h.occurred_at AS updated_at,
+              COALESCE(
+                (SELECT b.cause_json FROM run_node_blocker_history b
+                  WHERE b.node_id = n.node_id AND b.node_state_step = h.step ORDER BY b.step DESC LIMIT 1),
+                h.cause_json
+              ) AS cause_json,
+              h.evidence_json
          FROM run_nodes n
          JOIN run_node_state_history h ON h.node_id = n.node_id
           AND h.step = (SELECT MAX(step) FROM run_node_state_history WHERE node_id = n.node_id)
