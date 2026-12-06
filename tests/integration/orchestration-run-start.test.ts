@@ -356,7 +356,7 @@ describe("the browser cannot choose what the server owns", () => {
   it("completed is unreachable through any command: the run is queued and stays so", async () => {
     const { payload } = await prepared();
     const run = dataOf<RunDetail>((await start(payload)).body);
-    for (const operation of ["workflow.run.complete", "workflow.run.pause", "workflow.run.setState"]) {
+    for (const operation of ["workflow.run.complete", "workflow.run.setState", "workflow.node.complete"]) {
       const res = await command(env.h, env.auth, operation, { runId: run.run.runId, state: "completed" });
       expect(res.status, operation).toBe(404);
     }

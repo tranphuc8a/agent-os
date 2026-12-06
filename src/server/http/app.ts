@@ -24,6 +24,7 @@ import { sendError } from "./errors.js";
 import { registerEventRoutes, type EventStreamOptions } from "./events.js";
 import { registerGuards } from "./guards.js";
 import { registerHealthRoute } from "./health.js";
+import type { OrchestrationModule } from "../application/orchestration/index.js";
 import { registerOrchestrationRoutes } from "./orchestration.js";
 import { renderIndex, STATIC_CSP } from "./indexPage.js";
 import { registerProjectRoutes } from "./projects.js";
@@ -64,6 +65,7 @@ export type AppOptions = {
     sessions?: SessionModule;
     approvals?: ApprovalModule;
     collaboration?: CollaborationModule;
+    orchestration?: Pick<OrchestrationModule, "observeGate">;
   };
   /** Command allow-list. Defaults to the built-in registry; tests inject their own. */
   commands?: CommandRegistry;
@@ -153,6 +155,7 @@ export function buildApp({
           ...(container.sessions === undefined ? {} : { sessions: container.sessions.commandDeps }),
           ...(container.approvals === undefined ? {} : { approvals: container.approvals.service }),
           ...(container.collaboration === undefined ? {} : { collaboration: container.collaboration }),
+          ...(container.orchestration === undefined ? {} : { orchestration: { observeGate: container.orchestration.observeGate } }),
         }),
       clock,
     });
