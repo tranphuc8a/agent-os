@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { apiResultSchema, retryOutcomeSchema, type ApiResult } from "../../src/shared/contracts/index.js";
+import { readGateObservation, type GateObserver } from "../../src/server/application/orchestration/runControlCommands.js";
 import { command } from "./helpers/agentsKit.js";
 import { journalEvent } from "./helpers/orchestrationKit.js";
 import {
@@ -8,11 +9,13 @@ import {
   controlOf,
   endSession,
   launch,
+  manualScheduler,
   nodeState,
   quiesce,
   readRun,
   retryOf,
   rowCount,
+  schedulerErrors,
   setupScheduler,
   stopOf,
   until,
@@ -244,5 +247,44 @@ describe("the database holds the retry rules", () => {
     const running = await until(env, run.run.runId, (read) => nodeState(read, "build").state === "running", "build runs");
     const node = nodeState(running, "build");
     expect(() => authorize(run.run.runId, node.nodeId, node.attempts[0]!.attemptId)).toThrow(/confirmed once/);
+  });
+});
+
+describe("a retry and the rest of the run's controls", () => {
+  it("is refused while a stop of the run has no verdict: the run is being stopped, nothing is authorized", async () => {
+    const observeGate: GateObserver = (db, runId) => (db.prepare("SELECT 1 FROM run_controls WHERE operation = 'stop'").get() === undefined ? readGateObservation(db, runId) : "unknown");
+    env = await setupScheduler({ orchestration: { observeGate } });
+    const { runId } = await failedBuild(2);
+    const stop = await stopOf(env, runId);
+    expect(stop.status).toBe(200);
+    const refused = await retryOf(env, runId, "build");
+    expect([refused.status, codeOf(refused.body)]).toEqual([409, "NODE_RETRY_NOT_AVAILABLE"]);
+    expect(refused.body.ok ? "" : refused.body.error.message).toContain("stopped");
+    expect(rowCount(env, "node_retry_authorizations")).toBe(0);
+  });
+
+  it("a retry the dispatch refuses leaves the node waiting: no error, no blocked state, no second attempt, the authorization stays", async () => {
+    env = await setupScheduler({ orchestration: { scheduler: false } });
+    const run = await launch(env, chain(env), { concurrencyLimit: 1, retryPolicy: { maxRetriesPerNode: 2 } });
+    const runId = run.run.runId;
+    const first = manualScheduler(env);
+    first.pass();
+    const sessionId = nodeState(await readRun(env, runId), "build").sessionId!;
+    await vi.waitFor(() => expect(env.h.container.db.prepare("SELECT lifecycle FROM sessions WHERE session_id = ?").get(sessionId)).toEqual({ lifecycle: "running" }), { timeout: 15_000, interval: 10 });
+    first.pass();
+    const started = await readRun(env, runId);
+    expect(nodeState(started, "build")).toMatchObject({ state: "running" });
+    await endSession(env, nodeState(started, "build").sessionId!, "failed");
+    first.pass();
+    expect(nodeState(await readRun(env, runId), "build").state).toBe("waiting");
+    expect((await retryOf(env, runId, "build")).status).toBe(200);
+    const refusing = manualScheduler(env, { dispatch: { startForRun: () => ({ kind: "refused", code: "TEST_REFUSED" }) } });
+    refusing.pass();
+    refusing.pass();
+    expect(schedulerErrors(refusing)).toEqual([]);
+    const read = await readRun(env, runId);
+    expect(nodeState(read, "build")).toMatchObject({ state: "waiting", retryAuthorized: true });
+    expect(nodeState(read, "build").attempts).toHaveLength(1);
+    expect(rowCount(env, "node_retry_authorizations")).toBe(1);
   });
 });

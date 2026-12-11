@@ -9,16 +9,21 @@ import {
   endSession,
   launch,
   liveSessionCount,
+  manualScheduler,
   nodeOf,
   nodeState,
   quiesce,
   readRun,
   rowCount,
+  schedulerErrors,
   setupScheduler,
   stopOf,
   until,
+  verifyTaskCriteria,
   type SchedulerEnv,
 } from "./helpers/schedulerKit.js";
+import { createRunSessionStop } from "../../src/server/application/sessions/runStop.js";
+import type { SessionSupervisor } from "../../src/server/application/sessions/sessionSupervisor.js";
 import { readGateObservation, type GateObserver } from "../../src/server/application/orchestration/runControlCommands.js";
 
 let env: SchedulerEnv;
@@ -294,5 +299,78 @@ describe("the database refuses what the stop must never do", () => {
         .run(runId, runId, to, evidence, eventId);
     expect(() => insertState("failed")).toThrow(/none of its attempts is alive/);
     expect(() => insertState("cancelled")).toThrow(/none of its attempts is alive/);
+  });
+});
+
+describe("what a stop leaves alone and what it never repeats", () => {
+  it("an unknown stop whose gate is still unverifiable stays unknown on every pass: no second outcome, no scheduler error", async () => {
+    const observeGate: GateObserver = (db, runId) => (db.prepare("SELECT 1 FROM run_controls WHERE operation = 'stop'").get() === undefined ? readGateObservation(db, runId) : "unknown");
+    env = await setupScheduler({ ...MANUAL, orchestration: { scheduler: false, observeGate } });
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    expect(controlData((await stopOf(env, run.run.runId)).body).control.outcome).toBe("unknown");
+    const scheduler = manualScheduler(env, {}, observeGate);
+    scheduler.pass();
+    scheduler.pass();
+    await scheduler.idle();
+    expect(schedulerErrors(scheduler)).toEqual([]);
+    expect(env.h.container.db.prepare("SELECT outcome FROM run_control_outcomes ORDER BY seq").all()).toEqual([{ outcome: "pending" }, { outcome: "unknown" }]);
+  });
+
+  it("a node that already completed keeps its state when the run is stopped; only the unfinished nodes are cancelled", async () => {
+    env = await setupScheduler();
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    const first = await until(env, run.run.runId, (read) => nodeState(read, "build").state === "running", "build runs");
+    await verifyTaskCriteria(env, env.taskA);
+    await endSession(env, nodeState(first, "build").sessionId!);
+    await until(env, run.run.runId, (read) => nodeState(read, "build").state === "completed" && nodeState(read, "review").state === "running", "review runs");
+    expect((await stopOf(env, run.run.runId)).status).toBe(200);
+    await quiesce(env);
+    const done = await readRun(env, run.run.runId);
+    expect(done.run.status).toBe("cancelled");
+    expect(done.nodes.map((node) => [node.key, node.state])).toEqual([["build", "completed"], ["review", "cancelled"]]);
+  });
+
+  it("the sessions of a stop are asked once, not on every pass; a new request asks them again", async () => {
+    env = await setupScheduler(MANUAL);
+    let asked = 0;
+    const scheduler = manualScheduler(env, {
+      sessionStop: {
+        stop: () => {
+          asked += 1;
+          return Promise.resolve({ kind: "stopped" as const });
+        },
+      },
+    });
+    env.h.container.bus.subscribe((event) => scheduler.noteRedrive(event));
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    scheduler.pass();
+    const controlId = controlData((await stopOf(env, run.run.runId)).body).control.controlId;
+    for (let index = 0; index < 3; index += 1) {
+      scheduler.pass();
+      await scheduler.idle();
+    }
+    expect(asked).toBe(1);
+    expect(controlData((await stopOf(env, run.run.runId)).body).control.controlId).toBe(controlId);
+    scheduler.pass();
+    await scheduler.idle();
+    expect(asked).toBe(2);
+    expect(schedulerErrors(scheduler)).toEqual([]);
+  });
+
+  it("the sessions module's stop port does not touch the supervisor for a session that already ended, and reports it ended", async () => {
+    env = await setupScheduler();
+    const { sessionId } = await runningBuild();
+    await endSession(env, sessionId, "stopped");
+    const spy = { calls: 0 };
+    const supervisor = {
+      stopAndRecord: () => {
+        spy.calls += 1;
+        return Promise.resolve("stopped" as const);
+      },
+    } as unknown as SessionSupervisor;
+    const port = createRunSessionStop({ db: env.h.container.db, supervisor });
+    expect(await port.stop(sessionId, randomUUID())).toEqual({ kind: "ended" });
+    expect(await port.stop(randomUUID(), randomUUID())).toEqual({ kind: "unconfirmed", code: "SESSION_NOT_FOUND" });
+    expect(spy.calls).toBe(0);
   });
 });
