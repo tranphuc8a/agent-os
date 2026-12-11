@@ -234,6 +234,34 @@ describe("planNext follows the evidence of sessions, never anything else", () =>
     expect(plan.kind === "settle_attempt" && plan.nodeSteps.at(-1)?.cause).toEqual({ kind: "awaiting_acceptance_evidence", attemptNumber: 1 });
   });
 
+  it("a stop the user asked for cancels the attempt and parks the node in waiting(session_stopped_by_user): never a completion, even with verified criteria", () => {
+    const plan = planNext(running({ acceptanceVerified: true }, "stopped", { stopReason: "user_stop" }));
+    expect(plan).toMatchObject({ kind: "settle_attempt", attemptTo: "cancelled", attemptReasonCode: "user_stop", completesNode: false });
+    const steps = plan.kind === "settle_attempt" ? plan.nodeSteps : [];
+    expect(steps.map((step) => step.to)).toEqual(["waiting"]);
+    expect(steps[0]?.cause).toEqual({ kind: "session_stopped_by_user", attemptNumber: 1, code: "user_stop" });
+    const queued = run([node("a", { state: "queued", attempt: attempt("pending", session("stopped", { stopReason: "user_stop" })) })], { runState: "running" });
+    const queuedPlan = planNext(queued);
+    expect(queuedPlan.kind === "settle_attempt" && queuedPlan.nodeSteps.map((step) => step.to)).toEqual(["running", "waiting"]);
+    expect(queuedPlan.kind === "settle_attempt" && queuedPlan.nodeSteps[0]?.cause).toEqual({ kind: "bridge", via: "running" });
+  });
+
+  it("any other asked-for stop cancels the attempt without a completion and names it as cancelled by that reason", () => {
+    for (const stopReason of ["run_stop", "runtime_error", "shutdown"]) {
+      const plan = planNext(running({ acceptanceVerified: true }, "stopped", { stopReason }));
+      expect(plan, stopReason).toMatchObject({ kind: "settle_attempt", attemptTo: "cancelled", attemptReasonCode: stopReason, completesNode: false });
+      expect(plan.kind === "settle_attempt" && plan.nodeSteps[0]?.cause, stopReason).toEqual({ kind: "attempt_cancelled", attemptNumber: 1, code: stopReason });
+    }
+  });
+
+  it("the cause shown for a waiting node whose attempt was cancelled by the user says so; any other cancellation does not", () => {
+    const waiting = (reasonCode?: string) =>
+      effectiveCause({ state: "waiting", attempt: { attemptNumber: 2, state: "cancelled", ...(reasonCode === undefined ? {} : { reasonCode }) } });
+    expect(waiting("user_stop")).toEqual({ kind: "session_stopped_by_user", attemptNumber: 2, code: "user_stop" });
+    expect(waiting("run_stop")).toEqual({ kind: "attempt_cancelled", attemptNumber: 2 });
+    expect(waiting()).toEqual({ kind: "attempt_cancelled", attemptNumber: 2 });
+  });
+
   it("a failed or cancelled session fails or cancels the attempt and parks a running node in waiting: no auto-retry, no node failure", () => {
     for (const [lifecycle, attemptTo, kind] of [["failed", "failed", "attempt_failed"], ["cancelled", "cancelled", "attempt_cancelled"], ["archived", "failed", "attempt_failed"]] as const) {
       const plan = planNext(running({}, lifecycle, { failureCode: "SESSION_X" }));
