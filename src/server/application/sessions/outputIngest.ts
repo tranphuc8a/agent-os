@@ -24,9 +24,14 @@ import {
 } from "./sessionSupport.js";
 
 /** Duplicate detection that lives as long as the session's stream (the database UNIQUE key is the backstop). */
-export type IngestMemory = { seen: Set<string>; lastSequence: number | undefined };
+export type IngestMemory = {
+  seen: Set<string>;
+  lastSequence: number | undefined;
+  /** Why a stop was asked, while one is in flight: a `stopped` the runtime reports meanwhile carries it (it is not a natural end). */
+  stopReason: string | undefined;
+};
 
-export const newIngestMemory = (): IngestMemory => ({ seen: new Set(), lastSequence: undefined });
+export const newIngestMemory = (): IngestMemory => ({ seen: new Set(), lastSequence: undefined, stopReason: undefined });
 
 const MAX_REMEMBERED_EVENT_IDS = 50_000;
 
@@ -129,7 +134,9 @@ export function ingestRuntimeEvents(
           ? reported !== undefined && SAFE_CODE.test(reported)
             ? reported
             : SESSION_ERROR_CODES.runtimeFailed
-          : undefined;
+          : requested === "stopped"
+            ? memory.stopReason
+            : undefined;
       const moved = applySessionTransition(tx, ctx, session, {
         to: requested,
         evidence: [runtimeEvidence(event.occurredAt, event.eventId)],

@@ -415,6 +415,7 @@ export class SessionSupervisor {
     correlationId: string,
   ): Promise<RuntimeStopResult> {
     live.stopRequested = true;
+    live.memory.stopReason = reason;
     let result: RuntimeStopResult;
     try {
       result = await this.port.stop({ handle: live.handle, reason, correlationId });
@@ -429,6 +430,7 @@ export class SessionSupervisor {
       this.live.delete(live.sessionId);
     } else {
       live.stopRequested = false;
+      live.memory.stopReason = undefined;
       live.stopping = undefined;
       if (live.streamEnded) {
         this.live.delete(live.sessionId);

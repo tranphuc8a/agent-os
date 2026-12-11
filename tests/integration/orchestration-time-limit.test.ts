@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import { RUN_TIME_LIMIT_MIN_MS } from "../../src/shared/contracts/index.js";
+import { ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS, RUN_TIME_LIMIT_MIN_MS } from "../../src/shared/contracts/index.js";
 import { readGateObservation, type GateObserver } from "../../src/server/application/orchestration/runControlCommands.js";
 import {
   chain,
   controlData,
   controlOf,
+  endSession,
   launch,
   liveSessionCount,
   nodeOf,
@@ -16,6 +17,7 @@ import {
   schedulerOf,
   setupScheduler,
   until,
+  verifyTaskCriteria,
   type SchedulerEnv,
 } from "./helpers/schedulerKit.js";
 
@@ -63,6 +65,9 @@ describe("the confirmed time limit of a run (WO-011)", () => {
     expect(env.h.container.db.prepare("SELECT COUNT(*) AS n FROM run_state_history WHERE run_id = ? AND to_state = 'completed'").get(run.run.runId)).toEqual({ n: 0 });
     expect(rowCount(env, "active_run_tasks")).toBe(0);
     expect(liveSessionCount(env)).toBe(0);
+    expect(env.h.container.db.prepare("SELECT source FROM run_state_history WHERE to_state = 'failed'").all()).toEqual([{ source: "scheduler" }]);
+    expect(env.h.container.db.prepare("SELECT source FROM run_dispatch_gate_history").all()).toEqual([{ source: "scheduler" }]);
+    expect(env.h.container.db.prepare("SELECT source FROM run_node_state_history WHERE to_state = 'cancelled'").all()).toEqual([{ source: "scheduler" }, { source: "scheduler" }]);
   });
 
   it("asks once: later sweeps make no second control and no second stop", async () => {
@@ -92,6 +97,46 @@ describe("the confirmed time limit of a run (WO-011)", () => {
     expect(read.controls[0]).toMatchObject({ origin: "time_limit", outcome: "unknown" });
     expect(nodeState(read, "build").state).toBe("running");
     expect(liveSessionCount(env)).toBe(1);
+  });
+
+  it("the run is not completed meanwhile: the session finishing by itself with verified acceptance cannot complete a run whose time limit passed and whose stop has no verdict", async () => {
+    const clock = movableClock();
+    env = await setupScheduler({ orchestration: { clock: clock.now } });
+    const run = await launch(env, { nodes: [nodeOf("build", env.taskA, env.agentA)], edges: [] }, { concurrencyLimit: 1, timeLimitMs: LIMIT });
+    const running = await until(env, run.run.runId, (read) => nodeState(read, "build").state === "running", "build runs");
+    env.fake.stopMode = "unknown";
+    clock.advance(LIMIT + 1);
+    await sweep();
+    expect((await readRun(env, run.run.runId)).controls[0]).toMatchObject({ origin: "time_limit", outcome: "unknown" });
+    await verifyTaskCriteria(env, env.taskA);
+    await endSession(env, nodeState(running, "build").sessionId!, "stopped");
+    await sweep();
+    const done = await readRun(env, run.run.runId);
+    expect(done.run.status).toBe("failed");
+    expect(done.history.at(-1)?.cause).toEqual({ kind: "time_limit" });
+    expect(done.history.some((record) => record.to === "completed")).toBe(false);
+    expect(nodeState(done, "build").state).toBe("cancelled");
+  });
+
+  it("an unknown stop of the limit is asked again by itself once its backoff passed, without the user asking", async () => {
+    const clock = movableClock();
+    env = await setupScheduler({ orchestration: { clock: clock.now } });
+    const run = await launch(env, chain(env), { concurrencyLimit: 1, timeLimitMs: LIMIT });
+    await until(env, run.run.runId, (read) => nodeState(read, "build").state === "running", "build runs");
+    env.fake.stopMode = "unknown";
+    clock.advance(LIMIT + 1);
+    await sweep();
+    expect((await readRun(env, run.run.runId)).controls[0]?.outcome).toBe("unknown");
+    expect(env.fake.calls.stop).toHaveLength(1);
+    await sweep();
+    expect(env.fake.calls.stop).toHaveLength(1);
+    env.fake.stopMode = "stopped";
+    clock.advance(ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS + 1);
+    await sweep();
+    const done = await readRun(env, run.run.runId);
+    expect(done.run.status).toBe("failed");
+    expect(done.history.at(-1)?.cause).toEqual({ kind: "time_limit" });
+    expect(stopControls().filter((control) => control.operation === "stop")).toHaveLength(1);
   });
 
   it("a run that has no limit never expires, however late the clock is", async () => {
