@@ -18,6 +18,7 @@ export function createRunSessionStop(deps: { db: Db; supervisor: SessionSupervis
       const session = findSession(deps.db, sessionId);
       if (session === undefined) return unconfirmed("SESSION_NOT_FOUND");
       if (!isUnsettledLifecycle(session.lifecycle)) return { kind: "ended" };
+      if (session.lifecycle === "creating") return { kind: "waiting" };
       const result = await deps.supervisor.stopAndRecord(sessionId, "run_stop", correlationId);
       if (result === "stopped") return { kind: "stopped" };
       if (result === "not_live") {

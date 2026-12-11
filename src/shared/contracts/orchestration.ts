@@ -63,6 +63,14 @@ export const ORCHESTRATION_SCHEDULER_SWEEP_INTERVAL_MS = 5_000;
  */
 export const ORCHESTRATION_RETRY_BACKOFF_BASE_MS = 5_000;
 export const ORCHESTRATION_RETRY_BACKOFF_MAX_MS = 600_000;
+
+/**
+ * How long the sessions of a stop that has no verdict are left alone before the scheduler asks them again by itself:
+ * the first wait, doubled after every attempt that proved nothing, up to the maximum. A session event, or the user's
+ * next stop request, ends the wait at once.
+ */
+export const ORCHESTRATION_STOP_RETRY_BACKOFF_BASE_MS = 5_000;
+export const ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS = 60_000;
 /** Controls shown inline in a run's detail (newest first); `GET /api/runs/:id/controls` pages through all of them. */
 export const RUN_DETAIL_CONTROLS_SHOWN = 20;
 

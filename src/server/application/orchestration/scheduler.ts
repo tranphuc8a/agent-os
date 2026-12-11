@@ -120,6 +120,7 @@ export class RunScheduler {
    */
   noteEvent(eventType: string): boolean {
     if (RETRY_SIGNALS.has(eventType)) this.refusals.clear();
+    if (eventType === SESSION_EVENT_TYPES.lifecycleChanged) this.stopper.sessionChanged();
     return WAKING_EVENTS.has(eventType);
   }
 

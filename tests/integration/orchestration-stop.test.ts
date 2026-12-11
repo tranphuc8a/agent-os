@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
-import type { ApiResult } from "../../src/shared/contracts/index.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS, type ApiResult } from "../../src/shared/contracts/index.js";
+import { stopRetryBackoffMs } from "../../src/server/application/orchestration/runStopper.js";
 import { command } from "./helpers/agentsKit.js";
 import {
   chain,
@@ -16,6 +17,7 @@ import {
   readRun,
   rowCount,
   schedulerErrors,
+  schedulerOf,
   setupScheduler,
   stopOf,
   until,
@@ -374,3 +376,193 @@ describe("what a stop leaves alone and what it never repeats", () => {
     expect(spy.calls).toBe(0);
   });
 });
+
+describe("a stop that meets a session still being started, or one that cannot be asked yet", () => {
+  it("the session is still creating: the stop stays pending (not unknown), and once the start concluded the session is stopped by the run, without the user asking again", async () => {
+    env = await setupScheduler();
+    const release = env.fake.holdStart();
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    await vi.waitFor(() => expect(rowCount(env, "active_run_attempts")).toBe(1));
+    expect(sessionRowOf(run.run.runId).lifecycle).toBe("creating");
+    const res = await stopOf(env, run.run.runId);
+    expect(controlData(res.body).control.outcome).toBe("pending");
+    await schedulerOf(env).idle();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const held = await readRun(env, run.run.runId);
+    expect(held.controls[0]?.outcome).toBe("pending");
+    expect(held.run.status).not.toBe("cancelled");
+    expect(env.fake.calls.stop).toEqual([]);
+    release();
+    await env.h.container.sessions.supervisor.whenStarted();
+    const done = await until(env, run.run.runId, (read) => read.run.status === "cancelled", "the session is stopped once its start concluded");
+    expect(done.controls[0]?.outcome).toBe("confirmed");
+    expect(env.fake.calls.stop.map((call) => call.reason)).toEqual(["run_stop"]);
+    expect(liveSessionCount(env)).toBe(0);
+    expect(stopControls()).toHaveLength(1);
+  });
+
+  it("an unknown stop is asked again by itself after its backoff, and sooner when a session moves", async () => {
+    let offset = 0;
+    env = await setupScheduler({ orchestration: { clock: () => Date.now() + offset } });
+    const { runId } = await runningBuild();
+    env.fake.stopMode = "unknown";
+    await stopOf(env, runId);
+    await quiesce(env);
+    expect((await readRun(env, runId)).controls[0]?.outcome).toBe("unknown");
+    expect(env.fake.calls.stop).toHaveLength(1);
+    schedulerOf(env).wake();
+    await quiesce(env);
+    expect(env.fake.calls.stop).toHaveLength(1);
+    env.fake.stopMode = "stopped";
+    offset += ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS + 1;
+    schedulerOf(env).wake();
+    await quiesce(env);
+    const done = await readRun(env, runId);
+    expect(done.run.status).toBe("cancelled");
+    expect(done.controls[0]?.outcome).toBe("confirmed");
+    expect(stopControls()).toHaveLength(1);
+  });
+
+  it("the backoff doubles from the first wait up to the maximum", () => {
+    expect([1, 2, 3, 4, 20].map(stopRetryBackoffMs)).toEqual([5_000, 10_000, 20_000, 40_000, ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS]);
+  });
+
+  it("a stop that is running is not started a second time while it has not answered", async () => {
+    env = await setupScheduler(MANUAL);
+    const release = deferred();
+    let asked = 0;
+    const scheduler = manualScheduler(env, {
+      sessionStop: {
+        stop: async () => {
+          asked += 1;
+          await release.promise;
+          return { kind: "stopped" as const };
+        },
+      },
+    });
+    env.h.container.bus.subscribe((event) => scheduler.noteRedrive(event));
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    scheduler.pass();
+    await stopOf(env, run.run.runId);
+    scheduler.pass();
+    await stopOf(env, run.run.runId);
+    scheduler.pass();
+    expect(asked).toBe(1);
+    release.resolve();
+    await scheduler.idle();
+  });
+
+  it("a session that rejects the stop leaves the control unknown, never confirmed", async () => {
+    env = await setupScheduler(MANUAL);
+    const scheduler = manualScheduler(env, { sessionStop: { stop: () => Promise.reject(new Error("socket closed")) } });
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    scheduler.pass();
+    await stopOf(env, run.run.runId);
+    scheduler.pass();
+    await scheduler.idle();
+    const read = await readRun(env, run.run.runId);
+    expect(read.controls[0]?.outcome).toBe("unknown");
+    expect(read.run.status).not.toBe("cancelled");
+  });
+
+  it("a stop whose run was cancelled meanwhile is rejected, not left dangling", async () => {
+    const observeGate: GateObserver = (db, runId) => (db.prepare("SELECT 1 FROM run_controls WHERE operation = 'stop'").get() === undefined ? readGateObservation(db, runId) : "unknown");
+    env = await setupScheduler({ ...MANUAL, orchestration: { scheduler: false, observeGate } });
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    expect(controlData((await stopOf(env, run.run.runId)).body).control.outcome).toBe("unknown");
+    const cancelled = await command(env.h, env.auth, "workflow.run.cancel", { runId: run.run.runId });
+    expect(cancelled.status).toBe(200);
+    const scheduler = manualScheduler(env, {}, observeGate);
+    scheduler.pass();
+    await scheduler.idle();
+    expect(env.h.container.db.prepare("SELECT outcome FROM run_control_outcomes ORDER BY seq DESC LIMIT 1").get()).toEqual({ outcome: "rejected" });
+  });
+
+  it("the sessions module's stop port waits for a session that is creating and cannot prove one that is running without a process", async () => {
+    env = await setupScheduler();
+    const release = env.fake.holdStart();
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    await vi.waitFor(() => expect(rowCount(env, "active_run_attempts")).toBe(1));
+    const sessionId = sessionRowOf(run.run.runId).sessionId;
+    const noSupervisor = { stopAndRecord: () => Promise.resolve("not_live" as const) } as unknown as SessionSupervisor;
+    const port = createRunSessionStop({ db: env.h.container.db, supervisor: noSupervisor });
+    expect(await port.stop(sessionId, randomUUID())).toEqual({ kind: "waiting" });
+    release();
+    await env.h.container.sessions.supervisor.whenStarted();
+    await until(env, run.run.runId, (read) => nodeState(read, "build").state === "running", "build runs");
+    expect(await port.stop(sessionId, randomUUID())).toEqual({ kind: "unconfirmed", code: "SESSION_NOT_LIVE" });
+  });
+});
+
+describe("a run that is being stopped does not complete", () => {
+  it("the session ends by itself with verified acceptance while the stop has no verdict: nothing completes, the stop is then confirmed and the run is cancelled", async () => {
+    env = await setupScheduler();
+    const run = await launch(env, { nodes: [nodeOf("build", env.taskA, env.agentA)], edges: [] }, { concurrencyLimit: 1 });
+    const running = await until(env, run.run.runId, (read) => nodeState(read, "build").state === "running", "build runs");
+    env.fake.stopMode = "unknown";
+    await stopOf(env, run.run.runId);
+    await quiesce(env);
+    expect((await readRun(env, run.run.runId)).controls[0]?.outcome).toBe("unknown");
+    await verifyTaskCriteria(env, env.taskA);
+    await endSession(env, nodeState(running, "build").sessionId!, "stopped");
+    await quiesce(env);
+    const done = await readRun(env, run.run.runId);
+    expect(done.run.status).toBe("cancelled");
+    expect(done.history.some((record) => record.to === "completed")).toBe(false);
+    expect(nodeState(done, "build").state).toBe("cancelled");
+    expect(env.h.container.db.prepare("SELECT COUNT(*) AS n FROM run_node_state_history WHERE to_state = 'completed'").get()).toEqual({ n: 0 });
+  });
+});
+
+describe("why a session was stopped is known whichever message arrives first", () => {
+  const stoppedBeforeTheAnswer = () => {
+    env.fake.stop = async (input) => {
+      env.fake.state(input.handle.sessionId, "stopped");
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      return { handle: input.handle, lifecycle: "stopped", stoppedAt: new Date().toISOString(), evidence: [{ source: "fake.runtime", occurredAt: new Date().toISOString(), status: "verified" }] };
+    };
+  };
+
+  it("a run stop: the runtime reports `stopped` before the stop returns, yet the attempt is cancelled (run_stop), not completed", async () => {
+    env = await setupScheduler();
+    const run = await launch(env, { nodes: [nodeOf("build", env.taskA, env.agentA)], edges: [] }, { concurrencyLimit: 1 });
+    const running = await until(env, run.run.runId, (read) => nodeState(read, "build").state === "running", "build runs");
+    await verifyTaskCriteria(env, env.taskA);
+    stoppedBeforeTheAnswer();
+    await stopOf(env, run.run.runId);
+    await quiesce(env);
+    const sessionId = nodeState(running, "build").sessionId!;
+    expect(env.h.container.db.prepare("SELECT reason_code FROM session_state_history WHERE session_id = ? AND to_lifecycle = 'stopped'").all(sessionId)).toEqual([{ reason_code: "run_stop" }]);
+    const done = await readRun(env, run.run.runId);
+    expect(nodeState(done, "build").attempts.map((attempt) => attempt.state)).toEqual(["cancelled"]);
+    expect(done.run.status).toBe("cancelled");
+  });
+
+  it("the user's session.stop of a run's session: the same, reason user_stop", async () => {
+    env = await setupScheduler();
+    const run = await launch(env, { nodes: [nodeOf("build", env.taskA, env.agentA)], edges: [] }, { concurrencyLimit: 1 });
+    const running = await until(env, run.run.runId, (read) => nodeState(read, "build").state === "running", "build runs");
+    await verifyTaskCriteria(env, env.taskA);
+    stoppedBeforeTheAnswer();
+    const sessionId = nodeState(running, "build").sessionId!;
+    const res = await command(env.h, env.auth, "session.stop", { sessionId });
+    expect(res.status).toBe(200);
+    await quiesce(env);
+    expect(env.h.container.db.prepare("SELECT reason_code FROM session_state_history WHERE session_id = ? AND to_lifecycle = 'stopped'").all(sessionId)).toEqual([{ reason_code: "user_stop" }]);
+    const done = await readRun(env, run.run.runId);
+    expect(nodeState(done, "build").attempts.map((attempt) => attempt.state)).toEqual(["cancelled"]);
+  });
+});
+
+function deferred() {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+function sessionRowOf(runId: string): { sessionId: string; lifecycle: string } {
+  const row = env.h.container.db.prepare("SELECT session_id, lifecycle FROM sessions WHERE run_id = ?").get(runId) as { session_id: string; lifecycle: string };
+  return { sessionId: row.session_id, lifecycle: row.lifecycle };
+}

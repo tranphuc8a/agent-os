@@ -56,9 +56,10 @@ export type ApprovalStatePort = {
  * What stopping the session of an attempt came to. `stopped`: the runtime confirmed the stop with verified evidence and
  * MOD-05 recorded the session as stopped (reason `run_stop`). `ended`: the session had already ended, MOD-05 has the
  * evidence. `unconfirmed`: nothing proves the session stopped (the runtime failed, did not answer, or no live process
- * is known): the run must not be reported as stopped.
+ * is known): the run must not be reported as stopped. `waiting`: the session's start has not concluded (it is still
+ * `creating`), so there is nothing to stop yet and nothing is claimed either way; it is asked again when it moves.
  */
-export type SessionStopResult = { kind: "stopped" | "ended" } | { kind: "unconfirmed"; code: string };
+export type SessionStopResult = { kind: "stopped" | "ended" | "waiting" } | { kind: "unconfirmed"; code: string };
 
 /**
  * The one way a run stops a session. Defined here, implemented by the sessions module over the same supervisor stop
