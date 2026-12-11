@@ -43,7 +43,7 @@ describe("RunPolicyPort backed by MOD-07 (MOD-09 gate)", () => {
     expect(port.statusOf(run.nodes[0]?.nodeId ?? "", { projectId: env.projectId })).toBe("unknown");
   });
 
-  it("authorizes dispatch only in the states that may dispatch: queued and running; paused, waiting, blocked, awaiting approval and every ended state do not", async () => {
+  it("authorizes dispatch only in the states that may dispatch: queued, running and waiting; paused, blocked, awaiting approval and every ended state do not", async () => {
     const port = createRunPolicyPort(env.h.container.db);
     const outcomes: Record<string, string> = {};
     const stateOf = async (reach: (runId: string) => void) => {
@@ -71,7 +71,7 @@ describe("RunPolicyPort backed by MOD-07 (MOD-09 gate)", () => {
     expect(outcomes).toEqual({
       queued: "confirmed",
       running: "confirmed",
-      waiting: "not_confirmed",
+      waiting: "confirmed",
       paused: "not_confirmed",
       blocked: "not_confirmed",
       awaiting_approval: "not_confirmed",

@@ -125,6 +125,7 @@ export const ORCHESTRATION_EVENT_TYPES = {
   runCancelled: "RunCancelled",
   runStateChanged: "RunStateChanged",
   nodeStateChanged: "NodeStateChanged",
+  nodeBlockerChanged: "NodeBlockerChanged",
   attemptDispatched: "AttemptDispatched",
   attemptStateChanged: "AttemptStateChanged",
   runControlRecorded: "RunControlRecorded",
@@ -149,6 +150,7 @@ export const ORCHESTRATION_ERROR_CODES = {
   planNotStartable: "PLAN_NOT_STARTABLE",
   taskAlreadyActive: "RUN_TASK_ALREADY_ACTIVE",
   notCancellable: "RUN_NOT_CANCELLABLE",
+  hasActiveAttempt: "RUN_HAS_ACTIVE_ATTEMPT",
   notPausable: "RUN_NOT_PAUSABLE",
   notResumable: "RUN_NOT_RESUMABLE",
 } as const;

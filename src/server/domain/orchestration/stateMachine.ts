@@ -52,6 +52,23 @@ export const isTerminalNodeState = (state: NodeState): boolean => NODE_TERMINAL_
 export const isAllowedRunTransition = (from: RunState, to: RunState): boolean => RUN_TRANSITIONS[from].includes(to);
 export const isAllowedNodeTransition = (from: NodeState, to: NodeState): boolean => NODE_TRANSITIONS[from].includes(to);
 
+export type CancelVerdict = { ok: true } | { ok: false; code: "not_cancellable_state" | "active_attempt"; reason: string };
+
+/**
+ * A run is cancelled by the user from any state its table allows, but only when no attempt is alive: cancelling does
+ * not touch sessions (stopping them is the run stop of 7b-2), so a live attempt would be left without a run to
+ * report to. Nodes that have not ended are cancelled with the run.
+ */
+export function checkRunCancel(state: RunState, activeAttempts: number): CancelVerdict {
+  if (!isAllowedRunTransition(state, "cancelled")) {
+    return { ok: false, code: "not_cancellable_state", reason: `a run that is ${state} cannot be cancelled` };
+  }
+  if (activeAttempts > 0) {
+    return { ok: false, code: "active_attempt", reason: `the run still has ${activeAttempts} live attempt(s); wait for them to end` };
+  }
+  return { ok: true };
+}
+
 declare const completionBrand: unique symbol;
 
 /**
