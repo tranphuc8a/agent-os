@@ -461,7 +461,7 @@ export class SessionSupervisor {
     this.transact(live.correlationId, (tx, ctx) => {
       const session = findSession(tx.db, live.sessionId);
       if (session === undefined) return;
-      applySessionTransition(tx, ctx, session, { to: "stopped", evidence: result.evidence });
+      applySessionTransition(tx, ctx, session, { to: "stopped", evidence: result.evidence, reasonCode: reason });
     });
   }
 

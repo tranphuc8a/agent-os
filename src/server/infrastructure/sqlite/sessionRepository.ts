@@ -285,6 +285,14 @@ export function latestEvidence(db: Db, sessionId: string): EvidenceRef[] {
   return row === undefined ? [] : evidenceListSchema.parse(JSON.parse(row.evidence_json));
 }
 
+/** The reason code recorded with the newest transition into `stopped` (why it was stopped); undefined when none was. */
+export function stoppedReasonCode(db: Db, sessionId: string): string | undefined {
+  const row = db
+    .prepare("SELECT reason_code FROM session_state_history WHERE session_id = ? AND to_lifecycle = 'stopped' ORDER BY history_id DESC LIMIT 1")
+    .get(sessionId) as { reason_code: string | null } | undefined;
+  return row?.reason_code ?? undefined;
+}
+
 export type NewOutputLine = {
   sessionId: string;
   sequence: number;
