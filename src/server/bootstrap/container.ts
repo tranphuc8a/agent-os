@@ -17,6 +17,7 @@ import { demoteReadyRuntimesAfterRestart } from "../application/runtime/restartR
 import { createSessionModule, type SessionModule, type SessionModuleOptions } from "../application/sessions/index.js";
 import { createRunDispatch } from "../application/sessions/runDispatch.js";
 import { createRunSessionObservation } from "../application/sessions/runObservation.js";
+import { createRunSessionInstruction } from "../application/sessions/runInstruction.js";
 import { createRunSessionStop } from "../application/sessions/runStop.js";
 import { externalPrerequisites, readAcceptanceEvidence } from "../application/tasks/runFacts.js";
 import { createDefaultSessionPort } from "../infrastructure/runtime-adapters/defaultSessionPort.js";
@@ -126,7 +127,11 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
         approvals: createApprovalState(db),
         sessionStop: createRunSessionStop({ db, supervisor: sessions.supervisor }),
       },
-      { ...(options.sessions?.clock === undefined ? {} : { clock: options.sessions.clock }), ...options.orchestration },
+      {
+        ...(options.sessions?.clock === undefined ? {} : { clock: options.sessions.clock }),
+        instruction: createRunSessionInstruction({ db, supervisor: sessions.supervisor }),
+        ...options.orchestration,
+      },
     );
     // The port and the verifier are stopped at the same time as the supervisor (not after it): a session that is still
     // waiting for its init must be cancelled too, and the supervisor waits for such a start to finish.

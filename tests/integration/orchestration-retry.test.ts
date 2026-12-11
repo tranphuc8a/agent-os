@@ -151,7 +151,7 @@ describe("workflow.node.retry (WO-010)", () => {
     expect(nodeState(held, "build").attempts).toHaveLength(1);
     expect(startedSessions()).toBe(1);
     env.h.container.db.prepare("UPDATE agents SET lifecycle = 'active' WHERE agent_id = ?").run(env.agentA);
-    env.h.container.bus.publish({ seq: 0, eventId: randomUUID(), entityType: "agent", entityId: env.agentA, eventType: "AgentEnabled", occurredAt: new Date().toISOString(), source: "agents", correlationId: randomUUID(), payload: {} } as never);
+    env.h.container.bus.publish({ seq: 0, eventId: randomUUID(), entityType: "agent", entityId: env.agentA, eventType: "AgentEnabled", occurredAt: new Date().toISOString(), source: "agents", correlationId: randomUUID(), payload: {} });
     const after = await until(env, runId, (read) => nodeState(read, "build").attempts.length === 2, "dispatched once the agent is active");
     expect(nodeState(after, "build").state).toBe("running");
   });

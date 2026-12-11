@@ -65,7 +65,7 @@ export type AppOptions = {
     sessions?: SessionModule;
     approvals?: ApprovalModule;
     collaboration?: CollaborationModule;
-    orchestration?: Pick<OrchestrationModule, "observeGate">;
+    orchestration?: Pick<OrchestrationModule, "commandOptions">;
   };
   /** Command allow-list. Defaults to the built-in registry; tests inject their own. */
   commands?: CommandRegistry;
@@ -155,7 +155,7 @@ export function buildApp({
           ...(container.sessions === undefined ? {} : { sessions: container.sessions.commandDeps }),
           ...(container.approvals === undefined ? {} : { approvals: container.approvals.service }),
           ...(container.collaboration === undefined ? {} : { collaboration: container.collaboration }),
-          ...(container.orchestration === undefined ? {} : { orchestration: { observeGate: container.orchestration.observeGate } }),
+          ...(container.orchestration === undefined ? {} : { orchestration: container.orchestration.commandOptions }),
         }),
       clock,
     });

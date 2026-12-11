@@ -1,7 +1,7 @@
 import type { UnitOfWorkDeps } from "../unitOfWork.js";
 import { readGateObservation, type GateObserver } from "./runControlCommands.js";
 import { RunScheduler } from "./scheduler.js";
-import type { SchedulerPorts } from "./schedulerPorts.js";
+import type { SchedulerPorts, SessionInstructionPort } from "./schedulerPorts.js";
 
 export type OrchestrationModuleOptions = {
   /** false: nothing is scheduled (a test that wants to drive the state by hand). Default: the scheduler runs. */
@@ -10,12 +10,16 @@ export type OrchestrationModuleOptions = {
   sweepIntervalMs?: number;
   /** How the dispatch gate is read to confirm a pause or resume. */
   observeGate?: GateObserver;
+  /** How an instruction reaches a live session (sessions implement it); absent = every instruction is refused as unverified. */
+  instruction?: SessionInstructionPort;
   onError?: (error: unknown, context?: { runId?: string }) => void;
 };
 
 export type OrchestrationModule = {
   scheduler: RunScheduler;
   observeGate: GateObserver;
+  /** What the browser-facing commands of this module need from it (the gate reader and the instruction path). */
+  commandOptions: { observeGate: GateObserver; instruction?: SessionInstructionPort };
   /** Stops the scheduler (timer, pending wake, bus subscription); call before the database closes. */
   detach(): void;
 };
@@ -43,5 +47,10 @@ export function createOrchestrationModule(
     scheduler.attach();
     scheduler.wake();
   }
-  return { scheduler, observeGate, detach: () => scheduler.dispose() };
+  return {
+    scheduler,
+    observeGate,
+    commandOptions: { observeGate, ...(options.instruction === undefined ? {} : { instruction: options.instruction }) },
+    detach: () => scheduler.dispose(),
+  };
 }

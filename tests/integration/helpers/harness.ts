@@ -73,7 +73,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
         sessions: container.sessions.commandDeps,
         approvals: container.approvals.service,
         collaboration: container.collaboration,
-        orchestration: { observeGate: container.orchestration.observeGate },
+        orchestration: container.orchestration.commandOptions,
       }),
     ...options.app,
   });
