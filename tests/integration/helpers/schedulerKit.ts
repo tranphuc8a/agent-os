@@ -239,6 +239,17 @@ export async function stopOf(env: SchedulerEnv, runId: string, options: { confir
   return { status: res.status, headers: res.headers, body: res.body };
 }
 
+export async function retryOf(env: SchedulerEnv, runId: string, nodeKey: string, options: { confirmed?: boolean; commandId?: string } = {}) {
+  const res = await command(
+    env.h,
+    env.auth,
+    "workflow.node.retry",
+    { runId, nodeKey, confirmed: options.confirmed ?? true },
+    options.commandId ?? randomUUID(),
+  );
+  return { status: res.status, body: res.body };
+}
+
 export const controlData = (body: ApiResult<unknown>): RunControlResult => {
   const parsed = apiResultSchema(runControlResultSchema).parse(body);
   if (!parsed.ok) throw new Error(`control failed: ${parsed.error.code} ${parsed.error.message}`);
