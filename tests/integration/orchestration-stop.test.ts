@@ -378,8 +378,9 @@ describe("what a stop leaves alone and what it never repeats", () => {
 });
 
 describe("a stop that meets a session still being started, or one that cannot be asked yet", () => {
-  it("the session is still creating: the stop stays pending (not unknown), and once the start concluded the session is stopped by the run, without the user asking again", async () => {
-    env = await setupScheduler();
+  it("the session is still creating: the stop stays pending (not unknown), and once the start concluded the session is stopped by the run, without the user asking again and without any backoff passing", async () => {
+    const frozen = Date.now();
+    env = await setupScheduler({ orchestration: { clock: () => frozen } });
     const release = env.fake.holdStart();
     const run = await launch(env, chain(env), { concurrencyLimit: 1 });
     await vi.waitFor(() => expect(rowCount(env, "active_run_attempts")).toBe(1));
@@ -394,7 +395,7 @@ describe("a stop that meets a session still being started, or one that cannot be
     expect(env.fake.calls.stop).toEqual([]);
     release();
     await env.h.container.sessions.supervisor.whenStarted();
-    const done = await until(env, run.run.runId, (read) => read.run.status === "cancelled", "the session is stopped once its start concluded");
+    const done = await until(env, run.run.runId, (read) => read.run.status === "cancelled", "the session is stopped once its start concluded (the clock is frozen: only the session's event can end the wait)");
     expect(done.controls[0]?.outcome).toBe("confirmed");
     expect(env.fake.calls.stop.map((call) => call.reason)).toEqual(["run_stop"]);
     expect(liveSessionCount(env)).toBe(0);
