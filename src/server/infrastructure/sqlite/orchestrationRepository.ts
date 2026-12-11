@@ -1048,3 +1048,55 @@ export function insertInstruction(db: Db, instruction: NewInstruction): void {
     instruction.recordedAt,
   );
 }
+
+export type NewAbandonment = {
+  abandonmentId: string;
+  runId: string;
+  controlId: string;
+  unresolvedAttempts: number;
+  reason?: string;
+  evidence: readonly EvidenceRef[];
+  eventId: string;
+  correlationId: string;
+  abandonedAt: string;
+};
+
+/**
+ * The user's recorded decision to close a run whose stop was never proven; written BEFORE the attempts, nodes and run
+ * are ended, because the database accepts those ends only for a run that has this row (and this row only while
+ * attempts are alive and the stop has gone without a verdict for the whole wait).
+ */
+export function insertAbandonment(db: Db, abandonment: NewAbandonment): void {
+  if (abandonment.evidence.length === 0) throw new TransitionRejectedError("an abandonment needs evidence");
+  db.prepare(
+    `INSERT INTO run_abandonments
+       (abandonment_id, run_id, control_id, requested_by, acknowledged_unverified_stop, unresolved_attempts, reason, evidence_json, event_id, correlation_id, abandoned_at)
+     VALUES (?, ?, ?, 'user', 1, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    abandonment.abandonmentId,
+    abandonment.runId,
+    abandonment.controlId,
+    abandonment.unresolvedAttempts,
+    abandonment.reason ?? null,
+    JSON.stringify(abandonment.evidence),
+    abandonment.eventId,
+    abandonment.correlationId,
+    abandonment.abandonedAt,
+  );
+}
+
+export type StoredAbandonment = { abandonmentId: string; runId: string; controlId: string; unresolvedAttempts: number; abandonedAt: string };
+
+export function findAbandonment(db: Db, runId: string): StoredAbandonment | undefined {
+  const row = db
+    .prepare("SELECT abandonment_id, run_id, control_id, unresolved_attempts, abandoned_at FROM run_abandonments WHERE run_id = ?")
+    .get(runId) as { abandonment_id: string; run_id: string; control_id: string; unresolved_attempts: number; abandoned_at: string } | undefined;
+  return row === undefined
+    ? undefined
+    : { abandonmentId: row.abandonment_id, runId: row.run_id, controlId: row.control_id, unresolvedAttempts: row.unresolved_attempts, abandonedAt: row.abandoned_at };
+}
+
+/** Whether a stop (the user's or the time limit's) was ever asked for the run, whatever came of it. */
+export function hasStopControl(db: Db, runId: string): boolean {
+  return db.prepare("SELECT 1 AS found FROM run_controls WHERE run_id = ? AND operation = 'stop' LIMIT 1").get(runId) !== undefined;
+}

@@ -1726,4 +1726,71 @@ CREATE TRIGGER node_instructions_no_delete BEFORE DELETE ON node_instructions
 BEGIN SELECT RAISE(ABORT, 'node_instructions is append-only: DELETE rejected'); END;
 `,
   },
+  {
+    version: 15,
+    name: "orchestration_abandon_unverified_stop",
+    // MOD-07 step 7c (recovery). Migrations 1-14 are not touched; nothing is dropped or rewritten.
+    // - run_abandonments (append-only, at most one per run): the user's recorded decision to close a run whose stop never
+    //   got proof that its process ended. It is accepted only for the NEWEST control of the run, a `stop`, whose latest
+    //   outcome is still `pending` or `unknown` and that has gone without a verdict for at least 120000 ms (the
+    //   application's ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS; 1 ms is let go for the rounding of julianday, as in 14),
+    //   for a run that has not ended, and only while `unresolved_attempts` attempts are really alive. The row says the
+    //   user acknowledged it (`acknowledged_unverified_stop` must be 1): the database refuses the decision without it.
+    // - run_state_history: the cause `abandoned_unverified` is written only to a `cancelled` run that has such a row; an
+    //   attempt reason `abandoned_unverified` (an attempt cancelled by the abandonment, NOT stopped) likewise needs the row
+    //   of its run. So neither an end of this kind nor its mark can be written without the recorded acknowledgement.
+    // No new attempt state: the abandoned attempt is `cancelled` with that reason and `unknown` evidence, so the attempt
+    // history keeps its three ends and every trigger of 13/14 that reads them stays true.
+    sql: `
+CREATE TABLE run_abandonments (
+  seq                          INTEGER PRIMARY KEY AUTOINCREMENT,
+  abandonment_id               TEXT NOT NULL UNIQUE,
+  run_id                       TEXT NOT NULL UNIQUE REFERENCES runs (run_id) ON DELETE RESTRICT,
+  control_id                   TEXT NOT NULL REFERENCES run_controls (control_id) ON DELETE RESTRICT,
+  requested_by                 TEXT NOT NULL CHECK (requested_by = 'user'),
+  acknowledged_unverified_stop INTEGER NOT NULL CHECK (acknowledged_unverified_stop = 1),
+  unresolved_attempts          INTEGER NOT NULL CHECK (unresolved_attempts >= 1),
+  reason                       TEXT NULL CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 500),
+  evidence_json                TEXT NOT NULL CHECK (json_valid(evidence_json) AND json_type(evidence_json) = 'array' AND json_array_length(evidence_json) >= 1),
+  event_id                     TEXT NOT NULL CHECK (length(event_id) >= 1),
+  correlation_id               TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  abandoned_at                 TEXT NOT NULL CHECK (abandoned_at GLOB '????-??-??T??:??:??*Z')
+);
+CREATE TRIGGER run_abandonments_valid BEFORE INSERT ON run_abandonments
+WHEN NOT EXISTS (SELECT 1 FROM events WHERE event_id = NEW.event_id)
+  OR NEW.control_id IS NOT (SELECT c.control_id FROM run_controls c WHERE c.run_id = NEW.run_id ORDER BY c.seq DESC LIMIT 1)
+  OR (SELECT c.operation FROM run_controls c WHERE c.control_id = NEW.control_id) IS NOT 'stop'
+  OR COALESCE((SELECT o.outcome FROM run_control_outcomes o WHERE o.control_id = NEW.control_id ORDER BY o.step DESC LIMIT 1), 'none')
+     NOT IN ('pending', 'unknown')
+  OR (julianday(NEW.abandoned_at) - julianday((SELECT c.requested_at FROM run_controls c WHERE c.control_id = NEW.control_id))) * 86400000.0 < 120000 - 1
+  OR COALESCE((SELECT h.to_state FROM run_state_history h WHERE h.run_id = NEW.run_id ORDER BY h.step DESC LIMIT 1), 'completed')
+     IN ('completed', 'failed', 'cancelled')
+  OR (SELECT COUNT(*) FROM active_run_attempts WHERE run_id = NEW.run_id) IS NOT NEW.unresolved_attempts
+BEGIN
+  SELECT RAISE(ABORT, 'a run is abandoned only for its newest stop that has had no verdict for the whole wait, while an attempt is alive, and the user acknowledged it');
+END;
+CREATE TRIGGER run_abandonments_no_update BEFORE UPDATE ON run_abandonments
+BEGIN SELECT RAISE(ABORT, 'run_abandonments is append-only: UPDATE rejected'); END;
+CREATE TRIGGER run_abandonments_no_delete BEFORE DELETE ON run_abandonments
+BEGIN SELECT RAISE(ABORT, 'run_abandonments is append-only: DELETE rejected'); END;
+
+CREATE TRIGGER run_state_history_abandoned_cause BEFORE INSERT ON run_state_history
+WHEN NEW.cause_json IS NOT NULL AND json_valid(NEW.cause_json) AND json_extract(NEW.cause_json, '$.kind') = 'abandoned_unverified'
+  AND (NEW.to_state <> 'cancelled' OR NOT EXISTS (SELECT 1 FROM run_abandonments WHERE run_id = NEW.run_id))
+BEGIN
+  SELECT RAISE(ABORT, 'the cause abandoned_unverified belongs to a cancelled run whose abandonment the user recorded');
+END;
+CREATE TRIGGER node_attempt_state_history_abandoned_reason BEFORE INSERT ON node_attempt_state_history
+WHEN NEW.reason = 'abandoned_unverified' AND (
+  NEW.to_state <> 'cancelled'
+  OR NOT EXISTS (
+    SELECT 1 FROM node_attempts a JOIN run_nodes n ON n.node_id = a.node_id JOIN run_abandonments b ON b.run_id = n.run_id
+    WHERE a.attempt_id = NEW.attempt_id
+  )
+)
+BEGIN
+  SELECT RAISE(ABORT, 'an attempt is abandoned_unverified only as cancelled and only in a run whose abandonment the user recorded');
+END;
+`,
+  },
 ];

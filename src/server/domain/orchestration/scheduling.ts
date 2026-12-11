@@ -1,4 +1,4 @@
-import { APPROVAL_ERROR_CODES } from "../../../shared/contracts/index.js";
+import { APPROVAL_ERROR_CODES, SESSION_ERROR_CODES } from "../../../shared/contracts/index.js";
 import type {
   AttemptState,
   DependencyLifecycle,
@@ -10,6 +10,7 @@ import type {
   RunState,
   SessionLifecycle,
 } from "../../../shared/contracts/index.js";
+import { holdAllows, type DispatchHold } from "./recovery.js";
 import { isTerminalRunState, nodePath, runPath } from "./stateMachine.js";
 
 /** What the session owner (MOD-05) says about the session of an attempt; read from its stored lifecycle, never from output text. */
@@ -73,6 +74,11 @@ export type RunFacts = {
    * and it is confirmed only by evidence).
    */
   ending?: boolean;
+  /**
+   * Why nothing new is dispatched on the scheduler's own initiative (see `DispatchHold`): a control without a verdict, a
+   * node lost on a restart that the user has not retried, or the startup recovery pass. Evidence is still followed.
+   */
+  hold?: DispatchHold;
   nodes: readonly NodeFacts[];
 };
 
@@ -223,7 +229,8 @@ export function runStepsTo(from: RunState, to: RunState, cause?: RunCause): { to
 function followSession(node: NodeFacts, attempt: AttemptFacts, session: SessionObservation): Plan {
   const attemptNumber = attempt.attemptNumber;
   const failure = (to: "failed" | "cancelled", kind: "attempt_failed" | "attempt_cancelled", code: string | undefined): Plan => {
-    const cause: NodeCause = { kind, attemptNumber, ...(code === undefined ? {} : { code }) };
+    const lost = to === "failed" && code === SESSION_ERROR_CODES.backendRestarted;
+    const cause: NodeCause = { kind: lost ? "session_lost_on_restart" : kind, attemptNumber, ...(code === undefined ? {} : { code }) };
     // Only a node that never ran (`queued`) has no way to `waiting`; it is blocked, a start that failed.
     const nodeSteps: NodeStep[] =
       node.state === "queued" ? [{ to: "blocked", cause }] : node.state === "running" ? [{ to: "waiting", cause }] : [];
@@ -365,7 +372,7 @@ export function planNext(input: RunFacts, skip: ReadonlySet<string> = new Set())
   const candidates = dispatchCandidates(facts, skip);
   const gateOpen = facts.gate === "open";
   if (gateOpen && canDispatchInRunState(facts.runState) && facts.activeAttempts < facts.concurrencyLimit) {
-    const first = candidates[0];
+    const first = candidates.find((candidate) => holdAllows(facts.hold, candidate));
     if (first !== undefined) return { kind: "dispatch", nodeKey: first.key };
   }
   return settleRun(facts);
@@ -412,6 +419,8 @@ export function describeCause(cause: NodeCause): string {
       return `the session of attempt ${cause.attemptNumber ?? "?"} waits for input`;
     case "session_stopped_by_user":
       return `the session of attempt ${cause.attemptNumber ?? "?"} was stopped by the user`;
+    case "session_lost_on_restart":
+      return `the session of attempt ${cause.attemptNumber ?? "?"} could not be verified after a restart${code}`;
     case "awaiting_acceptance_evidence":
       return `attempt ${cause.attemptNumber ?? "?"} ended; the acceptance criteria are not verified yet`;
     case "not_needed":
@@ -430,7 +439,9 @@ export function effectiveCause(node: Pick<NodeFacts, "state" | "cause"> & { atte
     const attemptNumber = node.attempt.attemptNumber;
     switch (node.attempt.state) {
       case "failed":
-        return { kind: "attempt_failed", attemptNumber };
+        return node.attempt.reasonCode === SESSION_ERROR_CODES.backendRestarted
+          ? { kind: "session_lost_on_restart", attemptNumber, code: SESSION_ERROR_CODES.backendRestarted }
+          : { kind: "attempt_failed", attemptNumber };
       case "cancelled":
         return node.attempt.reasonCode === "user_stop"
           ? { kind: "session_stopped_by_user", attemptNumber, code: "user_stop" }
