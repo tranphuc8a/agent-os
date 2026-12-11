@@ -74,7 +74,7 @@ export type ContainerOptions = {
   approvals?: ApprovalModuleOptions;
   /** MOD-06 run lookup (default: the stored runs of MOD-07), transport and timeout. By default there is no transport. Tests only. */
   collaboration?: CollaborationModuleOptions;
-  /** MOD-07 scheduler: clock, sweep interval and whether it runs at all. Tests only. */
+  /** MOD-07 scheduler: clock, sweep interval, whether it runs at all, and where its failures go (main wires the logger). */
   orchestration?: OrchestrationModuleOptions;
 };
 

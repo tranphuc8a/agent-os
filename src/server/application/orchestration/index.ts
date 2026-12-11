@@ -5,3 +5,4 @@ export { computePlan, type PlanComputation } from "./planService.js";
 export { createRunLookupPort, createRunPolicyPort } from "./runPorts.js";
 export { createOrchestrationModule, type OrchestrationModule, type OrchestrationModuleOptions } from "./module.js";
 export type { SchedulerPorts } from "./schedulerPorts.js";
+export { describeSchedulerError, type SchedulerErrorReport } from "./schedulerErrors.js";

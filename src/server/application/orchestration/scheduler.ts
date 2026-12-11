@@ -83,6 +83,8 @@ export class RunScheduler {
   private passing = false;
   private rerun = false;
   private disposed = false;
+  /** A run whose step threw is left alone for a while (same backoff), so one broken run neither floods the log nor starves the others. */
+  private readonly faults = new Map<string, { failures: number; notBefore: number }>();
   /** Per run and node: refusals in a row and the time before which the node is not asked again (memory only: a restart asks once). */
   private readonly refusals = new Map<string, { failures: number; notBefore: number }>();
 
@@ -161,6 +163,7 @@ export class RunScheduler {
 
   private drive(runId: string): void {
     const now = this.options.clock();
+    if ((this.faults.get(runId)?.notBefore ?? 0) > now) return;
     const skip = new Set<string>();
     for (const [key, refusal] of this.refusals) {
       if (key.startsWith(`${runId}/`) && refusal.notBefore > now) skip.add(key.slice(runId.length + 1));
@@ -168,6 +171,7 @@ export class RunScheduler {
     try {
       for (let step = 0; step < MAX_STEPS_PER_RUN_PASS; step += 1) {
         const result = runSchedulerStep(this.options.uow, this.options.ports, runId, skip, this.options.clock);
+        this.faults.delete(runId);
         if (result.kind === "idle") return;
         if (result.kind === "stalled") {
           skip.add(result.nodeKey);
@@ -177,6 +181,8 @@ export class RunScheduler {
         }
       }
     } catch (error) {
+      const failures = (this.faults.get(runId)?.failures ?? 0) + 1;
+      this.faults.set(runId, { failures, notBefore: this.options.clock() + retryBackoffMs(failures) });
       this.options.onError?.(error, { runId });
     }
   }
@@ -191,6 +197,9 @@ export class RunScheduler {
     const active = new Set(activeRunIds);
     for (const key of this.refusals.keys()) {
       if (!active.has(key.slice(0, key.indexOf("/")))) this.refusals.delete(key);
+    }
+    for (const runId of this.faults.keys()) {
+      if (!active.has(runId)) this.faults.delete(runId);
     }
   }
 
