@@ -6,7 +6,7 @@ import {
   retryNodeInputSchema,
   type RetryOutcome,
 } from "../../../shared/contracts/index.js";
-import { checkRetry } from "../../domain/orchestration/controls.js";
+import { checkRetry, isStopUnsettled } from "../../domain/orchestration/controls.js";
 import {
   findLatestControl,
   findRun,
@@ -43,7 +43,7 @@ export function createNodeRetryCommand(): Command {
           maxRetriesPerNode: run.maxRetriesPerNode,
           attempts: attempts.map((attempt) => attempt.state),
           alreadyAuthorized: latest !== undefined && listRetryAuthorizedAttemptIds(tx.db, run.runId).has(latest.attemptId),
-          stopping: control !== undefined && control.operation === "stop" && (control.outcome === "pending" || control.outcome === "unknown"),
+          stopping: isStopUnsettled(control),
         },
         input.confirmed,
       );

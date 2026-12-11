@@ -1,8 +1,10 @@
 import type { NodeCause, RunSnapshot } from "../../../shared/contracts/index.js";
+import { isStopUnsettled } from "../../domain/orchestration/controls.js";
 import type { AttemptFacts, NodeFacts, RunFacts } from "../../domain/orchestration/scheduling.js";
 import type { Db } from "../../infrastructure/sqlite/database.js";
 import {
   countActiveAttempts,
+  findLatestControl,
   findRun,
   listRetryAuthorizedAttemptIds,
   listRunAttempts,
@@ -86,6 +88,7 @@ export function loadRunFacts(db: Db, ports: SchedulerPorts, runId: string): Load
       gate: gate.state,
       concurrencyLimit: run.concurrencyLimit,
       activeAttempts: countActiveAttempts(db, runId),
+      ending: isStopUnsettled(findLatestControl(db, runId)),
       nodes,
     },
   };

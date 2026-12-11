@@ -284,6 +284,22 @@ describe("planNext follows the evidence of sessions, never anything else", () =>
     expect(late.kind === "complete_node" && late.nodeSteps.map((step) => step.to)).toEqual(["running", "completed"]);
   });
 
+  it("while a stop of the run has no verdict nothing completes: not the session's end, not a waiting node, not the run", () => {
+    const stopped = node("a", { state: "running", acceptanceVerified: true, attempt: attempt("running", session("stopped", { verified: true })) });
+    expect(planNext(run([stopped], { runState: "running" }))).toMatchObject({ kind: "settle_attempt", completesNode: true });
+    const ending = planNext(run([stopped], { runState: "running", ending: true }));
+    expect(ending).toMatchObject({ kind: "settle_attempt", attemptTo: "completed", completesNode: false });
+    expect(ending.kind === "settle_attempt" && ending.nodeSteps.map((step) => step.to)).toEqual(["waiting"]);
+
+    const late = node("a", { state: "waiting", acceptanceVerified: true, attempt: attempt("completed") });
+    expect(planNext(run([late], { runState: "running", activeAttempts: 0 })).kind).toBe("complete_node");
+    expect(planNext(run([late], { runState: "running", activeAttempts: 0, ending: true })).kind).not.toBe("complete_node");
+
+    const done = node("a", { state: "completed", acceptanceVerified: true, attempt: attempt("completed") });
+    expect(planNext(run([done], { runState: "running", activeAttempts: 0 })).kind).toBe("complete_run");
+    expect(planNext(run([done], { runState: "running", activeAttempts: 0, ending: true })).kind).not.toBe("complete_run");
+  });
+
   it("the run completes only when every required node is completed and nothing is in flight; an optional node is cancelled, not waited for", () => {
     const done = (key: string) => node(key, { state: "completed", acceptanceVerified: true, attempt: attempt("completed") });
     expect(planNext(run([done("a"), node("b", { state: "running", attempt: attempt("running", session("running")) })], { runState: "running" })).kind).toBe("none");

@@ -6,9 +6,11 @@ import { createRunSessionInstruction } from "../../src/server/application/sessio
 import { command } from "./helpers/agentsKit.js";
 import {
   chain,
+  controlOf,
   endSession,
   launch,
   nodeState,
+  quiesce,
   rowCount,
   setupScheduler,
   stopOf,
@@ -186,6 +188,45 @@ describe("workflow.node.instruct (WO-014)", () => {
     await until(env, runId, (read) => read.run.status === "cancelled", "the run is cancelled");
     const ended = await instruct(runId, "build", "ok");
     expect([ended.status, codeOf(ended.body)]).toEqual([409, "NODE_INSTRUCTION_NOT_ACCEPTED"]);
+    expect(env.fake.calls.send).toHaveLength(0);
+    expect(rowCount(env, "node_instructions")).toBe(0);
+  });
+
+  it("the same request arriving twice at once sends the message once: one record, the same answer", async () => {
+    const { runId, sessionId } = await setup({ capability: "verified" });
+    await waitUntilWaiting(sessionId);
+    const original = env.fake.send.bind(env.fake);
+    env.fake.send = async (handle, text) => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      return original(handle, text);
+    };
+    const commandId = randomUUID();
+    const [first, second] = await Promise.all([instruct(runId, "build", SECRET, commandId), instruct(runId, "build", SECRET, commandId)]);
+    expect([first.status, second.status]).toEqual([200, 200]);
+    expect(second.body).toEqual(first.body);
+    expect(env.fake.calls.send).toHaveLength(1);
+    expect(rowCount(env, "node_instructions")).toBe(1);
+    const late = await instruct(runId, "build", SECRET, commandId);
+    expect(late.body).toEqual(first.body);
+    expect(env.fake.calls.send).toHaveLength(1);
+    const other = await instruct(runId, "build", SECRET);
+    expect(other.status).toBe(200);
+    expect(env.fake.calls.send).toHaveLength(2);
+  });
+
+  it("a run the user paused, or is stopping, takes no instruction: 409, nothing sent, nothing recorded", async () => {
+    const { runId, sessionId } = await setup({ capability: "verified" });
+    await waitUntilWaiting(sessionId);
+    expect((await controlOf(env, "pause", runId)).status).toBe(200);
+    const paused = await instruct(runId, "build", SECRET);
+    expect([paused.status, codeOf(paused.body)]).toEqual([409, "NODE_INSTRUCTION_NOT_ACCEPTED"]);
+    expect((await controlOf(env, "resume", runId)).status).toBe(200);
+    env.fake.stopMode = "unknown";
+    expect((await stopOf(env, runId)).status).toBe(200);
+    await quiesce(env);
+    const stopping = await instruct(runId, "build", SECRET);
+    expect([stopping.status, codeOf(stopping.body)]).toEqual([409, "NODE_INSTRUCTION_NOT_ACCEPTED"]);
+    expect(stopping.body.ok ? "" : stopping.body.error.message).toContain("stopped");
     expect(env.fake.calls.send).toHaveLength(0);
     expect(rowCount(env, "node_instructions")).toBe(0);
   });
