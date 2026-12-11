@@ -10,7 +10,7 @@ export type OrchestrationModuleOptions = {
   sweepIntervalMs?: number;
   /** How the dispatch gate is read to confirm a pause or resume. */
   observeGate?: GateObserver;
-  onError?: (error: unknown) => void;
+  onError?: (error: unknown, context?: { runId?: string }) => void;
 };
 
 export type OrchestrationModule = {

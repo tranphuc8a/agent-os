@@ -1,3 +1,4 @@
+import { describeSchedulerError } from "../application/orchestration/index.js";
 import { buildApp } from "../http/app.js";
 import { loadConfig } from "./config.js";
 import { createContainer, type Container } from "./container.js";
@@ -18,9 +19,17 @@ let logListenerError: (error: unknown) => void = (error) => {
   console.error(`agent-os: event listener failed: ${String(error)}`);
 };
 
+// The scheduler's failures go to the same logger, reduced to names, codes and the run id (never a message or a path).
+let logSchedulerError: (error: unknown, context?: { runId?: string }) => void = (error, context) => {
+  console.error(`agent-os: scheduler step failed: ${JSON.stringify(describeSchedulerError(error, context))}`);
+};
+
 let container: Container;
 try {
-  container = createContainer(config, { onListenerError: (error) => { logListenerError(error); } });
+  container = createContainer(config, {
+    onListenerError: (error) => { logListenerError(error); },
+    orchestration: { onError: (error, context) => { logSchedulerError(error, context); } },
+  });
 } catch (error) {
   console.error(`agent-os: cannot initialize database at ${config.dbPath}: ${String(error)}`);
   process.exit(1);
@@ -34,6 +43,7 @@ process.on("exit", () => {
 
 const app = buildApp({ port, logger: true, container });
 logListenerError = (error) => { app.log.error({ err: error }, "event listener failed"); };
+logSchedulerError = (error, context) => { app.log.error(describeSchedulerError(error, context), "scheduler step failed"); };
 app.log.info({ dataDir: config.dataDir, schemaVersion: container.schemaVersion }, "persistence ready");
 app.log.info(container.projectRevalidation, "project workspaces revalidated");
 app.log.info({ runtimesNeedingReprobe: container.runtimesNeedingReprobe }, "runtimes are checked only on request");
