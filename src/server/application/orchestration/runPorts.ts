@@ -10,9 +10,11 @@ const uuid = z.uuid();
 
 /**
  * The states in which a run's own policy may still authorize dispatching work (WO-009: pause stops dispatch, and
- * `waiting`, `blocked` and `awaiting_approval` are stops of their own). Everything else, an ended run included, does not.
+ * `blocked` and `awaiting_approval` are stops of their own). `waiting` is a run with no live attempt that the scheduler
+ * takes back to `running` with its next dispatch (7b); the dispatch gate, not this state, is what pause closes.
+ * Everything else, an ended run included, does not.
  */
-const DISPATCHABLE_RUN_STATES: readonly RunState[] = ["queued", "running"];
+const DISPATCHABLE_RUN_STATES: readonly RunState[] = ["queued", "running", "waiting"];
 
 /**
  * MOD-09's view of a run: its policy counts as confirmed only for a run that exists, belongs to the project of the

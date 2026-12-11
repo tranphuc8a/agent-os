@@ -1210,6 +1210,8 @@ BEGIN SELECT RAISE(ABORT, 'run_node_state_history is append-only: DELETE rejecte
     //   its way to `completed` (the table has no waiting -> completed); `completed` needs that completed attempt AND
     //   every required acceptance criterion of the task verified (at least one exists), read from MOD-04's own table.
     // - cause_json (nullable object) is added to both state histories: why a node is blocked, why a step is a bridge.
+    // - a run is cancelled only when none of its attempts is alive: the way out of a run that is queued, waiting or
+    //   paused is cancel, and it must not strand a live session without a run (stopping sessions is 7b-2).
     // - run_node_blocker_history: a blocked node cannot change its recorded cause (blocked -> blocked is not in the
     //   transition table), so a refusal that differs from the cause it was blocked with is APPENDED here, tied to the
     //   node's current blocked state (node_state_step); the effective cause of a node is its latest note of that state.
@@ -1548,6 +1550,12 @@ WHEN NEW.to_state = 'completed' AND (
 )
 BEGIN
   SELECT RAISE(ABORT, 'a node completes only after its latest attempt completed and every required acceptance criterion of its task is verified');
+END;
+
+CREATE TRIGGER run_state_history_cancel_without_live_attempt BEFORE INSERT ON run_state_history
+WHEN NEW.to_state = 'cancelled' AND EXISTS (SELECT 1 FROM active_run_attempts WHERE run_id = NEW.run_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a run is cancelled only when none of its attempts is alive');
 END;
 
 CREATE TABLE run_node_blocker_history (

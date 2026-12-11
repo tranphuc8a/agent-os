@@ -12,10 +12,11 @@ import {
   type RunDetail,
   type RunSnapshotContent,
 } from "../../../shared/contracts/index.js";
-import { isTerminalNodeState } from "../../domain/orchestration/stateMachine.js";
+import { checkRunCancel, isTerminalNodeState } from "../../domain/orchestration/stateMachine.js";
 import {
   appendNodeTransition,
   appendRunTransition,
+  countActiveAttempts,
   findActiveRunOfTask,
   findRun,
   insertRun,
@@ -239,10 +240,11 @@ export function createRunCommands(): Command[] {
     handler: (tx, input, ctx): CommandOutcome<RunDetail> => {
       const run = findRun(tx.db, input.runId);
       if (run === undefined) return orchestrationFailure(CODES.runNotFound, "Run not found", input.runId);
-      if (run.status !== "queued") {
+      const verdict = checkRunCancel(run.status, countActiveAttempts(tx.db, run.runId));
+      if (!verdict.ok) {
         return orchestrationFailure(
-          CODES.notCancellable,
-          `A run that is ${run.status} cannot be cancelled; only a run that has not started can`,
+          verdict.code === "active_attempt" ? CODES.hasActiveAttempt : CODES.notCancellable,
+          `Run ${run.runId}: ${verdict.reason}`,
           run.runId,
         );
       }
@@ -258,7 +260,7 @@ export function createRunCommands(): Command[] {
         eventId,
       );
       const evidence: EvidenceRef[] = [{ source: ORCHESTRATION_EVENT_SOURCE, occurredAt: at, eventId, status: "verified" }];
-      const reason = input.reason ?? "cancelled by the user before it started";
+      const reason = input.reason ?? "cancelled by the user";
       for (const node of listRunNodes(tx.db, run.runId)) {
         if (isTerminalNodeState(node.state)) continue;
         appendNodeTransition(tx.db, node.nodeId, {

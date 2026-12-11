@@ -70,6 +70,7 @@ describe("a node of an ended run", () => {
     nextRunState(env, run.run.runId, "running");
     const attempts = [first, second].map((node) => rawRunNode(env, node!));
     endAttempt(env, attempts[0]!.attemptId);
+    endAttempt(env, attempts[1]!.attemptId, "cancelled");
     rawVerifyCriteria(env, run.nodes[0]!.taskId);
     nextRunState(env, run.run.runId, "cancelled", { source: "user" });
     expect(() => nextNodeState(env, first!, "completed", { evidence: [verified()] })).toThrow(/ended run can only be cancelled or failed/);

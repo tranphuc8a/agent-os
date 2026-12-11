@@ -171,6 +171,14 @@ export function isReconsiderable(node: NodeFacts): boolean {
   return node.cause.kind === "dispatch_refused" && node.cause.code !== APPROVAL_ERROR_CODES.denied;
 }
 
+/** Whether two causes say the same thing (same fields, whatever the order they were built in). */
+export function sameNodeCause(a: NodeCause | undefined, b: NodeCause | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  const entries = (cause: NodeCause): string =>
+    JSON.stringify(Object.entries(cause).filter(([, value]) => value !== undefined).sort(([x], [y]) => (x < y ? -1 : 1)));
+  return entries(a) === entries(b);
+}
+
 /** The predecessor nodes a `pending` node still waits for (derived on every read; never stored). */
 export function waitingOnKeys(
   node: Pick<NodeFacts, "state" | "dependsOn">,

@@ -82,20 +82,23 @@ describe("a dispatch that MOD-09 holds for approval", () => {
     expect(dispatch.requests.filter((request) => request.taskId === env.taskA)).toHaveLength(2);
   });
 
-  it("a denied approval leaves the node blocked: nothing asks again and nothing is dispatched for it", async () => {
+  it("a denied approval is asked about once more (it is closed) and MOD-09's sticky denial leaves the node blocked(dispatch_refused): nothing is dispatched for it, nothing asks again", async () => {
     env = await setupScheduler(MANUAL);
     const approval = await pendingApproval(env);
-    const dispatch = scripted((request) => (request.taskId === env.taskA ? { kind: "approval", approvalId: approval.approvalId } : "real"));
+    const dispatch = scripted((request, calls) =>
+      request.taskId === env.taskA ? (calls <= 1 ? { kind: "approval", approvalId: approval.approvalId } : { kind: "refused", code: APPROVAL_ERROR_CODES.denied }) : "real",
+    );
     const run = await launch(env, twoIndependent(env), { concurrencyLimit: 2 });
     const scheduler = manualScheduler(env, { dispatch: dispatch.port });
     scheduler.pass();
     await decideApproval(env, approval, "deny");
     scheduler.pass();
     scheduler.pass();
+    scheduler.pass();
     const read = await readRun(env, run.run.runId);
-    expect(nodeState(read, "a").state).toBe("blocked");
+    expect(nodeState(read, "a")).toMatchObject({ state: "blocked", cause: { kind: "dispatch_refused", code: APPROVAL_ERROR_CODES.denied } });
     expect(nodeState(read, "a").attempts).toHaveLength(0);
-    expect(dispatch.requests.filter((request) => request.taskId === env.taskA)).toHaveLength(1);
+    expect(dispatch.requests.filter((request) => request.taskId === env.taskA)).toHaveLength(2);
   });
 });
 
