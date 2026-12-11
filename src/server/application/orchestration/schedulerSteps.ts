@@ -7,11 +7,12 @@ import {
   type RunCause,
   type RunState,
 } from "../../../shared/contracts/index.js";
-import { planNext, describeCause, nodeStepsTo, runStepsTo, type NodeStep, type Plan } from "../../domain/orchestration/scheduling.js";
+import { planNext, describeCause, nodeStepsTo, runStepsTo, sameNodeCause, type NodeStep, type Plan } from "../../domain/orchestration/scheduling.js";
 import { verifyCompletion, verifyNodeCompletion, type VerifiedNodeCompletion } from "../../domain/orchestration/stateMachine.js";
 import type { Db } from "../../infrastructure/sqlite/database.js";
 import {
   appendAttemptTransition,
+  appendBlockerNote,
   appendNodeTransition,
   appendRunTransition,
   insertAttempt,
@@ -25,7 +26,12 @@ import { appendOrchestrationEvent, type OrchestrationContext } from "./orchestra
 import { loadRunFacts, type LoadedRun } from "./schedulerFacts.js";
 import type { SchedulerPorts } from "./schedulerPorts.js";
 
-export type StepResult = { kind: "idle" } | { kind: "progressed" } | { kind: "stalled"; nodeKey: string };
+/**
+ * `stalled`: the node was asked about and cannot go on now (a refusal, written as a cause when it is new); the pass
+ * leaves it alone and the scheduler asks again only on a signal or after its backoff. `progressed` may name the node
+ * that was dispatched, whose backoff (if any) is over.
+ */
+export type StepResult = { kind: "idle" } | { kind: "progressed"; dispatchedNodeKey?: string } | { kind: "stalled"; nodeKey: string };
 
 type StepEnv = { tx: Tx; ctx: OrchestrationContext; ports: SchedulerPorts; loaded: LoadedRun; at: string };
 
@@ -191,6 +197,7 @@ function completeLateNode(env: StepEnv, plan: Extract<Plan, { kind: "complete_no
 
 function blockNode(env: StepEnv, nodeKey: string, cause: NodeCause): StepResult {
   const node = nodeOf(env, nodeKey);
+  if (node.state === "blocked") return noteBlocker(env, node, cause);
   const steps = nodeStepsTo(node.state, "blocked", cause);
   if (steps === undefined || steps.length === 0) return { kind: "stalled", nodeKey };
   const { eventId, owner } = announce(env, EVENTS.nodeStateChanged, {
@@ -203,6 +210,23 @@ function blockNode(env: StepEnv, nodeKey: string, cause: NodeCause): StepResult 
   });
   writeNodeSteps(env, node, steps, { source: "scheduler", evidence: [owner], eventId });
   return { kind: "progressed" };
+}
+
+/**
+ * A node that is blocked already was asked again and answered with a cause: the same answer writes nothing (no state
+ * change, no event), a different one is appended to the node's notes of that blocked state (the table has no
+ * blocked -> blocked), so the history grows with what changed and never with how often it was asked.
+ */
+function noteBlocker(env: StepEnv, node: StoredRunNode, cause: NodeCause): StepResult {
+  if (sameNodeCause(node.cause, cause)) return { kind: "stalled", nodeKey: node.nodeKey };
+  const { eventId } = announce(env, EVENTS.nodeBlockerChanged, {
+    runId: env.loaded.run.runId,
+    nodeKey: node.nodeKey,
+    cause: cause.kind,
+    ...(cause.code === undefined ? {} : { code: cause.code }),
+  });
+  appendBlockerNote(env.tx.db, node.nodeId, { cause, eventId, correlationId: env.ctx.correlationId, occurredAt: env.at });
+  return { kind: "stalled", nodeKey: node.nodeKey };
 }
 
 /** Plan-level facts that must still hold at the moment of the dispatch; a code names the one that does not. */
@@ -219,7 +243,10 @@ function planFactChanged(db: Db, env: StepEnv, node: StoredRunNode): string | un
 function dispatch(env: StepEnv, nodeKey: string): StepResult {
   const { run } = env.loaded;
   const node = nodeOf(env, nodeKey);
-  const refuse = (cause: NodeCause): StepResult => blockNode(env, nodeKey, cause);
+  const refuse = (cause: NodeCause): StepResult => {
+    blockNode(env, nodeKey, cause);
+    return { kind: "stalled", nodeKey };
+  };
   const changed = planFactChanged(env.tx.db, env, node);
   if (changed !== undefined) return refuse({ kind: "dispatch_refused", code: changed });
 
@@ -244,6 +271,12 @@ function dispatch(env: StepEnv, nodeKey: string): StepResult {
     attemptNumber,
     sessionId: outcome.sessionId,
   });
+  // The run goes to `running` with the dispatch (never because a node merely looks ready), and before the attempt:
+  // the database accepts an attempt only for a queued or running run.
+  if (run.status === "queued" || run.status === "waiting") {
+    const runSteps = runStepsTo(run.status, "running", { kind: "work_available" });
+    if (runSteps !== undefined) writeRunSteps(env, runSteps, [owner], eventId);
+  }
   insertAttempt(
     env.tx.db,
     { attemptId, nodeId: node.nodeId, attemptNumber, retryOfAttemptId: previous?.attemptId ?? null, sessionId: outcome.sessionId, createdAt: env.at },
@@ -252,11 +285,7 @@ function dispatch(env: StepEnv, nodeKey: string): StepResult {
   const steps = nodeStepsTo(node.state, "queued");
   if (steps === undefined) throw new Error(`node ${nodeKey} cannot be queued from ${node.state}`);
   writeNodeSteps(env, node, steps, { source: "scheduler", evidence: [owner], eventId });
-  if (run.status === "queued") {
-    const runSteps = runStepsTo("queued", "running", { kind: "work_available" });
-    if (runSteps !== undefined) writeRunSteps(env, runSteps, [owner], eventId);
-  }
-  return { kind: "progressed" };
+  return { kind: "progressed", dispatchedNodeKey: nodeKey };
 }
 
 function completeRun(env: StepEnv, plan: Extract<Plan, { kind: "complete_run" }>): StepResult {

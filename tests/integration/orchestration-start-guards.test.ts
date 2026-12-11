@@ -197,7 +197,7 @@ describe("a task belongs to at most one run that has not ended (double submit)",
   });
 });
 
-describe("workflow.run.cancel (a run that has not started)", () => {
+describe("workflow.run.cancel", () => {
   it("cancels a queued run: the run and every node become cancelled with the user as source, evidence and a journal event", async () => {
     const { payload } = await prepared();
     const run = dataOf<RunDetail>((await start(payload)).body);
@@ -238,23 +238,25 @@ describe("workflow.run.cancel (a run that has not started)", () => {
     expect([unknown.status, codeOf(unknown.body)]).toEqual([404, "RUN_NOT_FOUND"]);
   });
 
-  it("refuses a run that is no longer queued, with a clear conflict and nothing written", async () => {
+  it("refuses a run that already ended, with a clear conflict and nothing written", async () => {
     const { payload } = await prepared();
     const run = dataOf<RunDetail>((await start(payload)).body);
     dataOf<RunDetail>((await cancel({ runId: run.run.runId })).body);
     const again = await cancel({ runId: run.run.runId });
     expect([again.status, codeOf(again.body)]).toEqual([409, "RUN_NOT_CANCELLABLE"]);
     expect(again.body.ok ? "" : again.body.error.message).toContain("cancelled");
+  });
+
+  it("a running or paused run with no live attempt is cancelled too: nodes ended, the task released, the history kept", async () => {
+    const { payload } = await prepared();
     for (const state of ["running", "paused"] as const) {
       const live = dataOf<RunDetail>((await start(payload)).body);
       nextRunState(env, live.run.runId, "running");
       if (state === "paused") rawPauseRun(env, live.run.runId);
-      const before = { history: rows("run_state_history"), nodeHistory: rows("run_node_state_history"), events: env.h.container.journal.latestSeq() };
-      const res = await cancel({ runId: live.run.runId });
-      expect([res.status, codeOf(res.body)], state).toEqual([409, "RUN_NOT_CANCELLABLE"]);
-      expect(res.body.ok ? "" : res.body.error.message).toContain(state);
-      expect({ history: rows("run_state_history"), nodeHistory: rows("run_node_state_history"), events: env.h.container.journal.latestSeq() }).toEqual(before);
-      nextRunState(env, live.run.runId, "cancelled", { source: "user" });
+      const cancelled = dataOf<RunDetail>((await cancel({ runId: live.run.runId, reason: "Not needed" })).body);
+      expect(cancelled.run.status, state).toBe("cancelled");
+      expect(cancelled.nodes.map((node) => node.state), state).toEqual(["cancelled", "cancelled"]);
+      expect(db().prepare("SELECT COUNT(*) AS n FROM active_run_tasks").get(), state).toEqual({ n: 0 });
     }
   });
 
@@ -454,7 +456,7 @@ describe("a project without any workspace grant", () => {
 describe("the new MOD-07 and MOD-02 error codes have an explicit HTTP status", () => {
   it("maps each one to 409 instead of the 422 default", async () => {
     const { HTTP_STATUS_BY_CODE } = await import("../../src/server/http/errors.js");
-    for (const code of ["PLAN_CHANGED", "PLAN_NOT_STARTABLE", "RUN_TASK_ALREADY_ACTIVE", "RUN_NOT_CANCELLABLE", "PROJECT_WORKSPACE_GRANT_MISSING"]) {
+    for (const code of ["PLAN_CHANGED", "PLAN_NOT_STARTABLE", "RUN_TASK_ALREADY_ACTIVE", "RUN_NOT_CANCELLABLE", "RUN_HAS_ACTIVE_ATTEMPT", "PROJECT_WORKSPACE_GRANT_MISSING"]) {
       expect(HTTP_STATUS_BY_CODE[code], code).toBe(409);
     }
   });

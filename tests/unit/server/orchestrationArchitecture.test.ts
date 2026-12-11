@@ -49,6 +49,7 @@ const OWN_TABLES = new Set([
   "node_attempt_state_history",
   "run_controls",
   "run_control_outcomes",
+  "run_node_blocker_history",
   "run_dispatch_gate_history",
 ]);
 /** `active_run_tasks` and `active_run_attempts` are kept by triggers only: no code of the module writes them, and no other module may either. */

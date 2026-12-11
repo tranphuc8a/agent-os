@@ -141,11 +141,11 @@ describe("planNext: one step at a time, from facts only", () => {
     expect(planNext(free)).toEqual({ kind: "dispatch", nodeKey: "b" });
   });
 
-  it("never dispatches with a closed gate, for a run that is not queued or running, or for a node that is not ready", () => {
+  it("never dispatches with a closed gate, for a run that is not queued, running or waiting, or for a node that is not ready", () => {
     expect(planNext(run([node("a")], { gate: "closed" })).kind).not.toBe("dispatch");
     for (const state of RUN_STATES) {
       const plan = planNext(run([node("a")], { runState: state }));
-      expect(plan.kind === "dispatch", state).toBe(state === "queued" || state === "running");
+      expect(plan.kind === "dispatch", state).toBe(state === "queued" || state === "running" || state === "waiting");
     }
     expect(canDispatchInRunState("paused")).toBe(false);
     expect(canDispatchInRunState("awaiting_approval")).toBe(false);
@@ -163,20 +163,21 @@ describe("planNext: one step at a time, from facts only", () => {
     expect(planNext(facts)).toEqual({ kind: "block_node", nodeKey: "b", cause: { kind: "prerequisite_failed", nodeKey: "a", taskId: "task-a", code: "attempt_failed" } });
   });
 
-  it("a blocked node whose prerequisite cause is re-evaluable is considered again; one blocked by a refusal is not", () => {
+  it("a blocked node whose prerequisite cause is re-evaluable is considered again; one blocked by the user's denial is not", () => {
     const recovered = node("b", { state: "blocked", cause: { kind: "prerequisite_failed", nodeKey: "a" }, dependsOn: ["a"] });
     expect(isReconsiderable(recovered)).toBe(true);
     expect(isReconsiderable(node("c", { state: "blocked", cause: { kind: "dispatch_refused", code: "APPROVAL_DENIED" } }))).toBe(false);
+    expect(isReconsiderable(node("c2", { state: "blocked", cause: { kind: "dispatch_refused", code: "AGENT_NOT_ACTIVE" } }))).toBe(true);
     expect(isReconsiderable(node("d", { state: "blocked" }))).toBe(false);
     expect(isReconsiderable(node("e", { state: "running" }))).toBe(false);
   });
 
-  it("an approval wait is considered again only once approved; pending, closed and unknown stay put", () => {
+  it("an approval wait is considered again unless it is still pending: approved, closed (denied, expired, cancelled, consumed) or gone", () => {
     const base = { state: "blocked" as const, cause: { kind: "approval_pending" as const, approvalId: "ap" } };
-    expect(isReconsiderable(node("a", { ...base, approval: "approved" }))).toBe(true);
-    for (const approval of ["pending", "closed", undefined] as const) {
-      expect(isReconsiderable(node("a", { ...base, ...(approval === undefined ? {} : { approval }) })), String(approval)).toBe(false);
+    for (const approval of ["approved", "closed", undefined] as const) {
+      expect(isReconsiderable(node("a", { ...base, ...(approval === undefined ? {} : { approval }) })), String(approval)).toBe(true);
     }
+    expect(isReconsiderable(node("a", { ...base, approval: "pending" }))).toBe(false);
     const waiting = run([node("a", { ...base, approval: "pending" }), node("b")], { runState: "running" });
     expect(planNext(waiting)).toEqual({ kind: "dispatch", nodeKey: "b" });
     const approved = run([node("a", { ...base, approval: "approved" }), node("b")], { runState: "running" });
@@ -187,7 +188,8 @@ describe("planNext: one step at a time, from facts only", () => {
     const facts = run([node("a"), node("b")]);
     expect(planNext(facts, new Set(["a"]))).toEqual({ kind: "dispatch", nodeKey: "b" });
     expect(dispatchCandidates(facts, new Set(["a"])).map((candidate) => candidate.key)).toEqual(["b"]);
-    expect(planNext(facts, new Set(["a", "b"])).kind).toBe("settle_run");
+    expect(planNext(facts, new Set(["a", "b"])).kind).toBe("none");
+    expect(planNext({ ...facts, runState: "running" }, new Set(["a", "b"])).kind).toBe("settle_run");
   });
 
   it("settles the run's own state last: running while there is work or a live attempt, waiting when nothing can progress, never leaving paused", () => {

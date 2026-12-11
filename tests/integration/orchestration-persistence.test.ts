@@ -578,7 +578,7 @@ describe("transition pairs agree with the TypeScript tables", () => {
     const env = await open();
     for (const terminal of ["failed", "cancelled"] as const) {
       const { runId, nodeA } = seedRun(env);
-      reachNode(env, nodeA, terminal);
+      endAttempt(env, reachNode(env, nodeA, terminal), "cancelled");
       reachRun(env, runId, terminal);
       for (const to of RUN_STATES) expect(() => nextRunState(env, runId, to), `run ${terminal} -> ${to}`).toThrow();
       for (const to of NODE_STATES) expect(() => nextNodeState(env, nodeA, to, { evidence: [verified()] }), `node ${terminal} -> ${to}`).toThrow();

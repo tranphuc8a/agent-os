@@ -106,7 +106,7 @@ describe("workflow.run.pause and workflow.run.resume with a live session", () =>
 const cancel = (runId: string, extra: Record<string, unknown> = {}) => command(env.h, env.auth, "workflow.run.cancel", { runId, ...extra });
 
 describe("controls outside their allowed states are 409 with a typed code", () => {
-  it("a queued run cannot be resumed; a paused run cannot be paused again nor cancelled (it has started)", async () => {
+  it("a queued run cannot be resumed; a paused run cannot be paused again", async () => {
     env = await setupScheduler(MANUAL);
     const run = await launch(env, chain(env), { concurrencyLimit: 1 });
     const resumeQueued = await controlOf(env, "resume", run.run.runId);
@@ -114,7 +114,6 @@ describe("controls outside their allowed states are 409 with a typed code", () =
     controlData((await controlOf(env, "pause", run.run.runId)).body);
     const pauseAgain = await controlOf(env, "pause", run.run.runId);
     expect([pauseAgain.status, codeOf(pauseAgain.body)]).toEqual([409, "RUN_NOT_PAUSABLE"]);
-    expect((await cancel(run.run.runId)).status).toBe(409);
     controlData((await controlOf(env, "resume", run.run.runId)).body);
     const resumeRunning = await controlOf(env, "resume", run.run.runId);
     expect([resumeRunning.status, codeOf(resumeRunning.body)]).toEqual([409, "RUN_NOT_RESUMABLE"]);
