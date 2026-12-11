@@ -4,6 +4,8 @@ import { readGateObservation, type GateObserver } from "../../src/server/applica
 import { recoverOnStart } from "../../src/server/application/orchestration/recovery.js";
 import {
   chain,
+  endSession,
+  sessionIdsOf,
   controlData,
   controlOf,
   launch,
@@ -121,6 +123,51 @@ describe("a restart while an attempt ran (the backend lost its session)", () => 
     const read = await readRun(env, runId);
     expect(read.run.status).toBe("cancelled");
     expect(read.recovery).toMatchObject({ dispatchHeld: false, lostOnRestart: [{ nodeKey: "build", attemptNumber: 1 }] });
+    expect(rowCount(env, "active_run_tasks")).toBe(0);
+  });
+});
+
+describe("an optional node lost on a restart", () => {
+  const launchWithOptional = async () => {
+    env = await setupScheduler({ ...PERSISTENT });
+    const run = await launch(env, { nodes: [nodeOf("a", env.taskA, env.agentA, true), nodeOf("b", env.taskB, env.agentB, false)], edges: [] }, { concurrencyLimit: 2, retryPolicy: { maxRetriesPerNode: 1 } });
+    const runId = run.run.runId;
+    await until(env, runId, (r) => nodeState(r, "a").state === "running" && nodeState(r, "b").state === "running", "both run");
+    return runId;
+  };
+  const completeRequiredNode = async (runId: string) => {
+    const sessionA = nodeState(await readRun(env, runId), "a").sessionId as string;
+    await verifyTaskCriteria(env, env.taskA);
+    await endSession(env, sessionA, "stopped");
+    await until(env, runId, (r) => nodeState(r, "a").state === "completed", "the required node completed");
+  };
+
+  it("does not complete the run, and does not cancel the lost node, while its process is unaccounted for", async () => {
+    const runId = await launchWithOptional();
+    await completeRequiredNode(runId);
+    env = await restartScheduler(env);
+    await until(env, runId, (r) => nodeState(r, "b").attempts[0]?.state === "failed", "the optional node is lost");
+    await quiesce(env);
+    const read = await readRun(env, runId);
+    expect(read.run.status).toBe("waiting");
+    expect(nodeState(read, "b")).toMatchObject({ state: "waiting", cause: { kind: "session_lost_on_restart" } });
+    expect(runStates()).not.toContain("completed");
+    expect(read.recovery).toMatchObject({ dispatchHeld: true, lostOnRestart: [{ nodeKey: "b", attemptNumber: 1 }] });
+    expect(rowCount(env, "active_run_tasks")).toBe(2);
+  });
+
+  it("completes once the user retried the lost node and it ended with evidence: the hold never deadlocks a run that has a retry left", async () => {
+    const runId = await launchWithOptional();
+    await completeRequiredNode(runId);
+    env = await restartScheduler(env);
+    await until(env, runId, (r) => nodeState(r, "b").attempts[0]?.state === "failed", "the optional node is lost");
+    expect((await retryOf(env, runId, "b")).status).toBe(200);
+    markRuntimeReady(env);
+    await until(env, runId, (r) => nodeState(r, "b").attempts.length === 2 && nodeState(r, "b").state === "running", "the retry runs");
+    const retrySession = sessionIdsOf(env, runId).at(-1) as string;
+    await verifyTaskCriteria(env, env.taskB);
+    await endSession(env, retrySession, "stopped");
+    await until(env, runId, (r) => r.run.status === "completed", "the run completes");
     expect(rowCount(env, "active_run_tasks")).toBe(0);
   });
 });

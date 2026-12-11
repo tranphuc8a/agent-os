@@ -10,7 +10,7 @@ import type {
   RunState,
   SessionLifecycle,
 } from "../../../shared/contracts/index.js";
-import { holdAllows, type DispatchHold } from "./recovery.js";
+import { holdAllows, isLostOnRestart, type DispatchHold } from "./recovery.js";
 import { isTerminalRunState, nodePath, runPath } from "./stateMachine.js";
 
 /** What the session owner (MOD-05) says about the session of an attempt; read from its stored lifecycle, never from output text. */
@@ -338,9 +338,21 @@ export function dispatchCandidates(facts: RunFacts, skip: ReadonlySet<string> = 
     .filter((node) => !skip.has(node.key) && isReconsiderable(node) && readinessOf(node, byKey).kind === "ready");
 }
 
+/**
+ * A run completes when its required nodes did and nothing is alive, with ONE more condition: no node (required or not)
+ * may have an attempt that is lost on a restart. Its process may still run, and completing the run would cancel that node
+ * (an optional one) and release the task claims over a process nobody has accounted for. Such a run waits for the user:
+ * retry the node, or abandon the run.
+ */
 function runCompletable(facts: RunFacts): boolean {
   const required = facts.nodes.filter((node) => node.required);
-  return facts.ending !== true && required.length > 0 && required.every((node) => node.state === "completed") && facts.activeAttempts === 0;
+  return (
+    facts.ending !== true &&
+    required.length > 0 &&
+    required.every((node) => node.state === "completed") &&
+    facts.activeAttempts === 0 &&
+    !facts.nodes.some((node) => isLostOnRestart(node.attempt))
+  );
 }
 
 /**

@@ -47,6 +47,30 @@ const session = (lifecycle: SessionObservation["lifecycle"], overrides: Partial<
 const lostNode = (key: string, overrides: Partial<NodeFacts> = {}): NodeFacts =>
   node(key, { state: "waiting", attempt: attempt("failed", { reasonCode: RESTARTED }), ...overrides });
 
+describe("a run with an attempt lost on a restart is never completed", () => {
+  const done = (key: string): NodeFacts => node(key, { state: "completed", attempt: attempt("completed") });
+
+  it("completes when every required node did and nothing is lost: the control case", () => {
+    const optional = node("opt", { required: false, state: "pending" });
+    expect(planNext(run([done("a"), optional]))).toEqual({ kind: "complete_run", cancelNodeKeys: ["opt"] });
+  });
+
+  it("does not complete, and does not cancel the lost optional node, while an optional node is lost on a restart", () => {
+    const plan = planNext(run([done("a"), lostNode("opt", { required: false })]));
+    expect(plan.kind).not.toBe("complete_run");
+    expect(plan.kind).not.toBe("settle_run");
+  });
+
+  it("does not complete either when the lost node is the only thing left of the required work", () => {
+    expect(planNext(run([done("a"), lostNode("b")])).kind).not.toBe("complete_run");
+  });
+
+  it("completes again once the node has a newer attempt that is not lost (the retry went through)", () => {
+    const retried = node("opt", { required: false, state: "completed", attempt: attempt("completed", { attemptNumber: 2 }) });
+    expect(planNext(run([done("a"), retried])).kind).toBe("complete_run");
+  });
+});
+
 describe("an attempt lost on a restart", () => {
   it("is recognised only for a FAILED attempt with the restart code", () => {
     expect(isLostOnRestart({ state: "failed", reasonCode: RESTARTED })).toBe(true);
