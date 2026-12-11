@@ -12,6 +12,7 @@ import {
   predecessorVerdict,
   readinessOf,
   runStepsTo,
+  waitingOnKeys,
   type AttemptFacts,
   type NodeFacts,
   type RunFacts,
@@ -433,5 +434,28 @@ describe("attempt transitions and control outcomes", () => {
     expect(isAllowedControlOutcome("unknown", "pending")).toBe(false);
     expect(isAllowedControlOutcome("unknown", "unknown")).toBe(false);
     for (const from of ["confirmed", "rejected"] as const) for (const to of ["pending", "confirmed", "unknown", "rejected"] as const) expect(isAllowedControlOutcome(from, to), `${from} -> ${to}`).toBe(false);
+  });
+});
+
+describe("waitingOnKeys: the predecessors a pending node still waits for, derived and never stored", () => {
+  const byKey = (nodes: NodeFacts[]) => new Map(nodes.map((candidate) => [candidate.key, candidate]));
+
+  it("names the predecessors that are not completed and can still be satisfied, in key order", () => {
+    const nodes = [
+      node("a", { state: "running", attempt: attempt("running", session("running")) }),
+      node("b", { state: "completed" }),
+      node("c", { state: "queued" }),
+      node("d", { state: "pending", dependsOn: ["c", "b", "a"] }),
+    ];
+    expect(waitingOnKeys(nodes[3]!, byKey(nodes))).toEqual(["a", "c"]);
+  });
+
+  it("is empty for a node that is not pending, for completed predecessors and for a predecessor that can no longer be satisfied (that is a blocker, not a wait)", () => {
+    const failed = node("f", { state: "waiting", attempt: attempt("failed", session("failed")) });
+    const done = node("g", { state: "completed" });
+    const dependent = node("h", { state: "pending", dependsOn: ["f", "g"] });
+    expect(waitingOnKeys(dependent, byKey([failed, done, dependent]))).toEqual([]);
+    expect(waitingOnKeys({ state: "blocked", dependsOn: ["f"] }, byKey([failed]))).toEqual([]);
+    expect(waitingOnKeys({ state: "queued", dependsOn: ["g"] }, byKey([done]))).toEqual([]);
   });
 });
