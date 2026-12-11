@@ -1,6 +1,7 @@
 import { ORCHESTRATION_ERROR_CODES as CODES } from "../../../shared/contracts/index.js";
 import type {
   AttemptState,
+  DispatchGateState,
   NodeState,
   RunCause,
   RunControlOperation,
@@ -20,6 +21,10 @@ export type OpenControl = { operation: RunControlOperation; origin: RunControlOr
 
 const isUnsettled = (control: OpenControl | undefined): control is OpenControl =>
   control !== undefined && (control.outcome === "pending" || control.outcome === "unknown");
+
+/** A stop of the run (the user's or the time limit's) is acting: asked, with no verdict yet. */
+export const isStopUnsettled = (control: Pick<OpenControl, "operation" | "outcome"> | undefined): boolean =>
+  control !== undefined && control.operation === "stop" && (control.outcome === "pending" || control.outcome === "unknown");
 
 /**
  * Whether the user's stop may be asked now. `redrive` means a stop of this run is already unsettled: the request does
@@ -109,11 +114,23 @@ export type InstructionFacts = {
   nodeState: NodeState;
   /** The latest attempt is pending or running. */
   attemptLive: boolean;
+  gate: DispatchGateState;
+  /** A stop of the run has no verdict yet. */
+  stopping: boolean;
 };
 
-/** An instruction goes only to a node of a live run with a live attempt (its session is then asked, never assumed). */
+/**
+ * An instruction goes only to the running or waiting node of a live run that is going on: not paused, with the dispatch
+ * gate open and no stop asked, because a run the user paused or is stopping must not be given more work. The session
+ * is then asked, never assumed.
+ */
 export function checkInstruction(facts: InstructionFacts): ControlVerdict {
   if (isTerminalRunState(facts.runState)) return refuse(CODES.instructionNotAccepted, `a run that is ${facts.runState} accepts no instruction`);
+  if (facts.stopping) return refuse(CODES.instructionNotAccepted, "the run is being stopped");
+  if (facts.runState === "paused" || facts.gate === "closed") return refuse(CODES.instructionNotAccepted, "the run is paused: its dispatch gate is closed");
+  if (facts.nodeState !== "running" && facts.nodeState !== "waiting") {
+    return refuse(CODES.instructionNotAccepted, `a node that is ${facts.nodeState} takes no instruction; only a running or waiting node does`);
+  }
   if (!facts.attemptLive) return refuse(CODES.instructionNotAccepted, "the node has no live attempt to instruct");
   return { ok: true };
 }

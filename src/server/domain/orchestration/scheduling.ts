@@ -67,6 +67,12 @@ export type RunFacts = {
   concurrencyLimit: number;
   /** Attempts that are `pending` or `running`, counted by the database's own claim table. */
   activeAttempts: number;
+  /**
+   * A stop of the run (the user's, or the time limit's) has no verdict yet. The run is on its way to `cancelled` or
+   * `failed`, so nothing completes meanwhile: not a node, not the run (the end the user or the limit asked for wins,
+   * and it is confirmed only by evidence).
+   */
+  ending?: boolean;
   nodes: readonly NodeFacts[];
 };
 
@@ -327,7 +333,7 @@ export function dispatchCandidates(facts: RunFacts, skip: ReadonlySet<string> = 
 
 function runCompletable(facts: RunFacts): boolean {
   const required = facts.nodes.filter((node) => node.required);
-  return required.length > 0 && required.every((node) => node.state === "completed") && facts.activeAttempts === 0;
+  return facts.ending !== true && required.length > 0 && required.every((node) => node.state === "completed") && facts.activeAttempts === 0;
 }
 
 /**
@@ -335,8 +341,10 @@ function runCompletable(facts: RunFacts): boolean {
  * performs the step in one transaction, then asks again until `none`). Order: what the evidence of sessions says
  * first, then completion, then blocking, then dispatch within the confirmed concurrency limit, last the run's own state.
  */
-export function planNext(facts: RunFacts, skip: ReadonlySet<string> = new Set()): Plan {
-  if (isTerminalRunState(facts.runState)) return { kind: "none" };
+export function planNext(input: RunFacts, skip: ReadonlySet<string> = new Set()): Plan {
+  if (isTerminalRunState(input.runState)) return { kind: "none" };
+  const facts: RunFacts =
+    input.ending === true ? { ...input, nodes: input.nodes.map((node) => ({ ...node, acceptanceVerified: false })) } : input;
   const byPosition = [...facts.nodes].sort((a, b) => a.position - b.position);
   for (const node of byPosition) {
     const plan = planFromEvidence(node);

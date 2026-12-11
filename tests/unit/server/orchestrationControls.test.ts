@@ -5,6 +5,8 @@ import {
   checkRetry,
   checkRunStop,
   decideStopSettlement,
+  isStopUnsettled,
+  type InstructionFacts,
   stopEnd,
   timeLimitDue,
   type RetryFacts,
@@ -104,11 +106,40 @@ describe("checkRetry (WO-010)", () => {
 });
 
 describe("checkInstruction (WO-014)", () => {
-  it("needs a run that has not ended and a live attempt", () => {
-    for (const runState of LIVE_STATES) expect(checkInstruction({ runState, nodeState: "running", attemptLive: true }), runState).toEqual({ ok: true });
-    for (const runState of RUN_TERMINAL_STATES) {
-      expect(checkInstruction({ runState: runState, nodeState: "running", attemptLive: true }), runState).toMatchObject({ ok: false, code: "NODE_INSTRUCTION_NOT_ACCEPTED" });
+  const base = { runState: "running", nodeState: "running", attemptLive: true, gate: "open", stopping: false } as const;
+  const code = (facts: Partial<InstructionFacts>): string | undefined => {
+    const verdict = checkInstruction({ ...base, ...facts });
+    return verdict.ok ? undefined : verdict.code;
+  };
+
+  it("goes to a running or waiting node with a live attempt of a run that goes on", () => {
+    expect(code({})).toBeUndefined();
+    expect(code({ nodeState: "waiting" })).toBeUndefined();
+    expect(code({ runState: "waiting" })).toBeUndefined();
+  });
+
+  it("refuses an ended run, a node that is neither running nor waiting, and a node without a live attempt", () => {
+    for (const runState of RUN_TERMINAL_STATES) expect(code({ runState }), runState).toBe("NODE_INSTRUCTION_NOT_ACCEPTED");
+    for (const nodeState of ["pending", "queued", "blocked", "completed", "cancelled", "failed", "awaiting_approval", "paused"] as const) {
+      expect(code({ nodeState }), nodeState).toBe("NODE_INSTRUCTION_NOT_ACCEPTED");
     }
-    expect(checkInstruction({ runState: "running", nodeState: "waiting", attemptLive: false })).toMatchObject({ ok: false, code: "NODE_INSTRUCTION_NOT_ACCEPTED" });
+    expect(code({ attemptLive: false })).toBe("NODE_INSTRUCTION_NOT_ACCEPTED");
+  });
+
+  it("refuses while the run is paused, its gate is closed, or a stop has no verdict", () => {
+    expect(code({ runState: "paused" })).toBe("NODE_INSTRUCTION_NOT_ACCEPTED");
+    expect(code({ gate: "closed" })).toBe("NODE_INSTRUCTION_NOT_ACCEPTED");
+    expect(code({ stopping: true })).toBe("NODE_INSTRUCTION_NOT_ACCEPTED");
+  });
+});
+
+describe("isStopUnsettled", () => {
+  it("is true only for a stop that is pending or unknown", () => {
+    expect(isStopUnsettled(undefined)).toBe(false);
+    for (const outcome of ["pending", "unknown"] as const) {
+      expect(isStopUnsettled({ operation: "stop", outcome })).toBe(true);
+      expect(isStopUnsettled({ operation: "pause", outcome })).toBe(false);
+    }
+    for (const outcome of ["confirmed", "rejected"] as const) expect(isStopUnsettled({ operation: "stop", outcome })).toBe(false);
   });
 });
