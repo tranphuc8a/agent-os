@@ -186,7 +186,7 @@ export function createSessionCommands(deps: SessionCommandDeps): Command[] {
         if (session.lifecycle === "stopped") {
           return { data: loadSessionDto(tx, session.sessionId), evidence: result.evidence };
         }
-        const moved = applySessionTransition(tx, ctx, session, { to: "stopped", evidence: result.evidence });
+        const moved = applySessionTransition(tx, ctx, session, { to: "stopped", evidence: result.evidence, reasonCode: "user_stop" });
         if (moved === undefined) {
           return sessionFailure(
             SESSION_ERROR_CODES.invalidTransition,

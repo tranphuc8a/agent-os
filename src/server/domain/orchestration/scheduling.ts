@@ -253,8 +253,16 @@ function followSession(node: NodeFacts, attempt: AttemptFacts, session: SessionO
         const cause: NodeCause = byUser
           ? { kind: "session_stopped_by_user", attemptNumber, code: session.stopReason }
           : { kind: "attempt_cancelled", attemptNumber, code: session.stopReason };
+        // The user's stop parks the node in `waiting` whatever its state (a queued node passes through `running`);
+        // another stop of a node that never ran is a start that did not happen, so it is blocked.
         const nodeSteps: NodeStep[] =
-          node.state === "queued" ? [{ to: "blocked", cause }] : node.state === "running" ? [{ to: "waiting", cause }] : [];
+          byUser && (node.state === "queued" || node.state === "running")
+            ? (nodeStepsTo(node.state, "waiting", cause) ?? [])
+            : node.state === "queued"
+              ? [{ to: "blocked", cause }]
+              : node.state === "running"
+                ? [{ to: "waiting", cause }]
+                : [];
         return {
           kind: "settle_attempt",
           nodeKey: node.key,

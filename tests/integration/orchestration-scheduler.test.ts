@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { command } from "./helpers/agentsKit.js";
 import {
   chain,
   controlOf,
@@ -100,6 +101,45 @@ describe("a queued run runs through MOD-05 with the fake runtime", () => {
     await quiesce(env);
     expect(sessionIdsOf(env, run.run.runId)).toHaveLength(1);
     expect(claimedSlots(env)).toEqual([]);
+  });
+});
+
+describe("a session the user stopped", () => {
+  it("cancels the attempt and parks the node in waiting(session_stopped_by_user): it is not a completion, even with the criteria verified, and nothing restarts it", async () => {
+    env = await setupScheduler();
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    const first = await until(env, run.run.runId, (read) => nodeState(read, "build").state === "running", "build runs");
+    const sessionId = nodeState(first, "build").sessionId!;
+    await verifyTaskCriteria(env, env.taskA);
+    const stop = await command(env.h, env.auth, "session.stop", { sessionId });
+    expect(stop.status).toBe(200);
+    const parked = await until(env, run.run.runId, (read) => nodeState(read, "build").state === "waiting", "build waits");
+    const build = nodeState(parked, "build");
+    expect(build.cause).toEqual({ kind: "session_stopped_by_user", attemptNumber: 1, code: "user_stop" });
+    expect(build.attempts.map((attempt) => attempt.state)).toEqual(["cancelled"]);
+    expect(nodeState(parked, "review")).toMatchObject({ state: "blocked", cause: { kind: "prerequisite_cancelled", nodeKey: "build" } });
+    expect(parked.run.status).toBe("waiting");
+    expect(parked.nodes.some((node) => node.state === "completed")).toBe(false);
+    const history = env.h.container.db
+      .prepare("SELECT reason_code FROM session_state_history WHERE session_id = ? AND to_lifecycle = 'stopped'")
+      .all(sessionId);
+    expect(history).toEqual([{ reason_code: "user_stop" }]);
+    await quiesce(env);
+    expect(sessionIdsOf(env, run.run.runId)).toHaveLength(1);
+    expect(claimedSlots(env)).toEqual([]);
+    expect((await command(env.h, env.auth, "workflow.run.cancel", { runId: run.run.runId })).status).toBe(200);
+  });
+
+  it("a session that the runtime ended by itself keeps no stop reason: with the criteria verified it still completes the node", async () => {
+    env = await setupScheduler();
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    const first = await until(env, run.run.runId, (read) => nodeState(read, "build").state === "running", "build runs");
+    const sessionId = nodeState(first, "build").sessionId!;
+    await verifyTaskCriteria(env, env.taskA);
+    await endSession(env, sessionId);
+    await until(env, run.run.runId, (read) => nodeState(read, "build").state === "completed", "build completes");
+    const reasons = env.h.container.db.prepare("SELECT reason_code FROM session_state_history WHERE session_id = ? AND to_lifecycle = 'stopped'").all(sessionId);
+    expect(reasons).toEqual([{ reason_code: null }]);
   });
 });
 
