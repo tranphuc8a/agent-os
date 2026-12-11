@@ -244,7 +244,9 @@ function dispatch(env: StepEnv, nodeKey: string): StepResult {
   const { run } = env.loaded;
   const node = nodeOf(env, nodeKey);
   const refuse = (cause: NodeCause): StepResult => {
-    blockNode(env, nodeKey, cause);
+    // A node waiting for its retry has no way to `blocked` (the table passes through `running`, which needs a live
+    // attempt): it stays as it is and is asked again on a signal or after the backoff.
+    if (node.state !== "waiting") blockNode(env, nodeKey, cause);
     return { kind: "stalled", nodeKey };
   };
   const changed = planFactChanged(env.tx.db, env, node);
