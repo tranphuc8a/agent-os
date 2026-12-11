@@ -1,7 +1,12 @@
 import {
+  AGENT_EVENT_TYPES,
   APPROVAL_EVENT_TYPES,
   ORCHESTRATION_EVENT_TYPES,
+  ORCHESTRATION_RETRY_BACKOFF_BASE_MS,
+  ORCHESTRATION_RETRY_BACKOFF_MAX_MS,
   ORCHESTRATION_SCHEDULER_SWEEP_INTERVAL_MS,
+  PROJECT_EVENT_TYPES,
+  RUNTIME_EVENT_TYPES,
   SESSION_EVENT_TYPES,
   TASK_EVENT_TYPES,
 } from "../../../shared/contracts/index.js";
@@ -15,18 +20,44 @@ import type { SchedulerPorts } from "./schedulerPorts.js";
 /** A pass stops after this many steps for one run: a bound against a plan that never settles (the next wake continues). */
 export const MAX_STEPS_PER_RUN_PASS = 200;
 
+/**
+ * Changes that can alter the answer to a dispatch the scheduler could not make (MOD-09's approvals and permissions,
+ * the task, the agent, its runtime, the workspace). Such an event ends every backoff: the nodes are asked again.
+ */
+const RETRY_SIGNALS: ReadonlySet<string> = new Set([
+  APPROVAL_EVENT_TYPES.approved,
+  APPROVAL_EVENT_TYPES.denied,
+  APPROVAL_EVENT_TYPES.expired,
+  APPROVAL_EVENT_TYPES.cancelled,
+  APPROVAL_EVENT_TYPES.consumed,
+  TASK_EVENT_TYPES.statusChanged,
+  TASK_EVENT_TYPES.updated,
+  AGENT_EVENT_TYPES.updated,
+  AGENT_EVENT_TYPES.enabled,
+  AGENT_EVENT_TYPES.disabled,
+  AGENT_EVENT_TYPES.deleted,
+  RUNTIME_EVENT_TYPES.lifecycleChanged,
+  RUNTIME_EVENT_TYPES.probed,
+  RUNTIME_EVENT_TYPES.executableChanged,
+  PROJECT_EVENT_TYPES.updated,
+  PROJECT_EVENT_TYPES.archived,
+  PROJECT_EVENT_TYPES.grantChanged,
+  PROJECT_EVENT_TYPES.accessibilityChanged,
+]);
+
 /** Events that can change what the scheduler should do; everything else (output lines, the scheduler's own events) is ignored. */
 const WAKING_EVENTS: ReadonlySet<string> = new Set([
   ORCHESTRATION_EVENT_TYPES.runStarted,
   ORCHESTRATION_EVENT_TYPES.runControlRecorded,
   SESSION_EVENT_TYPES.lifecycleChanged,
-  APPROVAL_EVENT_TYPES.approved,
-  APPROVAL_EVENT_TYPES.denied,
-  APPROVAL_EVENT_TYPES.expired,
-  APPROVAL_EVENT_TYPES.cancelled,
   TASK_EVENT_TYPES.criterionVerified,
-  TASK_EVENT_TYPES.statusChanged,
+  ...RETRY_SIGNALS,
 ]);
+
+/** How long a node that could not be dispatched is left alone after its `failures`-th refusal in a row. */
+export function retryBackoffMs(failures: number): number {
+  return Math.min(ORCHESTRATION_RETRY_BACKOFF_BASE_MS * 2 ** Math.max(0, failures - 1), ORCHESTRATION_RETRY_BACKOFF_MAX_MS);
+}
 
 export type SchedulerOptions = {
   uow: UnitOfWorkDeps;
@@ -34,7 +65,8 @@ export type SchedulerOptions = {
   clock: () => number;
   observeGate: GateObserver;
   sweepIntervalMs?: number;
-  onError?: (error: unknown) => void;
+  /** What went wrong, and for which run when one run's step failed (the other runs go on). */
+  onError?: (error: unknown, context?: { runId?: string }) => void;
 };
 
 /**
@@ -51,17 +83,28 @@ export class RunScheduler {
   private passing = false;
   private rerun = false;
   private disposed = false;
+  /** Per run and node: refusals in a row and the time before which the node is not asked again (memory only: a restart asks once). */
+  private readonly refusals = new Map<string, { failures: number; notBefore: number }>();
 
   constructor(private readonly options: SchedulerOptions) {}
 
   attach(): () => void {
     if (this.unsubscribe !== undefined) throw new Error("the scheduler is already attached");
     this.unsubscribe = this.options.uow.bus.subscribe((event: StoredEvent) => {
-      if (WAKING_EVENTS.has(event.eventType)) this.wake();
+      if (this.noteEvent(event.eventType)) this.wake();
     });
     this.sweepTimer = setInterval(() => this.wake(), this.options.sweepIntervalMs ?? ORCHESTRATION_SCHEDULER_SWEEP_INTERVAL_MS);
     this.sweepTimer.unref();
     return () => this.dispose();
+  }
+
+  /**
+   * What an event means for the scheduler: a change that can alter a refusal ends every backoff (the nodes are asked
+   * again on the next pass). Returns whether the event is one that should wake a pass.
+   */
+  noteEvent(eventType: string): boolean {
+    if (RETRY_SIGNALS.has(eventType)) this.refusals.clear();
+    return WAKING_EVENTS.has(eventType);
   }
 
   /** Asks for a pass soon; calls before it runs collapse into one. */
@@ -92,10 +135,12 @@ export class RunScheduler {
       do {
         this.rerun = false;
         this.settleControls();
-        for (const runId of listActiveRunIds(this.options.uow.db)) {
+        const runIds = listActiveRunIds(this.options.uow.db);
+        for (const runId of runIds) {
           if (this.disposed) return;
           this.drive(runId);
         }
+        this.forgetEndedRuns(runIds);
       } while (this.rerun && !this.disposed);
     } catch (error) {
       this.options.onError?.(error);
@@ -115,15 +160,37 @@ export class RunScheduler {
   }
 
   private drive(runId: string): void {
+    const now = this.options.clock();
     const skip = new Set<string>();
+    for (const [key, refusal] of this.refusals) {
+      if (key.startsWith(`${runId}/`) && refusal.notBefore > now) skip.add(key.slice(runId.length + 1));
+    }
     try {
       for (let step = 0; step < MAX_STEPS_PER_RUN_PASS; step += 1) {
         const result = runSchedulerStep(this.options.uow, this.options.ports, runId, skip, this.options.clock);
         if (result.kind === "idle") return;
-        if (result.kind === "stalled") skip.add(result.nodeKey);
+        if (result.kind === "stalled") {
+          skip.add(result.nodeKey);
+          this.recordRefusal(runId, result.nodeKey);
+        } else if (result.dispatchedNodeKey !== undefined) {
+          this.refusals.delete(`${runId}/${result.dispatchedNodeKey}`);
+        }
       }
     } catch (error) {
-      this.options.onError?.(error);
+      this.options.onError?.(error, { runId });
+    }
+  }
+
+  private recordRefusal(runId: string, nodeKey: string): void {
+    const key = `${runId}/${nodeKey}`;
+    const failures = (this.refusals.get(key)?.failures ?? 0) + 1;
+    this.refusals.set(key, { failures, notBefore: this.options.clock() + retryBackoffMs(failures) });
+  }
+
+  private forgetEndedRuns(activeRunIds: readonly string[]): void {
+    const active = new Set(activeRunIds);
+    for (const key of this.refusals.keys()) {
+      if (!active.has(key.slice(0, key.indexOf("/")))) this.refusals.delete(key);
     }
   }
 
