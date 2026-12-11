@@ -3,6 +3,8 @@ import fs from "node:fs";
 import { afterEach, describe, expect, it } from "vitest";
 import { APPROVAL_ERROR_CODES, SESSION_ERROR_CODES } from "../../src/shared/contracts/index.js";
 import type { SessionDispatchOutcome, SessionDispatchRequest } from "../../src/server/application/orchestration/schedulerPorts.js";
+import { createApprovalState } from "../../src/server/application/permissions/approvalState.js";
+import { insertConsumption } from "../../src/server/infrastructure/sqlite/approvalRepository.js";
 import { createRunDispatch } from "../../src/server/application/sessions/runDispatch.js";
 import { withTransaction } from "../../src/server/application/unitOfWork.js";
 import {
@@ -99,6 +101,85 @@ describe("a dispatch that MOD-09 holds for approval", () => {
     expect(nodeState(read, "a")).toMatchObject({ state: "blocked", cause: { kind: "dispatch_refused", code: APPROVAL_ERROR_CODES.denied } });
     expect(nodeState(read, "a").attempts).toHaveLength(0);
     expect(dispatch.requests.filter((request) => request.taskId === env.taskA)).toHaveLength(2);
+  });
+});
+
+describe("an approval that is over is not a dead end", () => {
+  const sameAgent = (e: SchedulerEnv) => ({ nodes: [nodeOf("a", e.taskA, e.agentA), nodeOf("b", e.extraTasks[0]!, e.agentA)], edges: [] });
+
+  it("two nodes of one agent that wait on the same approval: one consumes it, the other (its approval closed) is asked again and waits on a new one", async () => {
+    env = await setupScheduler({ ...MANUAL, extraTasks: 1 });
+    const first = await pendingApproval(env, "one.txt");
+    const second = await pendingApproval(env, "two.txt");
+    let consumed = false;
+    const approvals = createApprovalState(env.h.container.db);
+    const dispatch = scripted((request, calls) => {
+      if (calls <= 2) return { kind: "approval", approvalId: first.approvalId };
+      if (request.taskId === env.taskA && !consumed) {
+        consumed = true;
+        insertConsumption(env.h.container.db, { approvalId: first.approvalId, consumedAt: new Date().toISOString(), correlationId: randomUUID() });
+        return "real";
+      }
+      return approvals.stateOf(second.approvalId) === "approved" ? "real" : { kind: "approval", approvalId: second.approvalId };
+    });
+    const run = await launch(env, sameAgent(env), { concurrencyLimit: 2 });
+    const scheduler = manualScheduler(env, { dispatch: dispatch.port });
+    scheduler.pass();
+    let read = await readRun(env, run.run.runId);
+    expect(nodeState(read, "a").cause).toMatchObject({ kind: "approval_pending", approvalId: first.approvalId });
+    expect(nodeState(read, "b").cause).toMatchObject({ kind: "approval_pending", approvalId: first.approvalId });
+
+    expect((await decideApproval(env, first, "approve")).ok).toBe(true);
+    scheduler.pass();
+    expect(schedulerErrors(scheduler)).toEqual([]);
+    read = await readRun(env, run.run.runId);
+    expect(nodeState(read, "a").state).toBe("queued");
+    expect(nodeState(read, "b")).toMatchObject({ state: "blocked", cause: { kind: "approval_pending", approvalId: second.approvalId } });
+
+    expect((await decideApproval(env, second, "approve")).ok).toBe(true);
+    scheduler.pass();
+    read = await readRun(env, run.run.runId);
+    expect(nodeState(read, "b").state).toBe("queued");
+    expect(read.run.status).toBe("running");
+    expect(rowCount(env, "node_attempts")).toBe(2);
+  });
+
+  it("an approval that was withdrawn, whether still pending or already approved and not used, is asked again instead of leaving the node stuck", async () => {
+    env = await setupScheduler({ ...MANUAL, extraTasks: 1 });
+    const first = await pendingApproval(env, "one.txt");
+    const dispatch = scripted((request, calls) => (calls === 1 && request.taskId === env.taskA ? { kind: "approval", approvalId: first.approvalId } : "real"));
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    const scheduler = manualScheduler(env, { dispatch: dispatch.port });
+    scheduler.pass();
+    expect(nodeState(await readRun(env, run.run.runId), "build").cause).toMatchObject({ kind: "approval_pending" });
+    expect((await decideApproval(env, first, "approve")).ok).toBe(true);
+    expect((await decideApproval(env, first, "cancel")).ok).toBe(true);
+    scheduler.pass();
+    expect(schedulerErrors(scheduler)).toEqual([]);
+    const read = await readRun(env, run.run.runId);
+    expect(nodeState(read, "build").state).toBe("queued");
+    expect(dispatch.requests.filter((request) => request.taskId === env.taskA)).toHaveLength(2);
+  });
+
+  it("a pending approval is still left alone; the real sticky denial of MOD-09 is a refusal that nothing asks again", async () => {
+    env = await setupScheduler(MANUAL);
+    const first = await pendingApproval(env);
+    const dispatch = scripted((request, calls) => (request.taskId === env.taskA && calls === 1 ? { kind: "approval", approvalId: first.approvalId } : "real"));
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    const scheduler = manualScheduler(env, { dispatch: dispatch.port });
+    for (let pass = 0; pass < 4; pass += 1) scheduler.pass();
+    expect(dispatch.requests).toHaveLength(1);
+    expect(nodeState(await readRun(env, run.run.runId), "build").state).toBe("blocked");
+  });
+
+  it("with real enforcement a node inside the workspace is granted at the first ask: dispatching `write .` never opens an approval", async () => {
+    env = await setupScheduler(MANUAL);
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    const scheduler = manualScheduler(env);
+    scheduler.pass();
+    expect(nodeState(await readRun(env, run.run.runId), "build").state).toBe("queued");
+    expect(rowCount(env, "approvals")).toBe(0);
+    expect(rowCount(env, "approval_consumptions")).toBe(0);
   });
 });
 
