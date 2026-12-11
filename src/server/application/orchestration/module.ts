@@ -1,5 +1,6 @@
 import type { UnitOfWorkDeps } from "../unitOfWork.js";
 import { readGateObservation, type GateObserver } from "./runControlCommands.js";
+import { recoverOnStart, type RecoverySummary } from "./recovery.js";
 import { RunScheduler } from "./scheduler.js";
 import type { SchedulerPorts, SessionInstructionPort } from "./schedulerPorts.js";
 
@@ -17,6 +18,8 @@ export type OrchestrationModuleOptions = {
 
 export type OrchestrationModule = {
   scheduler: RunScheduler;
+  /** What the startup recovery did before the scheduler was attached; absent when the scheduler is not run (`scheduler: false`). */
+  recovery: RecoverySummary | undefined;
   observeGate: GateObserver;
   /** What the browser-facing commands of this module need from it (the gate reader and the instruction path). */
   commandOptions: { observeGate: GateObserver; instruction?: SessionInstructionPort };
@@ -43,12 +46,16 @@ export function createOrchestrationModule(
     ...(options.sweepIntervalMs === undefined ? {} : { sweepIntervalMs: options.sweepIntervalMs }),
     ...(options.onError === undefined ? {} : { onError: options.onError }),
   });
+  let recovery: RecoverySummary | undefined;
   if (options.scheduler !== false) {
+    // Before the scheduler can dispatch anything: follow what the restart left (never dispatch, never retry).
+    recovery = recoverOnStart({ uow, ports, clock, observeGate, ...(options.onError === undefined ? {} : { onError: options.onError }) });
     scheduler.attach();
     scheduler.wake();
   }
   return {
     scheduler,
+    recovery,
     observeGate,
     commandOptions: { observeGate, ...(options.instruction === undefined ? {} : { instruction: options.instruction }) },
     detach: () => scheduler.dispose(),

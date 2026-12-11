@@ -48,6 +48,7 @@ app.log.info({ dataDir: config.dataDir, schemaVersion: container.schemaVersion }
 app.log.info(container.projectRevalidation, "project workspaces revalidated");
 app.log.info({ runtimesNeedingReprobe: container.runtimesNeedingReprobe }, "runtimes are checked only on request");
 app.log.info({ sessionsFailedAfterRestart: container.sessions.recoveredSessions }, "unsettled sessions settled");
+app.log.info({ ...container.orchestration.recovery }, "orchestration recovery after start");
 
 let closing = false;
 function shutdown(): void {

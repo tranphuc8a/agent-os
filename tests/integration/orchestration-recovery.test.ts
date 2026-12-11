@@ -1,0 +1,248 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { SESSION_ERROR_CODES } from "../../src/shared/contracts/index.js";
+import { readGateObservation, type GateObserver } from "../../src/server/application/orchestration/runControlCommands.js";
+import { recoverOnStart } from "../../src/server/application/orchestration/recovery.js";
+import {
+  chain,
+  controlData,
+  controlOf,
+  launch,
+  markRuntimeReady,
+  nodeOf,
+  nodeState,
+  portsOf,
+  quiesce,
+  readRun,
+  restartScheduler,
+  retryOf,
+  rowCount,
+  setupScheduler,
+  stopOf,
+  until,
+  verifyTaskCriteria,
+  type SchedulerEnv,
+} from "./helpers/schedulerKit.js";
+
+let env: SchedulerEnv;
+afterEach(async () => {
+  await env.cleanup();
+});
+
+const RESTARTED = SESSION_ERROR_CODES.backendRestarted;
+const PERSISTENT = { persistent: true, sessions: { supervisor: { flushIntervalMs: 5, shutdownTimeoutMs: 100 } } } as const;
+const attemptRows = () =>
+  env.h.container.db
+    .prepare(
+      `SELECT a.attempt_number, h.to_state, h.reason, h.evidence_json FROM node_attempts a
+         JOIN node_attempt_state_history h ON h.attempt_id = a.attempt_id
+          AND h.step = (SELECT MAX(step) FROM node_attempt_state_history WHERE attempt_id = a.attempt_id)
+        ORDER BY a.seq`,
+    )
+    .all() as { attempt_number: number; to_state: string; reason: string | null; evidence_json: string }[];
+const runStates = (): string[] =>
+  (env.h.container.db.prepare("SELECT to_state FROM run_state_history ORDER BY seq").all() as { to_state: string }[]).map((row) => row.to_state);
+
+async function runningBuild(options: Parameters<typeof launch>[2] = { concurrencyLimit: 1, retryPolicy: { maxRetriesPerNode: 1 } }) {
+  const run = await launch(env, chain(env), options);
+  await until(env, run.run.runId, (read) => nodeState(read, "build").state === "running", "build runs");
+  return run.run.runId;
+}
+
+describe("a restart while an attempt ran (the backend lost its session)", () => {
+  it("settles the attempt as failed, the node waiting with session_lost_on_restart, retries nothing, completes nothing, starts nothing", async () => {
+    env = await setupScheduler(PERSISTENT);
+    const runId = await runningBuild();
+    env = await restartScheduler(env);
+    const read = await until(env, runId, (r) => nodeState(r, "build").attempts[0]?.state === "failed", "the lost attempt is settled");
+    const build = nodeState(read, "build");
+    expect(build).toMatchObject({ state: "waiting", cause: { kind: "session_lost_on_restart", attemptNumber: 1, code: RESTARTED }, retryAuthorized: false, retriesUsed: 0 });
+    expect(nodeState(read, "review").state).toBe("blocked");
+    expect(read.run.status).toBe("waiting");
+    expect(read.activeWork).toEqual([]);
+    expect(attemptRows()).toEqual([expect.objectContaining({ attempt_number: 1, to_state: "failed", reason: RESTARTED })]);
+    expect((JSON.parse(attemptRows()[0]?.evidence_json ?? "[]") as { status: string }[]).some((item) => item.status === "verified")).toBe(true);
+    expect(env.fake.calls.start).toEqual([]);
+    expect(env.fake.calls.stop).toEqual([]);
+    expect(rowCount(env, "node_retry_authorizations")).toBe(0);
+    expect(runStates()).not.toContain("completed");
+    expect(read.recovery).toMatchObject({
+      lostOnRestart: [{ nodeKey: "build", attemptNumber: 1 }],
+      dispatchHeld: true,
+      abandoned: false,
+      processStopUnverified: false,
+    });
+    expect(read.recovery.reasons.map((reason) => reason.code)).toEqual(["session_lost_on_restart"]);
+    expect(env.h.container.orchestration.recovery).toMatchObject({ runsExamined: 1, attemptsSettled: 1, attemptsLostOnRestart: 1, runsHeld: 1 });
+  });
+
+  it("holds an independent ready node too: nothing new is dispatched until the user retries the lost one, and the retry itself goes through the normal path", async () => {
+    env = await setupScheduler({ ...PERSISTENT });
+    const run = await launch(env, { nodes: [nodeOf("a", env.taskA, env.agentA), nodeOf("b", env.taskB, env.agentB)], edges: [] }, { concurrencyLimit: 1, retryPolicy: { maxRetriesPerNode: 1 } });
+    const runId = run.run.runId;
+    await until(env, runId, (r) => nodeState(r, "a").state === "running", "a runs");
+    expect(nodeState(await readRun(env, runId), "b").state).toBe("pending");
+    env = await restartScheduler(env);
+    const held = await until(env, runId, (r) => nodeState(r, "a").attempts[0]?.state === "failed", "a is lost");
+    await quiesce(env);
+    expect(nodeState(held, "b").state).toBe("pending");
+    expect(env.fake.calls.start).toEqual([]);
+    expect(held.recovery.dispatchHeld).toBe(true);
+
+    expect((await retryOf(env, runId, "a")).status).toBe(200);
+    markRuntimeReady(env);
+    const after = await until(env, runId, (r) => nodeState(r, "a").attempts.length === 2 && nodeState(r, "a").state === "running", "the confirmed retry runs");
+    expect(nodeState(after, "a").attempts[1]).toMatchObject({ attemptNumber: 2, retryOfAttemptId: nodeState(after, "a").attempts[0]?.attemptId });
+    expect(after.recovery.dispatchHeld).toBe(false);
+    expect(env.fake.calls.start).toHaveLength(1);
+  });
+
+  it("a node lost on restart is never completed by a later acceptance verdict or by the old session ending", async () => {
+    env = await setupScheduler({ ...PERSISTENT });
+    const runId = await runningBuild();
+    env = await restartScheduler(env);
+    await until(env, runId, (r) => nodeState(r, "build").attempts[0]?.state === "failed", "lost");
+    await verifyTaskCriteria(env, env.taskA);
+    await verifyTaskCriteria(env, env.taskB);
+    await quiesce(env);
+    const read = await readRun(env, runId);
+    expect(nodeState(read, "build").state).toBe("waiting");
+    expect(read.run.status).toBe("waiting");
+    expect(runStates()).not.toContain("completed");
+    expect(rowCount(env, "active_run_attempts")).toBe(0);
+  });
+
+  it("the user may cancel such a run (nothing is alive on the run side) and the task claims are released", async () => {
+    env = await setupScheduler({ ...PERSISTENT });
+    const runId = await runningBuild();
+    env = await restartScheduler(env);
+    await until(env, runId, (r) => nodeState(r, "build").attempts[0]?.state === "failed", "lost");
+    const { command } = await import("./helpers/agentsKit.js");
+    expect((await command(env.h, env.auth, "workflow.run.cancel", { runId })).status).toBe(200);
+    const read = await readRun(env, runId);
+    expect(read.run.status).toBe("cancelled");
+    expect(read.recovery).toMatchObject({ dispatchHeld: false, lostOnRestart: [{ nodeKey: "build", attemptNumber: 1 }] });
+    expect(rowCount(env, "active_run_tasks")).toBe(0);
+  });
+});
+
+describe("a restart with a control that had no verdict", () => {
+  it("a stop that was pending (the runtime had not answered): the session is gone, so the stop settles from the stored evidence, never asks the runtime, and is flagged as unverified", async () => {
+    env = await setupScheduler(PERSISTENT);
+    const runId = await runningBuild();
+    env.fake.holdStop();
+    expect(controlData((await stopOf(env, runId)).body).control.outcome).toBe("pending");
+    env = await restartScheduler(env);
+    const read = await until(env, runId, (r) => r.run.status === "cancelled", "the stop settles after the restart");
+    expect(read.controls[0]).toMatchObject({ operation: "stop", outcome: "confirmed", gateState: "closed" });
+    expect(read.history.at(-1)?.cause).toEqual({ kind: "stopped_by_user" });
+    expect(nodeState(read, "build").attempts[0]?.state).toBe("failed");
+    expect(env.fake.calls.stop).toEqual([]);
+    expect(env.fake.calls.start).toEqual([]);
+    expect(read.recovery).toMatchObject({ processStopUnverified: true, abandoned: false, dispatchHeld: false });
+    expect(read.recovery.reasons.map((reason) => reason.code)).toEqual(["session_lost_on_restart", "stop_unverified"]);
+    expect(rowCount(env, "active_run_tasks")).toBe(0);
+  });
+
+  it("a stop that was unknown behaves the same after the restart", async () => {
+    env = await setupScheduler(PERSISTENT);
+    const runId = await runningBuild();
+    env.fake.stopMode = "unknown";
+    await stopOf(env, runId);
+    await quiesce(env);
+    expect((await readRun(env, runId)).controls[0]?.outcome).toBe("unknown");
+    env = await restartScheduler(env);
+    const read = await until(env, runId, (r) => r.run.status === "cancelled", "settled");
+    expect(read.controls).toHaveLength(1);
+    expect(read.controls[0]?.outcome).toBe("confirmed");
+    expect(read.recovery.processStopUnverified).toBe(true);
+  });
+
+  it("a pause that could not be verified before the restart is reconciled from the gate once it can be read", async () => {
+    const unreadable: GateObserver = () => "unknown";
+    env = await setupScheduler({ ...PERSISTENT, orchestration: { scheduler: true, observeGate: unreadable } });
+    const runId = await runningBuild();
+    expect(controlData((await controlOf(env, "pause", runId)).body).control.outcome).toBe("unknown");
+    env = await restartScheduler(env);
+    const read = await until(env, runId, (r) => r.run.status === "paused", "the pause is confirmed after the restart");
+    expect(read.controls[0]).toMatchObject({ operation: "pause", outcome: "confirmed", gateState: "closed" });
+    expect(read.gate.state).toBe("closed");
+    expect(env.fake.calls.start).toEqual([]);
+  });
+
+  it("while a control still has no verdict after the restart nothing new is dispatched, even for a node that is ready and a gate that is open", async () => {
+    const unreadable: GateObserver = () => "unknown";
+    env = await setupScheduler({ ...PERSISTENT, orchestration: { scheduler: true, observeGate: unreadable } });
+    const run = await launch(env, { nodes: [nodeOf("a", env.taskA, env.agentA), nodeOf("b", env.taskB, env.agentB)], edges: [] }, { concurrencyLimit: 1, retryPolicy: { maxRetriesPerNode: 1 } });
+    const runId = run.run.runId;
+    await until(env, runId, (r) => nodeState(r, "a").state === "running", "a runs");
+    expect(controlData((await controlOf(env, "pause", runId)).body).control.outcome).toBe("unknown");
+    env = await restartScheduler(env, { orchestration: { scheduler: true, observeGate: unreadable } });
+    const read = await until(env, runId, (r) => nodeState(r, "a").attempts[0]?.state === "failed", "a is lost");
+    await quiesce(env);
+    expect(read.controls[0]?.outcome).toBe("unknown");
+    expect(nodeState(await readRun(env, runId), "b").state).toBe("pending");
+    expect(env.fake.calls.start).toEqual([]);
+    expect(read.recovery.reasons.map((reason) => reason.code)).toEqual(["session_lost_on_restart", "control_unsettled"]);
+  });
+});
+
+describe("a restart of a run that had nothing in flight", () => {
+  it("a queued run goes on through the normal path only: the restart demoted the runtime, so nothing starts until it is checked again", async () => {
+    env = await setupScheduler({ ...PERSISTENT, orchestration: { scheduler: false } });
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    env = await restartScheduler(env);
+    const refused = await until(env, run.run.runId, (r) => nodeState(r, "build").state === "blocked", "the runtime was demoted by the restart");
+    expect(nodeState(refused, "build").cause).toMatchObject({ kind: "dispatch_refused" });
+    expect(env.fake.calls.start).toEqual([]);
+    markRuntimeReady(env);
+    await until(env, run.run.runId, (r) => nodeState(r, "build").state === "running", "the queued run starts once the runtime is checked again");
+    expect(env.fake.calls.start).toHaveLength(1);
+    expect(env.h.container.orchestration.recovery).toMatchObject({ runsExamined: 1, attemptsSettled: 0, attemptsLostOnRestart: 0, runsHeld: 0 });
+  });
+
+  it("a paused run stays paused after a restart and dispatches nothing", async () => {
+    env = await setupScheduler(PERSISTENT);
+    const runId = await runningBuild();
+    controlData((await controlOf(env, "pause", runId)).body);
+    env = await restartScheduler(env);
+    const read = await until(env, runId, (r) => nodeState(r, "build").attempts[0]?.state === "failed", "lost");
+    expect(read.run.status).toBe("paused");
+    expect(env.fake.calls.start).toEqual([]);
+  });
+});
+
+describe("recoverOnStart", () => {
+  it("is idempotent: a second call settles nothing and writes nothing", async () => {
+    env = await setupScheduler({ ...PERSISTENT });
+    await runningBuild();
+    env = await restartScheduler(env);
+    await quiesce(env);
+    const before = { events: env.h.container.journal.latestSeq(), history: rowCount(env, "run_state_history"), attempts: rowCount(env, "node_attempt_state_history"), nodes: rowCount(env, "run_node_state_history") };
+    const again = recoverOnStart({
+      uow: { db: env.h.container.db, journal: env.h.container.journal, bus: env.h.container.bus },
+      ports: portsOf(env),
+      clock: Date.now,
+      observeGate: readGateObservation,
+    });
+    expect(again).toMatchObject({ attemptsSettled: 0, attemptsLostOnRestart: 0, controlsReconciled: 0 });
+    expect({ events: env.h.container.journal.latestSeq(), history: rowCount(env, "run_state_history"), attempts: rowCount(env, "node_attempt_state_history"), nodes: rowCount(env, "run_node_state_history") }).toEqual(before);
+  });
+
+  it("leaves a recovery event with counts only: no id of a session, no pid, no path", async () => {
+    env = await setupScheduler({ ...PERSISTENT });
+    await runningBuild();
+    env = await restartScheduler(env);
+    await quiesce(env);
+    const events = env.h.container.journal.readAfter(0, 5000).filter((event) => event.eventType === "RunRecoveryObserved");
+    expect(events).toHaveLength(1);
+    expect(Object.keys(events[0]?.payload as object).sort()).toEqual(["attemptsLostOnRestart", "attemptsSettled", "runId"]);
+    const serialized = JSON.stringify(env.h.container.journal.readAfter(0, 5000).filter((event) => event.entityType === "run"));
+    expect(serialized).not.toContain(env.dir.root);
+    expect(serialized).not.toMatch(/nativePid|pidStartedAt/);
+  });
+
+  it("does not run when the scheduler is off, and leaves no summary", async () => {
+    env = await setupScheduler({ orchestration: { scheduler: false } });
+    expect(env.h.container.orchestration.recovery).toBeUndefined();
+  });
+});
