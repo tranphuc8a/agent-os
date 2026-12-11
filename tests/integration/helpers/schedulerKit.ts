@@ -263,17 +263,26 @@ export function portsOf(env: SchedulerEnv, overrides: Partial<SchedulerPorts> = 
 }
 
 /** A scheduler the test drives by hand (`pass()`), over the harness's database; the harness's own scheduler is off. */
-export function manualScheduler(env: SchedulerEnv, overrides: Partial<SchedulerPorts> = {}, observeGate: GateObserver = readGateObservation): RunScheduler {
+export function manualScheduler(
+  env: SchedulerEnv,
+  overrides: Partial<SchedulerPorts> = {},
+  observeGate: GateObserver = readGateObservation,
+  clock: () => number = Date.now,
+): RunScheduler {
   const { db, journal, bus } = env.h.container;
   const errors: unknown[] = [];
   const scheduler = new RunScheduler({
     uow: { db, journal, bus },
     ports: portsOf(env, overrides),
-    clock: Date.now,
+    clock,
     observeGate,
     onError: (error) => errors.push(error),
   });
   Object.defineProperty(scheduler, "errors", { value: errors });
+  // Passes are by hand, but what ends a backoff is an event, as for the real scheduler (which attaches to the same bus).
+  bus.subscribe((event) => {
+    scheduler.noteEvent(event.eventType);
+  });
   return scheduler;
 }
 
