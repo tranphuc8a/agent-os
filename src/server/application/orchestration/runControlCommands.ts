@@ -34,6 +34,8 @@ import {
 import { defineCommand, type Command, type CommandOutcome } from "../commands.js";
 import { withTransaction, type Tx, type UnitOfWorkDeps } from "../unitOfWork.js";
 import { appendOrchestrationEvent, orchestrationFailure, type OrchestrationContext } from "./orchestrationSupport.js";
+import { createRunStopCommand } from "./runStopCommands.js";
+import { settleStopControl } from "./runStop.js";
 import { toControl, toGate, toRun } from "./orchestrationViews.js";
 
 /** Reads the dispatch gate as the scheduler would see it; `unknown` when it cannot be read (nothing is then confirmed). */
@@ -97,6 +99,7 @@ function reject(tx: Tx, ctx: OrchestrationContext, control: StoredControl, reaso
 export function settleControl(tx: Tx, ctx: OrchestrationContext, controlId: string, observe: GateObserver): StoredControl | undefined {
   const control = findControl(tx.db, controlId);
   if (control === undefined || (control.outcome !== "pending" && control.outcome !== "unknown")) return control;
+  if (control.operation === "stop") return settleStopControl(tx, ctx, controlId, observe);
   const run = findRun(tx.db, control.runId);
   if (run === undefined || isTerminalRunState(run.status)) {
     reject(tx, ctx, control, "the run ended before the control could be confirmed");
@@ -241,7 +244,7 @@ function controlCommand(operation: RunControlOperation, observe: GateObserver): 
   });
 }
 
-/** `workflow.run.pause` and `workflow.run.resume`: the scheduler-level controls of a run (never a process signal). */
+/** `workflow.run.pause`, `workflow.run.resume` and `workflow.run.stop`: the scheduler-level controls of a run. */
 export function createRunControlCommands(observe: GateObserver = readGateObservation): Command[] {
-  return [controlCommand("pause", observe), controlCommand("resume", observe)];
+  return [controlCommand("pause", observe), controlCommand("resume", observe), createRunStopCommand(observe)];
 }

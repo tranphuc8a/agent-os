@@ -31,6 +31,7 @@ import {
   nextNodeState,
   nextRunState,
   pendingEvidence,
+  authorizeRetry,
   endAttempt,
   rawCompleteNode,
   rawConfirmedControl,
@@ -372,11 +373,12 @@ describe("snapshots, runs and nodes", () => {
     expect(db.prepare("SELECT COUNT(*) AS n FROM node_attempts").get()).toEqual({ n: 0 });
     const first = seedAttempt(env, run.nodeA);
     expect(() => attempt(run.nodeA, 2, null)).toThrow(/CHECK/);
-    expect(() => attempt(run.nodeA, 1, first.attemptId)).toThrow(/CHECK|previous attempt/);
-    expect(() => attempt(run.nodeA, 3, first.attemptId)).toThrow(/previous attempt/);
-    expect(() => attempt(run.nodeB, 2, first.attemptId)).toThrow(/previous attempt/);
-    expect(() => attempt(run.nodeA, 2, first.attemptId)).toThrow(/UNIQUE constraint failed: active_run_attempts.node_id/);
+    expect(() => attempt(run.nodeA, 1, first.attemptId)).toThrow(/CHECK|previous attempt|retry attempt exists only after|more retries than/);
+    expect(() => attempt(run.nodeA, 3, first.attemptId)).toThrow(/previous attempt|retry attempt exists only after|more retries than/);
+    expect(() => attempt(run.nodeB, 2, first.attemptId)).toThrow(/previous attempt|retry attempt exists only after|more retries than/);
+    expect(() => attempt(run.nodeA, 2, first.attemptId)).toThrow(/UNIQUE constraint failed: active_run_attempts.node_id|retry attempt exists only after/);
     endAttempt(env, first.attemptId, "failed");
+    authorizeRetry(env, run.nodeA, first.attemptId);
     expect(() => attempt(run.nodeA, 2, first.attemptId, first.sessionId)).toThrow(/UNIQUE constraint failed: node_attempts.session_id/);
     expect(() => attempt(run.nodeA, 2, first.attemptId)).not.toThrow();
     expect(() => db.exec("DELETE FROM node_attempts")).toThrow(/rejected/);

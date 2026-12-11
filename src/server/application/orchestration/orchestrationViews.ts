@@ -24,6 +24,7 @@ import {
   findWorkflowVersion,
   lifecycleOf,
   listControls,
+  listRetryAuthorizedAttemptIds,
   listRunAttempts,
   listRunNodes,
   listRunStateRecords,
@@ -145,6 +146,7 @@ export const toControl = (control: StoredControl): RunControl => ({
   controlId: control.controlId,
   runId: control.runId,
   operation: control.operation,
+  origin: control.origin,
   outcome: control.outcome,
   ...(control.outcome === "confirmed" ? { gateState: control.operation === "resume" ? "open" : "closed" } : {}),
   requestedAt: control.requestedAt,
@@ -166,6 +168,7 @@ export function loadRunDetail(db: Db, runId: string): RunDetail | undefined {
   if (snapshot === undefined) throw new Error(`run ${runId} has no snapshot`);
   const edges = snapshot.content.dependencyGraph.edges;
   const attempts = listRunAttempts(db, runId);
+  const authorizedRetries = listRetryAuthorizedAttemptIds(db, runId);
   const gate = readGate(db, runId);
   const storedNodes = listRunNodes(db, runId);
   const byKey = new Map(
@@ -210,6 +213,8 @@ export function loadRunDetail(db: Db, runId: string): RunDetail | undefined {
       updatedAt: node.updatedAt,
       ...(cause === undefined ? {} : { cause }),
       attempts: own.map(toAttempt),
+      retriesUsed: Math.max(0, own.length - 1),
+      retryAuthorized: latest !== undefined && authorizedRetries.has(latest.attemptId),
       ...(latest === undefined ? {} : { currentAttemptId: latest.attemptId, sessionId: latest.sessionId }),
     };
   });

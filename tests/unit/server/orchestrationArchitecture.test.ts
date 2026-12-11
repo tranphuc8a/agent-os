@@ -51,6 +51,8 @@ const OWN_TABLES = new Set([
   "run_control_outcomes",
   "run_node_blocker_history",
   "run_dispatch_gate_history",
+  "node_retry_authorizations",
+  "node_instructions",
 ]);
 /** `active_run_tasks` and `active_run_attempts` are kept by triggers only: no code of the module writes them, and no other module may either. */
 const ORCHESTRATION_TABLES = new Set([...OWN_TABLES, "active_run_tasks", "active_run_attempts"]);
@@ -58,6 +60,7 @@ const SCHEDULER_FILE = path.join(SRC, "application/orchestration/scheduler.ts");
 const STEPS_FILE = path.join(SRC, "application/orchestration/schedulerSteps.ts");
 const PORTS_FILE = path.join(SRC, "application/orchestration/schedulerPorts.ts");
 const CONTROLS_FILE = path.join(SRC, "application/orchestration/runControlCommands.ts");
+const STOP_FILE = path.join(SRC, "application/orchestration/runStop.ts");
 /** The only timers of the module: a sweep and a deferred wake-up, both in the one file that owns the loop. */
 const SCHEDULER_TIMERS = /^(setInterval|setImmediate)$/i;
 const sqlViolations = (source: string, isRepository: boolean): string[] => scanSql(source, isRepository, OWN_TABLES);
@@ -290,7 +293,7 @@ function foreignWrites(source: string): string[] {
 
 const STATE_WRITERS = /^(appendRunTransition|appendNodeTransition|insertRun|insertRunNode|insertRunSnapshot)$/;
 /** The two controls name the run they act on; no other input may carry an id the server owns. */
-const TARGETS_A_RUN = new Set(["pauseRunInputSchema", "resumeRunInputSchema"]);
+const TARGETS_A_RUN = new Set(["pauseRunInputSchema", "resumeRunInputSchema", "stopRunInputSchema", "retryNodeInputSchema", "instructNodeInputSchema"]);
 const BROWSER_FORBIDDEN_FIELD = /^(runId|snapshotId|agentSnapshotId|agentSnapshotIds|state|status|lifecycle|confirmedAt|createdAt|updatedAt|archivedAt|evidence|source|eventId|correlationId|attempt|attempts|sessionId|sessionIds)$/;
 
 describe("the checkers find every rewrite of what they forbid", () => {
@@ -615,6 +618,9 @@ const STRICT_SCHEMAS = new Set([
   "cancelRunInputSchema",
   "pauseRunInputSchema",
   "resumeRunInputSchema",
+  "stopRunInputSchema",
+  "retryNodeInputSchema",
+  "instructNodeInputSchema",
   "listWorkflowsQuerySchema",
   "listRunsQuerySchema",
   "listRunControlsQuerySchema",
@@ -671,6 +677,7 @@ describe("MOD-07 source scan", () => {
     expect(writers.map(rel).sort()).toEqual([
       "src/server/application/orchestration/runCommands.ts",
       "src/server/application/orchestration/runControlCommands.ts",
+      "src/server/application/orchestration/runStop.ts",
       "src/server/application/orchestration/schedulerSteps.ts",
       "src/server/infrastructure/sqlite/orchestrationRepository.ts",
     ]);
@@ -680,6 +687,12 @@ describe("MOD-07 source scan", () => {
       "appendNodeTransition:pending",
       "appendRunTransition:cancelled",
       "appendRunTransition:queued",
+    ]);
+    const stopStates = writtenStates(read(STOP_FILE));
+    expect(stopStates.map((state) => `${state.call}:${state.to}`).sort()).toEqual([
+      "appendNodeTransition:cancelled",
+      "appendRunTransition:cancelled",
+      "appendRunTransition:failed",
     ]);
     for (const file of [STEPS_FILE, CONTROLS_FILE]) {
       const source = read(file);
@@ -783,6 +796,9 @@ describe("MOD-07 source scan", () => {
       "startRunInputSchema",
       "pauseRunInputSchema",
       "resumeRunInputSchema",
+  "stopRunInputSchema",
+  "retryNodeInputSchema",
+  "instructNodeInputSchema",
     ]) {
       const names = inputFieldNames(contract, [schema]);
       expect(names.length, schema).toBeGreaterThan(0);

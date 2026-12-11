@@ -57,6 +57,8 @@ export type NodeFacts = {
    * consumed by another dispatch); `undefined` when the approval cannot be found.
    */
   approval?: "pending" | "approved" | "closed";
+  /** The user confirmed a retry of the node's latest (failed or cancelled) attempt and no attempt has been made from it yet. */
+  retryAuthorized?: boolean;
 };
 
 export type RunFacts = {
@@ -159,12 +161,14 @@ export function readinessOf(node: NodeFacts, byKey: ReadonlyMap<string, NodeFact
 }
 
 /**
- * A node the scheduler may (re)consider for dispatch or blocking: not started, or blocked for a reason that can pass.
+ * A node the scheduler may (re)consider for dispatch or blocking: not started, one whose retry the user confirmed
+ * (waiting or blocked after a failed or cancelled attempt), or blocked for a reason that can pass.
  * A node blocked by a refusal or an approval is asked again (the owner of the answer, MOD-09/MOD-05, decides afresh),
  * except behind a pending approval and after the user's own denial, which stays until the user asks again.
  */
 export function isReconsiderable(node: NodeFacts): boolean {
   if (node.state === "pending") return true;
+  if (node.retryAuthorized === true && (node.state === "waiting" || node.state === "blocked")) return true;
   if (node.state !== "blocked" || node.cause === undefined) return false;
   if (REEVALUABLE_BLOCK_KINDS.includes(node.cause.kind)) return true;
   if (node.cause.kind === "approval_pending") return node.approval !== "pending";

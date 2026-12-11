@@ -1584,4 +1584,146 @@ CREATE TRIGGER run_node_blocker_history_no_delete BEFORE DELETE ON run_node_bloc
 BEGIN SELECT RAISE(ABORT, 'run_node_blocker_history is append-only: DELETE rejected'); END;
 `,
   },
+  {
+    version: 14,
+    name: "orchestration_stop_retry_time_limit_instructions",
+    // MOD-07 step 7b-2 (run controls beyond pause/resume). Migrations 1-13 are not touched; triggers of 13 that need a
+    // stricter rule are dropped and re-created here.
+    // - stop: a `stop` control (already allowed by 13) is confirmed only when the dispatch gate is closed AND no attempt
+    //   of the run is alive (active_run_attempts is empty): stopping a run is never claimed while a session may still run.
+    //   A paused run's gate is already closed by the pause, so a stop accepts the latest gate row of any control.
+    // - time limit: run_controls.origin ('user' | 'time_limit'). A time-limit control is a stop the scheduler asks once
+    //   the run's confirmed time limit has passed (the clock is the control's own requested_at); `requested_by` stays 'user'
+    //   because the limit is the user's confirmed run policy. A run is `failed` (like `cancelled`) only with no live
+    //   attempt; that it follows a confirmed time-limit stop is the application's rule (the stop is the only thing that
+    //   fails a run).
+    // - retry: node_retry_authorizations (append-only) records the user's confirmed retry of the LATEST attempt of a node,
+    //   once per attempt (UNIQUE previous_attempt_id), only when it failed or was cancelled, and only while the attempts so far do not exceed the run's max_retries_per_node. An attempt that links
+    //   to a previous one exists only after such an authorization, and never beyond the retry policy: the DB re-checks
+    //   what the application decided.
+    // - instructions (WO-014): node_instructions (append-only) keeps WHO/WHEN/WHICH attempt and the sha256 and length of
+    //   an additional instruction, never its text; `sent` needs verified evidence.
+    sql: `
+ALTER TABLE run_controls ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK (origin IN ('user', 'time_limit'));
+CREATE TRIGGER run_controls_origin_valid BEFORE INSERT ON run_controls
+WHEN NEW.origin = 'time_limit' AND (
+  NEW.operation <> 'stop'
+  OR NOT EXISTS (
+    SELECT 1 FROM runs r
+    WHERE r.run_id = NEW.run_id AND r.time_limit_ms IS NOT NULL
+      AND (julianday(NEW.requested_at) - julianday(r.confirmed_at)) * 86400000.0 >= r.time_limit_ms - 1
+  )
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a time-limit control is a stop asked only after the confirmed time limit of the run has passed');
+END;
+
+DROP TRIGGER run_control_outcomes_confirmed;
+CREATE TRIGGER run_control_outcomes_confirmed BEFORE INSERT ON run_control_outcomes
+WHEN NEW.outcome = 'confirmed' AND (
+  NOT EXISTS (SELECT 1 FROM json_each(NEW.evidence_json) WHERE json_extract(value, '$.status') = 'verified')
+  OR NOT EXISTS (
+    SELECT 1 FROM run_dispatch_gate_history g
+    JOIN run_controls c ON c.control_id = NEW.control_id
+    WHERE g.run_id = c.run_id AND g.step = NEW.gate_step
+      AND g.to_state = CASE c.operation WHEN 'resume' THEN 'open' ELSE 'closed' END
+      AND (
+        c.operation = 'stop'
+          AND g.step = (SELECT MAX(step) FROM run_dispatch_gate_history WHERE run_id = c.run_id)
+        OR g.control_id = c.control_id
+      )
+  )
+  OR EXISTS (
+    SELECT 1 FROM run_controls c JOIN active_run_attempts a ON a.run_id = c.run_id
+    WHERE c.control_id = NEW.control_id AND c.operation = 'stop'
+  )
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a control is confirmed only by verified evidence of the dispatch gate in the state it asks for, and a stop only when no attempt of the run is alive');
+END;
+
+CREATE TRIGGER run_state_history_failed_without_live_attempt BEFORE INSERT ON run_state_history
+WHEN NEW.to_state = 'failed' AND EXISTS (SELECT 1 FROM active_run_attempts WHERE run_id = NEW.run_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a run fails only when none of its attempts is alive');
+END;
+
+CREATE TABLE node_retry_authorizations (
+  seq                 INTEGER PRIMARY KEY AUTOINCREMENT,
+  retry_id            TEXT NOT NULL UNIQUE,
+  run_id              TEXT NOT NULL REFERENCES runs (run_id) ON DELETE RESTRICT,
+  node_id             TEXT NOT NULL REFERENCES run_nodes (node_id) ON DELETE RESTRICT,
+  previous_attempt_id TEXT NOT NULL UNIQUE REFERENCES node_attempts (attempt_id) ON DELETE RESTRICT,
+  requested_by        TEXT NOT NULL CHECK (requested_by = 'user'),
+  reason              TEXT NULL CHECK (reason IS NULL OR length(reason) BETWEEN 1 AND 500),
+  event_id            TEXT NOT NULL CHECK (length(event_id) >= 1),
+  correlation_id      TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  requested_at        TEXT NOT NULL CHECK (requested_at GLOB '????-??-??T??:??:??*Z')
+);
+CREATE INDEX idx_node_retry_authorizations_run ON node_retry_authorizations (run_id, seq);
+CREATE TRIGGER node_retry_authorizations_valid BEFORE INSERT ON node_retry_authorizations
+WHEN NOT EXISTS (SELECT 1 FROM events WHERE event_id = NEW.event_id)
+  OR NOT EXISTS (
+    SELECT 1 FROM node_attempts p JOIN run_nodes n ON n.node_id = p.node_id
+    WHERE p.attempt_id = NEW.previous_attempt_id AND p.node_id = NEW.node_id AND n.run_id = NEW.run_id
+  )
+  OR NEW.previous_attempt_id IS NOT (SELECT attempt_id FROM node_attempts WHERE node_id = NEW.node_id ORDER BY attempt_number DESC LIMIT 1)
+  OR COALESCE((SELECT h.to_state FROM node_attempt_state_history h WHERE h.attempt_id = NEW.previous_attempt_id ORDER BY h.step DESC LIMIT 1), 'none')
+     NOT IN ('failed', 'cancelled')
+  OR COALESCE((SELECT h.to_state FROM run_state_history h WHERE h.run_id = NEW.run_id ORDER BY h.step DESC LIMIT 1), 'completed')
+     IN ('completed', 'failed', 'cancelled')
+  OR (SELECT COUNT(*) FROM node_attempts WHERE node_id = NEW.node_id) > (SELECT r.max_retries_per_node FROM runs r WHERE r.run_id = NEW.run_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a retry is confirmed once, for the latest attempt of a node when that attempt failed or was cancelled, for a run that has not ended and within its retry policy');
+END;
+CREATE TRIGGER node_retry_authorizations_no_update BEFORE UPDATE ON node_retry_authorizations
+BEGIN SELECT RAISE(ABORT, 'node_retry_authorizations is append-only: UPDATE rejected'); END;
+CREATE TRIGGER node_retry_authorizations_no_delete BEFORE DELETE ON node_retry_authorizations
+BEGIN SELECT RAISE(ABORT, 'node_retry_authorizations is append-only: DELETE rejected'); END;
+
+CREATE TRIGGER node_attempts_retry_authorized BEFORE INSERT ON node_attempts
+WHEN NEW.retry_of_attempt_id IS NOT NULL AND NOT EXISTS (
+  SELECT 1 FROM node_retry_authorizations a WHERE a.previous_attempt_id = NEW.retry_of_attempt_id AND a.node_id = NEW.node_id
+)
+BEGIN
+  SELECT RAISE(ABORT, 'a retry attempt exists only after the user confirmed that retry');
+END;
+CREATE TRIGGER node_attempts_retry_within_policy BEFORE INSERT ON node_attempts
+WHEN NEW.attempt_number - 1 > (SELECT r.max_retries_per_node FROM runs r JOIN run_nodes n ON n.run_id = r.run_id WHERE n.node_id = NEW.node_id)
+BEGIN
+  SELECT RAISE(ABORT, 'a node never has more retries than the retry policy of its run');
+END;
+
+CREATE TABLE node_instructions (
+  seq            INTEGER PRIMARY KEY AUTOINCREMENT,
+  instruction_id TEXT NOT NULL UNIQUE,
+  run_id         TEXT NOT NULL REFERENCES runs (run_id) ON DELETE RESTRICT,
+  node_id        TEXT NOT NULL REFERENCES run_nodes (node_id) ON DELETE RESTRICT,
+  attempt_id     TEXT NOT NULL REFERENCES node_attempts (attempt_id) ON DELETE RESTRICT,
+  session_id     TEXT NOT NULL REFERENCES sessions (session_id) ON DELETE RESTRICT,
+  delivery       TEXT NOT NULL CHECK (delivery IN ('sent', 'failed', 'unknown')),
+  content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+  length         INTEGER NOT NULL CHECK (length BETWEEN 1 AND 4000),
+  evidence_json  TEXT NOT NULL CHECK (json_valid(evidence_json) AND json_type(evidence_json) = 'array' AND json_array_length(evidence_json) >= 1),
+  event_id       TEXT NOT NULL CHECK (length(event_id) >= 1),
+  correlation_id TEXT NOT NULL CHECK (length(correlation_id) >= 1),
+  recorded_at    TEXT NOT NULL CHECK (recorded_at GLOB '????-??-??T??:??:??*Z')
+);
+CREATE INDEX idx_node_instructions_run ON node_instructions (run_id, seq);
+CREATE TRIGGER node_instructions_valid BEFORE INSERT ON node_instructions
+WHEN NOT EXISTS (SELECT 1 FROM events WHERE event_id = NEW.event_id)
+  OR NOT EXISTS (
+    SELECT 1 FROM node_attempts a JOIN run_nodes n ON n.node_id = a.node_id
+    WHERE a.attempt_id = NEW.attempt_id AND a.node_id = NEW.node_id AND n.run_id = NEW.run_id AND a.session_id = NEW.session_id
+  )
+  OR (NEW.delivery = 'sent' AND NOT EXISTS (SELECT 1 FROM json_each(NEW.evidence_json) WHERE json_extract(value, '$.status') = 'verified'))
+BEGIN
+  SELECT RAISE(ABORT, 'an instruction names an event, an attempt of its node and that attempt''s session; it is sent only with verified evidence');
+END;
+CREATE TRIGGER node_instructions_no_update BEFORE UPDATE ON node_instructions
+BEGIN SELECT RAISE(ABORT, 'node_instructions is append-only: UPDATE rejected'); END;
+CREATE TRIGGER node_instructions_no_delete BEFORE DELETE ON node_instructions
+BEGIN SELECT RAISE(ABORT, 'node_instructions is append-only: DELETE rejected'); END;
+`,
+  },
 ];

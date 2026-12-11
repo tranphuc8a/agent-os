@@ -14,6 +14,8 @@ import type { StoredEvent } from "../../infrastructure/sqlite/eventJournal.js";
 import { listActiveRunIds, listUnsettledControls } from "../../infrastructure/sqlite/orchestrationRepository.js";
 import type { UnitOfWorkDeps } from "../unitOfWork.js";
 import { reconcileControls, type GateObserver } from "./runControlCommands.js";
+import { expireRunIfDue } from "./runStop.js";
+import { RunStopper } from "./runStopper.js";
 import { runSchedulerStep } from "./schedulerSteps.js";
 import type { SchedulerPorts } from "./schedulerPorts.js";
 
@@ -49,6 +51,7 @@ const RETRY_SIGNALS: ReadonlySet<string> = new Set([
 const WAKING_EVENTS: ReadonlySet<string> = new Set([
   ORCHESTRATION_EVENT_TYPES.runStarted,
   ORCHESTRATION_EVENT_TYPES.runControlRecorded,
+  ORCHESTRATION_EVENT_TYPES.nodeRetryAuthorized,
   SESSION_EVENT_TYPES.lifecycleChanged,
   TASK_EVENT_TYPES.criterionVerified,
   ...RETRY_SIGNALS,
@@ -88,11 +91,22 @@ export class RunScheduler {
   /** Per run and node: refusals in a row and the time before which the node is not asked again (memory only: a restart asks once). */
   private readonly refusals = new Map<string, { failures: number; notBefore: number }>();
 
-  constructor(private readonly options: SchedulerOptions) {}
+  private readonly stopper: RunStopper;
+
+  constructor(private readonly options: SchedulerOptions) {
+    this.stopper = new RunStopper({
+      uow: options.uow,
+      port: options.ports.sessionStop,
+      clock: options.clock,
+      onProgress: () => this.wake(),
+      onError: (error) => options.onError?.(error),
+    });
+  }
 
   attach(): () => void {
     if (this.unsubscribe !== undefined) throw new Error("the scheduler is already attached");
     this.unsubscribe = this.options.uow.bus.subscribe((event: StoredEvent) => {
+      this.noteRedrive(event);
       if (this.noteEvent(event.eventType)) this.wake();
     });
     this.sweepTimer = setInterval(() => this.wake(), this.options.sweepIntervalMs ?? ORCHESTRATION_SCHEDULER_SWEEP_INTERVAL_MS);
@@ -109,6 +123,13 @@ export class RunScheduler {
     return WAKING_EVENTS.has(eventType);
   }
 
+  /** A user's repeated stop request names the control whose sessions are to be tried again. */
+  noteRedrive(event: StoredEvent): void {
+    if (event.eventType !== ORCHESTRATION_EVENT_TYPES.runControlRecorded) return;
+    const payload = event.payload as { redrive?: unknown; controlId?: unknown } | null;
+    if (payload?.redrive === true && typeof payload.controlId === "string") this.stopper.redrive(payload.controlId);
+  }
+
   /** Asks for a pass soon; calls before it runs collapse into one. */
   wake(): void {
     if (this.disposed || this.scheduled !== undefined) return;
@@ -120,9 +141,12 @@ export class RunScheduler {
 
   /** Resolves when no pass is scheduled or running (tests, shutdown). */
   async idle(): Promise<void> {
-    while (this.scheduled !== undefined || this.passing) {
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
+    do {
+      while (this.scheduled !== undefined || this.passing) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      await this.stopper.idle();
+    } while (this.scheduled !== undefined || this.passing);
   }
 
   /** One synchronous pass over every run that has not ended. */
@@ -136,12 +160,15 @@ export class RunScheduler {
     try {
       do {
         this.rerun = false;
+        this.enforceTimeLimits();
         this.settleControls();
+        this.stopper.kick();
         const runIds = listActiveRunIds(this.options.uow.db);
         for (const runId of runIds) {
           if (this.disposed) return;
           this.drive(runId);
         }
+        this.settleControls();
         this.forgetEndedRuns(runIds);
       } while (this.rerun && !this.disposed);
     } catch (error) {
@@ -151,7 +178,18 @@ export class RunScheduler {
     }
   }
 
-  /** Pauses and resumes whose gate could not be verified when they were asked are tried again. */
+  /** A run whose confirmed time limit has passed gets a stop of its own (the same path as the user's stop). */
+  private enforceTimeLimits(): void {
+    for (const runId of listActiveRunIds(this.options.uow.db)) {
+      try {
+        expireRunIfDue(this.options.uow, this.options.clock, runId, this.options.observeGate);
+      } catch (error) {
+        this.options.onError?.(error, { runId });
+      }
+    }
+  }
+
+  /** Pauses, resumes and stops whose gate or sessions could not be verified when they were asked are tried again. */
   private settleControls(): void {
     try {
       const unsettled = listUnsettledControls(this.options.uow.db).map((control) => control.controlId);
@@ -205,6 +243,7 @@ export class RunScheduler {
 
   dispose(): void {
     this.disposed = true;
+    this.stopper.dispose();
     if (this.sweepTimer !== undefined) clearInterval(this.sweepTimer);
     if (this.scheduled !== undefined) clearImmediate(this.scheduled);
     this.sweepTimer = undefined;

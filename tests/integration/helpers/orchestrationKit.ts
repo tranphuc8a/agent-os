@@ -18,6 +18,7 @@ import {
   appendControlOutcome,
   appendGateChange,
   insertAttempt,
+  insertRetryAuthorization,
   insertControl,
   insertRun,
   insertRunNode,
@@ -451,12 +452,34 @@ export function seedSession(env: OrchEnv, nodeId: string): string {
 }
 
 /** Raw: one dispatch of a node (session + attempt, `pending`); the database decides whether it is allowed. */
+/** Raw: records the user's confirmed retry of an attempt (what `workflow.node.retry` writes); the database re-checks it. */
+export function authorizeRetry(env: OrchEnv, nodeId: string, previousAttemptId: string): void {
+  const db = env.h.container.db;
+  const known = db.prepare("SELECT 1 AS present FROM node_retry_authorizations WHERE previous_attempt_id = ?").get(previousAttemptId);
+  if (known !== undefined) return;
+  const state = db
+    .prepare("SELECT to_state FROM node_attempt_state_history WHERE attempt_id = ? ORDER BY step DESC LIMIT 1")
+    .get(previousAttemptId) as { to_state: string } | undefined;
+  if (state?.to_state !== "failed" && state?.to_state !== "cancelled") return;
+  const runId = (db.prepare("SELECT run_id FROM run_nodes WHERE node_id = ?").get(nodeId) as { run_id: string }).run_id;
+  insertRetryAuthorization(db, {
+    retryId: randomUUID(),
+    runId,
+    nodeId,
+    previousAttemptId,
+    eventId: journalEvent(env),
+    correlationId: randomUUID(),
+    requestedAt: STAMP,
+  });
+}
+
 export function seedAttempt(env: OrchEnv, nodeId: string, sessionId: string = seedSession(env, nodeId)): { attemptId: string; sessionId: string } {
   const db = env.h.container.db;
   const last = db.prepare("SELECT attempt_id, attempt_number FROM node_attempts WHERE node_id = ? ORDER BY attempt_number DESC LIMIT 1").get(nodeId) as
     | { attempt_id: string; attempt_number: number }
     | undefined;
   const attemptId = randomUUID();
+  if (last !== undefined) authorizeRetry(env, nodeId, last.attempt_id);
   insertAttempt(
     db,
     {
