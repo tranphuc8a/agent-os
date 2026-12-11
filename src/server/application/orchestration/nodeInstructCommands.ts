@@ -62,7 +62,7 @@ function targetOf(db: Db, runId: string, nodeKey: string): { run: StoredRun } | 
  * The send happens in `prepare`, outside the transaction (ADR 0010), where the framework's replay check cannot see a
  * request that is still being served. So the same request (same commandId and payload) arriving while the first is in
  * flight, or before its transaction committed, shares the first one's delivery: the message goes out once. A delivery
- * is remembered (without any text) for a bounded number of requests; refusals are not, so they are decided afresh.
+ * is remembered (without any text) for a bounded number of requests; a refusal is not, and the framework replays a stored refusal by commandId anyway.
  */
 export function createNodeInstructCommand(instruction: SessionInstructionPort | undefined): Command {
   const inflight = new Map<string, Promise<Prepared>>();
@@ -88,7 +88,7 @@ export function createNodeInstructCommand(instruction: SessionInstructionPort | 
       const task = prepareOnce(input.runId, input.nodeKey, input.message, db);
       void task.then(
         (result) => {
-          if (result.kind !== "delivered" || result.delivery.kind === "not_accepting") inflight.delete(key);
+          if (result.kind !== "delivered") inflight.delete(key);
         },
         () => inflight.delete(key),
       );
