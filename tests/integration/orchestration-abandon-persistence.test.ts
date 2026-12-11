@@ -125,6 +125,16 @@ describe("run_abandonments: the database refuses what the application would neve
     expect(() => newer.abandon()).toThrow(/newest stop/);
   });
 
+  it("refuses an old stop that still has no verdict once a newer stop exists", async () => {
+    const stale = await stuck();
+    insertControl(
+      dbOf(stale.env),
+      { controlId: randomUUID(), runId: stale.run.runId, operation: "stop", eventId: journalEvent(stale.env), correlationId: randomUUID(), requestedAt: later(1) },
+      { evidence: [pendingEvidence()], eventId: journalEvent(stale.env) },
+    );
+    expect(() => stale.abandon()).toThrow(/newest stop/);
+  });
+
   it("refuses an abandonment before the wait has passed (1 ms of rounding is let go, no more)", async () => {
     const { abandon } = await stuck();
     expect(() => abandon({ abandonedAt: later(WAIT - 1_000) })).toThrow(/newest stop/);
@@ -191,6 +201,14 @@ describe("the marks of an abandonment exist only with its record", () => {
     expect(() => cancelWith(env, run.runId, "abandoned_unverified", "failed")).toThrow();
     expect(() => cancelWith(env, run.runId, "stopped_by_user")).not.toThrow();
     expect(abandon).toBeDefined();
+  });
+
+  it("even with the record, the cause abandoned_unverified is refused on a run that ends failed", async () => {
+    const { env, run, attempt, abandon } = await stuck();
+    abandon();
+    endAbandoned(env, attempt.attemptId, "cancelled");
+    expect(() => cancelWith(env, run.runId, "abandoned_unverified", "failed")).toThrow(/cancelled run/);
+    expect(() => cancelWith(env, run.runId, "abandoned_unverified")).not.toThrow();
   });
 
   it("with the record and the attempts ended, the run closes as cancelled with the cause", async () => {
