@@ -781,6 +781,19 @@ describe("MOD-07 source scan", () => {
     expect(namesAny(read(path.join(SRC, "application/sessions/runDispatch.ts")), /^(RunScheduler|runSchedulerStep|createOrchestrationModule)$/)).toEqual([]);
   });
 
+  it("the sessions module is the only implementer of the stop and instruction ports; HTTP reaches neither, nor the stopper, nor the records they write", () => {
+    const stoppers = files(SRC).filter((file) => namesAny(read(file), /^createRunSessionStop$/).length > 0).map(rel).sort();
+    expect(stoppers).toEqual(["src/server/application/sessions/runStop.ts", "src/server/bootstrap/container.ts"]);
+    const instructors = files(SRC).filter((file) => namesAny(read(file), /^createRunSessionInstruction$/).length > 0).map(rel).sort();
+    expect(instructors).toEqual(["src/server/application/sessions/runInstruction.ts", "src/server/bootstrap/container.ts"]);
+    for (const file of ["runStop.ts", "runInstruction.ts"]) {
+      expect(namesAny(read(path.join(SRC, "application/sessions", file)), /^(RunScheduler|runSchedulerStep|createOrchestrationModule|RunStopper|insertInstruction|appendRunTransition|appendNodeTransition)$/), file).toEqual([]);
+    }
+    for (const file of files(path.join(SRC, "http"))) {
+      expect(namesAny(read(file), /^(SessionStopPort|SessionInstructionPort|RunStopper|createRunSessionStop|createRunSessionInstruction|insertInstruction|insertRetryAuthorization)$/), rel(file)).toEqual([]);
+    }
+  });
+
   it("the plan computation is a read: the plan service neither writes SQL nor appends an event", () => {
     const source = read(path.join(SRC, "application/orchestration/planService.ts"));
     expect(namesAny(source, /^(appendEvent|appendOrchestrationEvent|withTransaction|insert[A-Z]\w*|save[A-Z]\w*|enforce)$/)).toEqual([]);
