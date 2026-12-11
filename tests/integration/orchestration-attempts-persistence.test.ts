@@ -348,10 +348,28 @@ describe("a node moves only as its attempts and criteria allow", () => {
     const { attemptId } = seedAttempt(env, run.nodeA);
     nextNodeState(env, run.nodeA, "queued");
     nextNodeState(env, run.nodeA, "running");
-    expect(() => nextNodeState(env, run.nodeA, "completed", { evidence: [verified()] })).toThrow(/latest attempt completed/);
-    endAttempt(env, attemptId, "completed");
-    expect(() => nextNodeState(env, run.nodeA, "completed", { evidence: [verified()] })).toThrow(/acceptance criterion/);
     const taskId = (dbOf(env).prepare("SELECT task_id FROM run_nodes WHERE node_id = ?").get(run.nodeA) as { task_id: string }).task_id;
+    // Every required criterion is verified here, so the live attempt is the only thing that can refuse the completion.
+    dbOf(env)
+      .prepare(
+        `INSERT INTO acceptance_criteria (criterion_id, task_id, position, description, required, lifecycle, evidence_json, verified_at, created_at, updated_at)
+         VALUES (?, ?, 0, 'Done', 1, 'verified', ?, ?, ?, ?)`,
+      )
+      .run(randomUUID(), taskId, JSON.stringify([verified()]), STAMP, STAMP, STAMP);
+    expect(() => nextNodeState(env, run.nodeA, "completed", { evidence: [verified()] })).toThrow(/latest attempt completed/);
+    for (const to of ["failed", "cancelled"] as const) {
+      const other = seedRun(env, { run: { concurrencyLimit: 2 } });
+      const ended = seedAttempt(env, other.nodeA);
+      const otherTask = (dbOf(env).prepare("SELECT task_id FROM run_nodes WHERE node_id = ?").get(other.nodeA) as { task_id: string }).task_id;
+      rawVerifyCriteria(env, otherTask);
+      nextNodeState(env, other.nodeA, "queued");
+      nextNodeState(env, other.nodeA, "running");
+      endAttempt(env, ended.attemptId, to);
+      expect(() => nextNodeState(env, other.nodeA, "completed", { evidence: [verified()] }), to).toThrow(/latest attempt completed/);
+    }
+    endAttempt(env, attemptId, "completed");
+    dbOf(env).prepare("UPDATE acceptance_criteria SET lifecycle = 'pending', verified_at = NULL WHERE task_id = ?").run(taskId);
+    expect(() => nextNodeState(env, run.nodeA, "completed", { evidence: [verified()] })).toThrow(/acceptance criterion/);
     dbOf(env)
       .prepare(
         `INSERT INTO acceptance_criteria (criterion_id, task_id, position, description, required, lifecycle, evidence_json, verified_at, created_at, updated_at)
