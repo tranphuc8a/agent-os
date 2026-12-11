@@ -82,7 +82,7 @@ export function recoverOnStart(options: RecoveryOptions): RecoverySummary {
     }
   };
   /** A failure that belongs to no run (the lists themselves): the pass is incomplete, so the caller keeps dispatch off. */
-  const global = <T>(read: () => T): T | undefined => {
+  const unscoped = <T>(read: () => T): T | undefined => {
     try {
       return read();
     } catch (error) {
@@ -92,13 +92,13 @@ export function recoverOnStart(options: RecoveryOptions): RecoverySummary {
     }
   };
 
-  const runIds = global(() => listActiveRunIds(uow.db));
+  const runIds = unscoped(() => listActiveRunIds(uow.db));
   if (runIds === undefined) return summary;
   for (const runId of runIds) {
     summary.runsExamined += 1;
     isolated(runId, () => recoverRun(options, runId, summary));
   }
-  const before = global(() => listUnsettledControls(uow.db));
+  const before = unscoped(() => listUnsettledControls(uow.db));
   if (before === undefined) return summary;
   for (const control of before) {
     try {
@@ -107,7 +107,7 @@ export function recoverOnStart(options: RecoveryOptions): RecoverySummary {
       fail(error, control.runId);
     }
   }
-  const after = global(() => listUnsettledControls(uow.db));
+  const after = unscoped(() => listUnsettledControls(uow.db));
   summary.controlsReconciled = after === undefined ? 0 : Math.max(0, before.length - after.length);
   for (const runId of runIds) {
     isolated(runId, () => {

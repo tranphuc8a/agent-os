@@ -88,6 +88,7 @@ async function stuck(options: { outcome?: "pending" | "unknown" | "rejected"; op
       runId: run.runId,
       controlId,
       unresolvedAttempts: 1,
+      lostAttempts: 0,
       evidence: [verified()],
       eventId: journalEvent(env),
       correlationId: randomUUID(),
@@ -147,8 +148,8 @@ describe("run_abandonments: the database refuses what the application would neve
     const raw = (acknowledged: number): void => {
       dbOf(env)
         .prepare(
-          `INSERT INTO run_abandonments (abandonment_id, run_id, control_id, requested_by, acknowledged_unverified_stop, unresolved_attempts, evidence_json, event_id, correlation_id, abandoned_at)
-           VALUES (?, ?, (SELECT control_id FROM run_controls WHERE run_id = ?), 'user', ?, 1, ?, ?, ?, ?)`,
+          `INSERT INTO run_abandonments (abandonment_id, run_id, control_id, requested_by, acknowledged_unverified_stop, unresolved_attempts, lost_attempts, evidence_json, event_id, correlation_id, abandoned_at)
+           VALUES (?, ?, (SELECT control_id FROM run_controls WHERE run_id = ?), 'user', ?, 1, 0, ?, ?, ?, ?)`,
         )
         .run(randomUUID(), run.runId, run.runId, acknowledged, JSON.stringify([verified()]), journalEvent(env), randomUUID(), later(WAIT));
     };
@@ -169,6 +170,83 @@ describe("run_abandonments: the database refuses what the application would neve
     abandon();
     expect(() => dbOf(env).prepare("UPDATE run_abandonments SET reason = 'x'").run()).toThrow(/append-only/);
     expect(() => dbOf(env).prepare("DELETE FROM run_abandonments").run()).toThrow(/append-only/);
+  });
+});
+
+const RESTARTED = "SESSION_BACKEND_RESTARTED";
+
+/**
+ * A run whose only attempt was lost on a restart (`failed`, the restart code) and whose newest control is a `pause` that has
+ * no verdict (or, with `stop`, an unsettled stop): the case of an abandonment that no stop justifies.
+ */
+async function lostAttempt(options: { newest?: "pause" | "stop" } = {}) {
+  const base = await stuck({ operation: options.newest ?? "pause" });
+  appendAttemptTransition(dbOf(base.env), base.attempt.attemptId, {
+    to: "failed",
+    source: "runtime",
+    evidence: [pendingEvidence()],
+    reason: RESTARTED,
+    eventId: journalEvent(base.env),
+    correlationId: randomUUID(),
+    occurredAt: STAMP,
+  });
+  const insert = (overrides: Partial<NewAbandonment> = {}): void =>
+    insertAbandonment(dbOf(base.env), {
+      abandonmentId: randomUUID(),
+      runId: base.run.runId,
+      unresolvedAttempts: 0,
+      lostAttempts: 1,
+      evidence: [verified()],
+      eventId: journalEvent(base.env),
+      correlationId: randomUUID(),
+      abandonedAt: later(1),
+      ...overrides,
+    });
+  return { ...base, insert };
+}
+
+describe("run_abandonments for an attempt lost on a restart (no stop justifies it)", () => {
+  it("accepts it with no control and no wait when nothing is alive, the lost count is right and the newest control is not an unsettled stop", async () => {
+    const { env, run, insert } = await lostAttempt();
+    insert();
+    expect(findAbandonment(dbOf(env), run.runId)).toMatchObject({ runId: run.runId, unresolvedAttempts: 0, lostAttempts: 1 });
+    expect(findAbandonment(dbOf(env), run.runId)?.controlId).toBeUndefined();
+  });
+
+  it("refuses a wrong count of lost attempts, a claimed live one, and a row that claims nothing", async () => {
+    const { insert } = await lostAttempt();
+    expect(() => insert({ lostAttempts: 0 })).toThrow(/newest stop/);
+    expect(() => insert({ lostAttempts: 2 })).toThrow(/newest stop/);
+    expect(() => insert({ unresolvedAttempts: 1 })).toThrow(/newest stop/);
+  });
+
+  it("refuses it with no control while the newest control is a stop that has no verdict: that stop is what it must name, and wait for", async () => {
+    const { insert, controlId } = await lostAttempt({ newest: "stop" });
+    expect(() => insert()).toThrow(/newest stop/);
+    expect(() => insert({ controlId, abandonedAt: later(WAIT - 1_000) })).toThrow(/newest stop/);
+    expect(() => insert({ controlId, abandonedAt: later(WAIT) })).not.toThrow();
+  });
+
+  it("refuses it with no control while an attempt of the run is alive, even beside a lost one", async () => {
+    const base = await lostAttempt();
+    rawRunNode(base.env, base.run.nodeB);
+    expect(() => base.insert({ unresolvedAttempts: 1 })).toThrow(/newest stop/);
+    expect(() => base.insert({ unresolvedAttempts: 0 })).toThrow(/newest stop/);
+  });
+
+  it("refuses an abandonment that is not a date, which julianday turns into NULL and a NULL never makes a comparison refuse", async () => {
+    const { insert } = await lostAttempt();
+    expect(() => insert({ abandonedAt: "2026-13-45T25:61:61Z" })).toThrow(/newest stop/);
+    expect(() => insert({ abandonedAt: "2026-12-06T09:00:01.000Z" })).not.toThrow();
+  });
+
+  it("counts only the LATEST attempt of a node: a lost attempt that was retried is no longer lost", async () => {
+    const base = await lostAttempt();
+    // a newer attempt of the same node supersedes the lost one
+    const { seedAttempt } = await import("./helpers/orchestrationKit.js");
+    const second = seedAttempt(base.env, base.run.nodeA);
+    appendAttemptTransition(dbOf(base.env), second.attemptId, { to: "cancelled", source: "runtime", evidence: [verified()], eventId: journalEvent(base.env), correlationId: randomUUID(), occurredAt: STAMP });
+    expect(() => base.insert()).toThrow(/newest stop/);
   });
 });
 

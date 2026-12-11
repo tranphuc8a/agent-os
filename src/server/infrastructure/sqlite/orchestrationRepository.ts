@@ -1052,8 +1052,12 @@ export function insertInstruction(db: Db, instruction: NewInstruction): void {
 export type NewAbandonment = {
   abandonmentId: string;
   runId: string;
-  controlId: string;
+  /** The stop that had no verdict; absent when the run is abandoned only because of attempts lost on a restart. */
+  controlId?: string;
+  /** Attempts alive (pending or running) that the abandonment cancels. */
   unresolvedAttempts: number;
+  /** Attempts lost on a restart that it closes with the run (they stay `failed`). */
+  lostAttempts: number;
   reason?: string;
   evidence: readonly EvidenceRef[];
   eventId: string;
@@ -1070,13 +1074,14 @@ export function insertAbandonment(db: Db, abandonment: NewAbandonment): void {
   if (abandonment.evidence.length === 0) throw new TransitionRejectedError("an abandonment needs evidence");
   db.prepare(
     `INSERT INTO run_abandonments
-       (abandonment_id, run_id, control_id, requested_by, acknowledged_unverified_stop, unresolved_attempts, reason, evidence_json, event_id, correlation_id, abandoned_at)
-     VALUES (?, ?, ?, 'user', 1, ?, ?, ?, ?, ?, ?)`,
+       (abandonment_id, run_id, control_id, requested_by, acknowledged_unverified_stop, unresolved_attempts, lost_attempts, reason, evidence_json, event_id, correlation_id, abandoned_at)
+     VALUES (?, ?, ?, 'user', 1, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     abandonment.abandonmentId,
     abandonment.runId,
-    abandonment.controlId,
+    abandonment.controlId ?? null,
     abandonment.unresolvedAttempts,
+    abandonment.lostAttempts,
     abandonment.reason ?? null,
     JSON.stringify(abandonment.evidence),
     abandonment.eventId,
@@ -1085,15 +1090,31 @@ export function insertAbandonment(db: Db, abandonment: NewAbandonment): void {
   );
 }
 
-export type StoredAbandonment = { abandonmentId: string; runId: string; controlId: string; unresolvedAttempts: number; abandonedAt: string };
+export type StoredAbandonment = {
+  abandonmentId: string;
+  runId: string;
+  controlId?: string;
+  unresolvedAttempts: number;
+  lostAttempts: number;
+  abandonedAt: string;
+};
 
 export function findAbandonment(db: Db, runId: string): StoredAbandonment | undefined {
   const row = db
-    .prepare("SELECT abandonment_id, run_id, control_id, unresolved_attempts, abandoned_at FROM run_abandonments WHERE run_id = ?")
-    .get(runId) as { abandonment_id: string; run_id: string; control_id: string; unresolved_attempts: number; abandoned_at: string } | undefined;
+    .prepare("SELECT abandonment_id, run_id, control_id, unresolved_attempts, lost_attempts, abandoned_at FROM run_abandonments WHERE run_id = ?")
+    .get(runId) as
+    | { abandonment_id: string; run_id: string; control_id: string | null; unresolved_attempts: number; lost_attempts: number; abandoned_at: string }
+    | undefined;
   return row === undefined
     ? undefined
-    : { abandonmentId: row.abandonment_id, runId: row.run_id, controlId: row.control_id, unresolvedAttempts: row.unresolved_attempts, abandonedAt: row.abandoned_at };
+    : {
+        abandonmentId: row.abandonment_id,
+        runId: row.run_id,
+        ...(row.control_id === null ? {} : { controlId: row.control_id }),
+        unresolvedAttempts: row.unresolved_attempts,
+        lostAttempts: row.lost_attempts,
+        abandonedAt: row.abandoned_at,
+      };
 }
 
 /** Whether a stop (the user's or the time limit's) was ever asked for the run, whatever came of it. */

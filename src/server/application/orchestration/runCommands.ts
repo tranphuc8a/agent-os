@@ -1,3 +1,4 @@
+import { lostOnRestartAttempts } from "./abandonFacts.js";
 import { randomUUID } from "node:crypto";
 import {
   ORCHESTRATION_ERROR_CODES as CODES,
@@ -245,6 +246,13 @@ export function createRunCommands(): Command[] {
         return orchestrationFailure(
           verdict.code === "active_attempt" ? CODES.hasActiveAttempt : CODES.notCancellable,
           `Run ${run.runId}: ${verdict.reason}`,
+          run.runId,
+        );
+      }
+      if (lostOnRestartAttempts(tx.db, run.runId).length > 0) {
+        return orchestrationFailure(
+          CODES.hasUnverifiedProcess,
+          `Run ${run.runId}: an attempt was lost on a restart and nothing proves its process ended; cancelling would release the tasks over it. Retry the node, or abandon the run (workflow.run.abandon)`,
           run.runId,
         );
       }

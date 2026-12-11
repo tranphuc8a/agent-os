@@ -11,6 +11,7 @@ import {
   abandonAvailability,
   abandonableAtMs,
   checkAbandon,
+  decideStopSettlement,
   isUnsettled,
   type AbandonFacts,
 } from "../../../src/server/domain/orchestration/controls.js";
@@ -172,12 +173,27 @@ describe("the dispatch hold", () => {
   });
 });
 
+describe("a stop and an attempt lost on a restart", () => {
+  const closed = { state: "closed" } as never;
+  it("is confirmed only without a lost attempt: a restart's end proves nothing about the process", () => {
+    expect(decideStopSettlement(closed, 0, 0)).toEqual({ kind: "confirm" });
+    expect(decideStopSettlement(closed, 0)).toEqual({ kind: "confirm" });
+    expect(decideStopSettlement(closed, 0, 2)).toEqual({ kind: "unverified_process", lostAttempts: 2 });
+  });
+
+  it("keeps the other verdicts first: an unreadable gate is unverified, a live attempt waits", () => {
+    expect(decideStopSettlement("unknown", 0, 1)).toEqual({ kind: "unverified" });
+    expect(decideStopSettlement(closed, 1, 1)).toEqual({ kind: "wait", liveAttempts: 1 });
+  });
+});
+
 describe("workflow.run.abandon rules", () => {
   const T0 = 1_000_000;
   const facts = (overrides: Partial<AbandonFacts> = {}): AbandonFacts => ({
     runState: "running",
     latest: { operation: "stop", origin: "user", outcome: "unknown", requestedAtMs: T0 },
     liveAttempts: 1,
+    lostAttempts: 0,
     nowMs: T0 + ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS,
     ...overrides,
   });
@@ -214,8 +230,30 @@ describe("workflow.run.abandon rules", () => {
     expect(abandonAvailability(facts({ latest: undefined }))).toMatchObject({ ok: false });
   });
 
-  it("is refused when no attempt is alive: the stop settles by itself, and cancel is the way for a run that has nothing alive", () => {
+  it("is refused when nothing is alive and nothing is lost: the stop settles by itself, and cancel is the way for a run that has nothing alive", () => {
     expect(abandonAvailability(facts({ liveAttempts: 0 }))).toMatchObject({ ok: false, code: ORCHESTRATION_ERROR_CODES.notAbandonable });
+  });
+
+  it("is available for a stop past the wait when an attempt is only lost on a restart (nothing alive), and still waits for the whole wait", () => {
+    expect(abandonAvailability(facts({ liveAttempts: 0, lostAttempts: 1 }))).toEqual({ ok: true });
+    expect(abandonAvailability(facts({ liveAttempts: 0, lostAttempts: 1, nowMs: T0 + ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS - 1 }))).toMatchObject({ ok: false });
+  });
+
+  it("is available at once, without the wait, for a lost attempt when no stop waits and nothing is alive; any other newest control or none", () => {
+    const lost = { liveAttempts: 0, lostAttempts: 1, nowMs: T0 };
+    expect(abandonAvailability(facts({ ...lost, latest: undefined }))).toEqual({ ok: true });
+    for (const operation of ["pause", "resume"] as const) {
+      expect(abandonAvailability(facts({ ...lost, latest: { operation, origin: "user", outcome: "unknown", requestedAtMs: T0 } })), operation).toEqual({ ok: true });
+    }
+    for (const outcome of ["confirmed", "rejected"] as const) {
+      expect(abandonAvailability(facts({ ...lost, latest: { operation: "stop", origin: "user", outcome, requestedAtMs: T0 } })), outcome).toEqual({ ok: true });
+    }
+  });
+
+  it("refuses a live attempt with no stop waiting, even beside a lost one: stop the run first", () => {
+    expect(abandonAvailability(facts({ liveAttempts: 1, lostAttempts: 1, latest: undefined }))).toMatchObject({ ok: false, code: ORCHESTRATION_ERROR_CODES.notAbandonable });
+    expect(abandonAvailability(facts({ liveAttempts: 1, lostAttempts: 0, latest: undefined }))).toMatchObject({ ok: false });
+    expect(abandonAvailability(facts({ liveAttempts: 1, lostAttempts: 1, runState: "completed", latest: undefined }))).toMatchObject({ ok: false });
   });
 
   it("needs BOTH the confirmation and the acknowledgement, checked before anything else", () => {
@@ -227,12 +265,16 @@ describe("workflow.run.abandon rules", () => {
   });
 
   it("tells from when a run can be abandoned, and never for a run that cannot be", () => {
-    const base = { runState: "running" as const, latest: { operation: "stop" as const, origin: "user" as const, outcome: "pending" as const, requestedAtMs: T0 }, liveAttempts: 2 };
+    const base = { runState: "running" as const, latest: { operation: "stop" as const, origin: "user" as const, outcome: "pending" as const, requestedAtMs: T0 }, liveAttempts: 2, lostAttempts: 0 };
     expect(abandonableAtMs(base)).toBe(T0 + ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS);
     expect(abandonableAtMs({ ...base, liveAttempts: 0 })).toBeUndefined();
     expect(abandonableAtMs({ ...base, runState: "cancelled" })).toBeUndefined();
     expect(abandonableAtMs({ ...base, latest: { ...base.latest, outcome: "confirmed" } })).toBeUndefined();
     expect(abandonableAtMs({ ...base, latest: { ...base.latest, operation: "pause" } })).toBeUndefined();
+    expect(abandonableAtMs({ ...base, liveAttempts: 0, lostAttempts: 1 })).toBe(T0 + ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS);
+    expect(abandonableAtMs({ ...base, latest: undefined, liveAttempts: 0, lostAttempts: 1, lostSinceMs: T0 + 5 })).toBe(T0 + 5);
+    expect(abandonableAtMs({ ...base, latest: undefined, liveAttempts: 1, lostAttempts: 1, lostSinceMs: T0 + 5 })).toBeUndefined();
+    expect(abandonableAtMs({ ...base, latest: undefined, liveAttempts: 0, lostAttempts: 0 })).toBeUndefined();
   });
 });
 

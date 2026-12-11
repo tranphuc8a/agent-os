@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
+import { mentionsPath } from "../helpers/fsKit.js";
 import {
   ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS,
   RUN_TIME_LIMIT_MIN_MS,
@@ -308,13 +309,54 @@ describe("the browser cannot decide anything about an abandonment", () => {
     const events = env.h.container.journal.readAfter(0, 5000).filter((event) => event.entityType === "run");
     const abandoned = events.filter((event) => event.eventType === "RunAbandoned");
     expect(abandoned).toHaveLength(1);
-    expect(Object.keys(abandoned[0]?.payload as object).sort()).toEqual(["abandonmentId", "controlId", "processStopUnverified", "runId", "unresolvedAttempts"]);
+    expect(Object.keys(abandoned[0]?.payload as object).sort()).toEqual(["abandonmentId", "controlId", "lostAttempts", "processStopUnverified", "runId", "unresolvedAttempts"]);
     const serialized = JSON.stringify(events);
     expect(serialized).not.toContain("private reason");
-    expect(serialized).not.toContain(env.dir.root);
+    expect(mentionsPath(serialized, env.dir.root)).toBe(false);
     expect(serialized).not.toMatch(/nativePid|pidStartedAt/);
     const view = JSON.stringify(await readRun(env, runId));
-    expect(view).not.toContain(env.dir.root);
+    expect(mentionsPath(view, env.dir.root)).toBe(false);
     expect(view).not.toMatch(/nativePid|pidStartedAt/);
+  });
+});
+
+describe("workflow.run.abandon publishes what a stop's end publishes", () => {
+  it("emits the attempt, node, control and run transitions with their values, after the commit, and the abandonment's own counts and flag", async () => {
+    const { clock, runId } = await stuckStop();
+    await stopOf(env, runId);
+    await quiesce(env);
+    clock.advance(WAIT);
+    const before = env.h.container.journal.latestSeq();
+    expect((await abandonOf(env, runId)).status).toBe(200);
+    const events = env.h.container.journal.readAfter(before, 5000).filter((event) => event.entityType === "run");
+    const payloadOf = (type: string) => events.filter((event) => event.eventType === type).map((event) => event.payload as Record<string, unknown>);
+    expect(payloadOf("RunAbandoned")).toEqual([expect.objectContaining({ runId, unresolvedAttempts: 1, lostAttempts: 0, processStopUnverified: true })]);
+    expect(payloadOf("AttemptStateChanged")).toEqual([expect.objectContaining({ runId, nodeKey: "build", attemptNumber: 1, from: "running", to: "cancelled", reasonCode: "abandoned_unverified" })]);
+    expect(payloadOf("NodeStateChanged").map((payload) => [payload["nodeKey"], payload["from"], payload["to"]])).toEqual([
+      ["build", "running", "cancelled"],
+      ["review", "pending", "cancelled"],
+    ]);
+    expect(payloadOf("RunControlRecorded")).toEqual([expect.objectContaining({ runId, operation: "stop", outcome: "rejected" })]);
+    expect(payloadOf("RunStateChanged")).toEqual([expect.objectContaining({ runId, to: "cancelled", lifecycle: "cancelled", cause: "abandoned_unverified" })]);
+    expect(events.map((event) => event.eventType)[0]).toBe("RunAbandoned");
+  });
+
+  it("leaves a node that had already completed as it was: only the nodes that had not ended are cancelled", async () => {
+    const { clock, runId, sessionId } = await stuckStop();
+    await verifyTaskCriteria(env, env.taskA);
+    env.fake.stopMode = "stopped";
+    await endSession(env, sessionId, "stopped");
+    await until(env, runId, (read) => nodeState(read, "build").state === "completed" && nodeState(read, "review").state === "running", "review runs");
+    env.fake.stopMode = "unknown";
+    await stopOf(env, runId);
+    await quiesce(env);
+    clock.advance(WAIT);
+    expect((await abandonOf(env, runId)).status).toBe(200);
+    const read = await readRun(env, runId);
+    expect(read.nodes.map((node) => [node.key, node.state])).toEqual([
+      ["build", "completed"],
+      ["review", "cancelled"],
+    ]);
+    expect(read.run.status).toBe("cancelled");
   });
 });

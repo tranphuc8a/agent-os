@@ -16,6 +16,7 @@ import {
   type WorkflowVersion,
 } from "../../../shared/contracts/index.js";
 import { abandonableAtMs } from "../../domain/orchestration/controls.js";
+import { abandonBasisOf } from "./abandonFacts.js";
 import { dispatchHoldOf, recoveryOf } from "../../domain/orchestration/recovery.js";
 import { effectiveCause, waitingOnKeys } from "../../domain/orchestration/scheduling.js";
 import { isTerminalRunState } from "../../domain/orchestration/stateMachine.js";
@@ -30,7 +31,6 @@ import {
   findWorkflowVersion,
   lifecycleOf,
   listControls,
-  listLiveAttempts,
   listRetryAuthorizedAttemptIds,
   listRunAttempts,
   listRunNodes,
@@ -246,11 +246,7 @@ export function loadRunDetail(db: Db, runId: string): RunDetail | undefined {
       ...(latest === undefined ? {} : { attempt: { state: latest.state, attemptNumber: latest.attemptNumber, ...(latest.reason === undefined ? {} : { reasonCode: latest.reason }) } }),
     };
   });
-  const abandonableAt = abandonableAtMs({
-    runState: run.status,
-    latest: latestControl === undefined ? undefined : { operation: latestControl.operation, origin: latestControl.origin, outcome: latestControl.outcome, requestedAtMs: Date.parse(latestControl.requestedAt) },
-    liveAttempts: listLiveAttempts(db, runId).length,
-  });
+  const abandonableAt = abandonableAtMs(abandonBasisOf(db, run));
   const recovery = recoveryOf({
     nodes: nodeAttempts,
     hold: isTerminalRunState(run.status) ? undefined : dispatchHoldOf(latestControl, nodeAttempts),

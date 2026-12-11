@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { SESSION_ERROR_CODES } from "../../src/shared/contracts/index.js";
+import { mentionsPath } from "../helpers/fsKit.js";
+import { ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS, SESSION_ERROR_CODES } from "../../src/shared/contracts/index.js";
 import { readGateObservation, type GateObserver } from "../../src/server/application/orchestration/runControlCommands.js";
 import { recoverOnStart } from "../../src/server/application/orchestration/recovery.js";
 import {
+  abandonOf,
   chain,
   endSession,
   sessionIdsOf,
@@ -113,17 +115,40 @@ describe("a restart while an attempt ran (the backend lost its session)", () => 
     expect(rowCount(env, "active_run_attempts")).toBe(0);
   });
 
-  it("the user may cancel such a run (nothing is alive on the run side) and the task claims are released", async () => {
+  it("workflow.run.cancel is refused for such a run (the tasks would be released over a process nobody accounted for): 409 RUN_HAS_UNVERIFIED_PROCESS, nothing written", async () => {
     env = await setupScheduler({ ...PERSISTENT });
     const runId = await runningBuild();
     env = await restartScheduler(env);
     await until(env, runId, (r) => nodeState(r, "build").attempts[0]?.state === "failed", "lost");
+    const before = { history: runStates().length, tasks: rowCount(env, "active_run_tasks"), events: env.h.container.journal.latestSeq() };
     const { command } = await import("./helpers/agentsKit.js");
-    expect((await command(env.h, env.auth, "workflow.run.cancel", { runId })).status).toBe(200);
+    const cancelled = await command(env.h, env.auth, "workflow.run.cancel", { runId });
+    expect(cancelled.status).toBe(409);
+    expect(JSON.stringify(cancelled.body)).toContain("RUN_HAS_UNVERIFIED_PROCESS");
+    expect({ history: runStates().length, tasks: rowCount(env, "active_run_tasks"), events: env.h.container.journal.latestSeq() }).toEqual(before);
+    expect((await readRun(env, runId)).run.status).toBe("waiting");
+  });
+
+  it("the way out is the abandonment, at once (no stop waits, so no wait): the lost attempt stays failed, the run is cancelled with the cause, the tasks are released", async () => {
+    env = await setupScheduler({ ...PERSISTENT });
+    const runId = await runningBuild();
+    env = await restartScheduler(env);
+    const lost = await until(env, runId, (r) => nodeState(r, "build").attempts[0]?.state === "failed", "lost");
+    expect(lost.recovery.abandonableAt).toBeDefined();
+    const refused = await abandonOf(env, runId, { acknowledgeUnverifiedStop: false });
+    expect(refused.status).toBe(422);
+    const res = await abandonOf(env, runId, { reason: "the machine was restarted" });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ ok: true, data: { processStopUnverified: true, abandonedAttempts: [], lostAttempts: [{ nodeKey: "build", attemptNumber: 1 }] } });
     const read = await readRun(env, runId);
     expect(read.run.status).toBe("cancelled");
-    expect(read.recovery).toMatchObject({ dispatchHeld: false, lostOnRestart: [{ nodeKey: "build", attemptNumber: 1 }] });
+    expect(read.history.at(-1)?.cause).toEqual({ kind: "abandoned_unverified" });
+    expect(nodeState(read, "build")).toMatchObject({ state: "cancelled", attempts: [{ state: "failed" }] });
+    expect(read.recovery).toMatchObject({ abandoned: true, processStopUnverified: true, dispatchHeld: false });
     expect(rowCount(env, "active_run_tasks")).toBe(0);
+    expect(env.fake.calls.stop).toEqual([]);
+    const types = env.h.container.journal.readAfter(0, 5000).filter((event) => event.entityType === "run").map((event) => event.eventType);
+    for (const type of ["RunAbandoned", "NodeStateChanged", "RunStateChanged"]) expect(types).toContain(type);
   });
 });
 
@@ -173,35 +198,64 @@ describe("an optional node lost on a restart", () => {
 });
 
 describe("a restart with a control that had no verdict", () => {
-  it("a stop that was pending (the runtime had not answered): the session is gone, so the stop settles from the stored evidence, never asks the runtime, and is flagged as unverified", async () => {
-    env = await setupScheduler(PERSISTENT);
+  const WAIT = ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS;
+  const withClock = () => {
+    let offset = 0;
+    return { now: () => Date.now() + offset, advance: (ms: number) => void (offset += ms) };
+  };
+  const stopAcrossRestart = async (stopMode: "hold" | "unknown") => {
+    const clock = withClock();
+    env = await setupScheduler({ ...PERSISTENT, app: { clock: clock.now }, orchestration: { scheduler: true, clock: clock.now } });
     const runId = await runningBuild();
-    env.fake.holdStop();
-    expect(controlData((await stopOf(env, runId)).body).control.outcome).toBe("pending");
-    env = await restartScheduler(env);
-    const read = await until(env, runId, (r) => r.run.status === "cancelled", "the stop settles after the restart");
-    expect(read.controls[0]).toMatchObject({ operation: "stop", outcome: "confirmed", gateState: "closed" });
-    expect(read.history.at(-1)?.cause).toEqual({ kind: "stopped_by_user" });
-    expect(nodeState(read, "build").attempts[0]?.state).toBe("failed");
-    expect(env.fake.calls.stop).toEqual([]);
-    expect(env.fake.calls.start).toEqual([]);
-    expect(read.recovery).toMatchObject({ processStopUnverified: true, abandoned: false, dispatchHeld: false });
-    expect(read.recovery.reasons.map((reason) => reason.code)).toEqual(["session_lost_on_restart", "stop_unverified"]);
-    expect(rowCount(env, "active_run_tasks")).toBe(0);
-  });
-
-  it("a stop that was unknown behaves the same after the restart", async () => {
-    env = await setupScheduler(PERSISTENT);
-    const runId = await runningBuild();
-    env.fake.stopMode = "unknown";
+    if (stopMode === "hold") env.fake.holdStop();
+    else env.fake.stopMode = "unknown";
     await stopOf(env, runId);
+    if (stopMode === "unknown") await quiesce(env);
+    env = await restartScheduler(env, { app: { clock: clock.now }, orchestration: { clock: clock.now } });
+    const read = await until(env, runId, (r) => nodeState(r, "build").attempts[0]?.state === "failed", "the attempt is lost");
     await quiesce(env);
-    expect((await readRun(env, runId)).controls[0]?.outcome).toBe("unknown");
-    env = await restartScheduler(env);
-    const read = await until(env, runId, (r) => r.run.status === "cancelled", "settled");
-    expect(read.controls).toHaveLength(1);
-    expect(read.controls[0]?.outcome).toBe("confirmed");
-    expect(read.recovery.processStopUnverified).toBe(true);
+    return { clock, runId, read };
+  };
+
+  for (const stopMode of ["hold", "unknown"] as const) {
+    it(`a stop that was ${stopMode === "hold" ? "pending (the runtime had not answered)" : "unknown"} stays unknown after the restart: a restart's end proves nothing about the process, so the run is not ended and the tasks are not released`, async () => {
+      const { runId } = await stopAcrossRestart(stopMode);
+      const read = await readRun(env, runId);
+      expect(read.run.status).not.toBe("cancelled");
+      expect(read.controls).toHaveLength(1);
+      expect(read.controls[0]).toMatchObject({ operation: "stop", outcome: "unknown" });
+      const outcome = env.h.container.db.prepare("SELECT outcome, evidence_json FROM run_control_outcomes ORDER BY step DESC LIMIT 1").get() as { outcome: string; evidence_json: string };
+      expect(outcome.outcome).toBe("unknown");
+      expect((JSON.parse(outcome.evidence_json) as { status: string }[]).map((item) => item.status)).toEqual(["unknown"]);
+      expect(runStates()).not.toContain("cancelled");
+      expect(rowCount(env, "active_run_tasks")).toBe(2);
+      expect(env.fake.calls.stop).toEqual([]);
+      expect(env.fake.calls.start).toEqual([]);
+      expect(read.recovery).toMatchObject({ processStopUnverified: true, abandoned: false, dispatchHeld: true });
+      expect(read.recovery.reasons.map((reason) => reason.code)).toEqual(["session_lost_on_restart", "control_unsettled", "stop_unverified"]);
+    });
+  }
+
+  it("the user is not stuck: cancel is refused, abandon is refused until the stop has waited, then it closes the run and rejects the stop", async () => {
+    const { clock, runId } = await stopAcrossRestart("hold");
+    const { command } = await import("./helpers/agentsKit.js");
+    const cancel = await command(env.h, env.auth, "workflow.run.cancel", { runId });
+    expect(cancel.status).toBe(409);
+    expect(JSON.stringify(cancel.body)).toContain("RUN_HAS_UNVERIFIED_PROCESS");
+    const early = await abandonOf(env, runId);
+    expect(early.status).toBe(409);
+    expect(JSON.stringify(early.body)).toContain("RUN_NOT_ABANDONABLE");
+    expect((await readRun(env, runId)).recovery.abandonableAt).toBeDefined();
+    clock.advance(WAIT);
+    const res = await abandonOf(env, runId);
+    expect(res.status).toBe(200);
+    const read = await readRun(env, runId);
+    expect(read.run.status).toBe("cancelled");
+    expect(read.history.at(-1)?.cause).toEqual({ kind: "abandoned_unverified" });
+    expect(read.controls[0]).toMatchObject({ operation: "stop", outcome: "rejected" });
+    expect(nodeState(read, "build").attempts[0]?.state).toBe("failed");
+    expect(read.recovery).toMatchObject({ abandoned: true, processStopUnverified: true });
+    expect(rowCount(env, "active_run_tasks")).toBe(0);
   });
 
   it("a pause that could not be verified before the restart is reconciled from the gate once it can be read", async () => {
@@ -314,7 +368,7 @@ describe("recoverOnStart", () => {
     expect(events).toHaveLength(1);
     expect(Object.keys(events[0]?.payload as object).sort()).toEqual(["attemptsLostOnRestart", "attemptsSettled", "runId"]);
     const serialized = JSON.stringify(env.h.container.journal.readAfter(0, 5000).filter((event) => event.entityType === "run"));
-    expect(serialized).not.toContain(env.dir.root);
+    expect(mentionsPath(serialized, env.dir.root)).toBe(false);
     expect(serialized).not.toMatch(/nativePid|pidStartedAt/);
   });
 

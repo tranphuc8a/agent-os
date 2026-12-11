@@ -186,6 +186,8 @@ export const ORCHESTRATION_ERROR_CODES = {
   instructionNotAccepted: "NODE_INSTRUCTION_NOT_ACCEPTED",
   capabilityUnverified: "CAPABILITY_UNVERIFIED",
   notAbandonable: "RUN_NOT_ABANDONABLE",
+  /** `workflow.run.cancel` of a run with an attempt lost on a restart: its process may still run, only `abandon` closes it. */
+  hasUnverifiedProcess: "RUN_HAS_UNVERIFIED_PROCESS",
 } as const;
 export type OrchestrationErrorCode = (typeof ORCHESTRATION_ERROR_CODES)[keyof typeof ORCHESTRATION_ERROR_CODES];
 
@@ -394,7 +396,8 @@ export const stopRunInputSchema = z.strictObject({ runId: runIdSchema, confirmed
 export type StopRunInput = z.infer<typeof stopRunInputSchema>;
 
 /**
- * `workflow.run.abandon`: the way out of a stop that never got proof that the process ended. The user must say twice
+ * `workflow.run.abandon`: the way out of a run whose process nothing proves ended: a stop that never got proof, or an
+ * attempt lost on a restart. The user must say twice
  * that they understand: `confirmed` and `acknowledgeUnverifiedStop`, both literally `true`. Only the run and an optional
  * reason come from the browser; the evidence, the states and the time are the server's.
  */
@@ -851,8 +854,9 @@ export const runRecoverySchema = z.object({
   /** Nothing proves that the process of the run's work stopped: abandoned, or stopped after the process was lost. */
   processStopUnverified: z.boolean(),
   /**
-   * When `workflow.run.abandon` becomes available: a stop has no verdict and an attempt is still alive, and the wait the
-   * server enforces ends at this time. Absent when the run cannot be abandoned (the server decides at the command).
+   * When `workflow.run.abandon` becomes available: a stop has no verdict and an attempt is alive or lost on a restart (the
+   * wait the server enforces ends at this time), or an attempt is lost on a restart and no stop is waiting (available since
+   * it was lost). Absent when the run cannot be abandoned (the server decides at the command).
    */
   abandonableAt: z.iso.datetime().optional(),
 });
@@ -880,6 +884,8 @@ export const abandonOutcomeSchema = z.object({
   run: runSchema,
   abandonmentId: z.uuid(),
   abandonedAttempts: z.array(z.object({ nodeKey: nodeKeySchema, attemptId: z.uuid(), attemptNumber: z.number().int().min(1) })),
+  /** Attempts lost on a restart that the abandonment closed with the run (they stay `failed`: nothing proved their end). */
+  lostAttempts: z.array(z.object({ nodeKey: nodeKeySchema, attemptNumber: z.number().int().min(1) })),
   processStopUnverified: z.literal(true),
   abandonedAt: z.iso.datetime(),
   evidence: z.array(evidenceRefSchema).min(1),

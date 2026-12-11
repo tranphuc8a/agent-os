@@ -21,6 +21,7 @@ import {
 } from "../../infrastructure/sqlite/orchestrationRepository.js";
 import { withTransaction, type Tx, type UnitOfWorkDeps } from "../unitOfWork.js";
 import { announceRunEvent, ownerEvidence, type OrchestrationContext } from "./orchestrationSupport.js";
+import { lostOnRestartAttempts } from "./abandonFacts.js";
 import type { GateObserver } from "./runControlCommands.js";
 
 function observeSafely(observe: GateObserver, db: Db, runId: string): GateObservation {
@@ -112,8 +113,8 @@ function markUnknown(tx: Tx, ctx: OrchestrationContext, control: StoredControl, 
 
 /**
  * Takes one unsettled `stop` as far as the evidence goes. The dispatch gate is closed first (evidence: the gate row);
- * the control is `confirmed`, and the run ended, ONLY when the gate is observed closed and no attempt of the run is
- * alive, i.e. every session was recorded as ended by its own owner. Until then the control stays `pending` (sessions
+ * the control is `confirmed`, and the run ended, ONLY when the gate is observed closed, no attempt of the run is alive
+ * and none was lost on a restart (an end that is only the backend's restart proves nothing about the process). Until then the control stays `pending` (sessions
  * are being stopped) or `unknown` (something could not be verified) and the run keeps its state.
  */
 export function settleStopControl(tx: Tx, ctx: OrchestrationContext, controlId: string, observe: GateObserver): StoredControl | undefined {
@@ -138,9 +139,13 @@ export function settleStopControl(tx: Tx, ctx: OrchestrationContext, controlId: 
     });
     observed = observeSafely(observe, tx.db, run.runId);
   }
-  const settlement = decideStopSettlement(observed, countActiveAttempts(tx.db, run.runId));
+  const settlement = decideStopSettlement(observed, countActiveAttempts(tx.db, run.runId), lostOnRestartAttempts(tx.db, run.runId).length);
   if (settlement.kind === "unverified") {
     markUnknown(tx, ctx, control, "the dispatch gate could not be verified closed");
+    return findControl(tx.db, controlId);
+  }
+  if (settlement.kind === "unverified_process") {
+    markUnknown(tx, ctx, control, "an attempt of the run was lost on a restart: nothing proves its process stopped");
     return findControl(tx.db, controlId);
   }
   if (settlement.kind === "wait") return control;
