@@ -1785,6 +1785,7 @@ WHEN NOT EXISTS (SELECT 1 FROM events WHERE event_id = NEW.event_id)
       OR (SELECT c.operation FROM run_controls c WHERE c.control_id = NEW.control_id) IS NOT 'stop'
       OR COALESCE((SELECT o.outcome FROM run_control_outcomes o WHERE o.control_id = NEW.control_id ORDER BY o.step DESC LIMIT 1), 'none')
          NOT IN ('pending', 'unknown')
+      OR julianday((SELECT c.requested_at FROM run_controls c WHERE c.control_id = NEW.control_id)) IS NULL
       OR (julianday(NEW.abandoned_at) - julianday((SELECT c.requested_at FROM run_controls c WHERE c.control_id = NEW.control_id))) * 86400000.0 < 120000 - 1
     )
   )

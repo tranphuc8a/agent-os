@@ -240,6 +240,13 @@ describe("run_abandonments for an attempt lost on a restart (no stop justifies i
     expect(() => insert({ abandonedAt: "2026-12-06T09:00:01.000Z" })).not.toThrow();
   });
 
+  it("refuses a stop whose own request time is not a date: the wait cannot be measured, so it is not met", async () => {
+    const base = await stuck({ operation: "stop" });
+    dbOf(base.env).exec("DROP TRIGGER run_controls_no_update");
+    dbOf(base.env).prepare("UPDATE run_controls SET requested_at = '2026-13-45T25:61:61Z' WHERE control_id = ?").run(base.controlId);
+    expect(() => base.abandon()).toThrow(/newest stop/);
+  });
+
   it("counts only the LATEST attempt of a node: a lost attempt that was retried is no longer lost", async () => {
     const base = await lostAttempt();
     // a newer attempt of the same node supersedes the lost one
