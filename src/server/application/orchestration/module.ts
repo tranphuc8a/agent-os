@@ -50,8 +50,12 @@ export function createOrchestrationModule(
   if (options.scheduler !== false) {
     // Before the scheduler can dispatch anything: follow what the restart left (never dispatch, never retry).
     recovery = recoverOnStart({ uow, ports, clock, observeGate, ...(options.onError === undefined ? {} : { onError: options.onError }) });
-    scheduler.attach();
-    scheduler.wake();
+    // An incomplete pass (a list that belongs to no run could not be read) leaves the scheduler off: nothing is
+    // dispatched until the next start, and the backend still starts so the user can read and decide.
+    if (recovery.complete) {
+      scheduler.attach();
+      scheduler.wake();
+    }
   }
   return {
     scheduler,

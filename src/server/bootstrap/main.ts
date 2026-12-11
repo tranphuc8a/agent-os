@@ -49,6 +49,9 @@ app.log.info(container.projectRevalidation, "project workspaces revalidated");
 app.log.info({ runtimesNeedingReprobe: container.runtimesNeedingReprobe }, "runtimes are checked only on request");
 app.log.info({ sessionsFailedAfterRestart: container.sessions.recoveredSessions }, "unsettled sessions settled");
 app.log.info({ ...container.orchestration.recovery }, "orchestration recovery after start");
+if (container.orchestration.recovery?.complete === false) {
+  app.log.error("orchestration recovery could not read the stored runs: the scheduler stays off (nothing is dispatched) until the next start");
+}
 
 let closing = false;
 function shutdown(): void {

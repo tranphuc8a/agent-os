@@ -23,6 +23,10 @@ export type RecoverySummary = {
   attemptsLostOnRestart: number;
   /** Runs that dispatch nothing new on their own after this recovery (an unsettled control, or a node lost on a restart). */
   runsHeld: number;
+  /** Runs whose recovery failed (an unreadable snapshot, a failing port): reported through `onError`, the others went on. */
+  runsFailed: number;
+  /** false when a list that belongs to no run could not be read: the pass is incomplete and the scheduler must not dispatch. */
+  complete: boolean;
 };
 
 export type RecoveryOptions = {
@@ -50,36 +54,52 @@ export type RecoveryOptions = {
  */
 export function recoverOnStart(options: RecoveryOptions): RecoverySummary {
   const { uow, ports, clock } = options;
-  const summary: RecoverySummary = { runsExamined: 0, controlsReconciled: 0, attemptsSettled: 0, attemptsLostOnRestart: 0, runsHeld: 0 };
-  const fail = (error: unknown, runId?: string): void => options.onError?.(error, runId === undefined ? undefined : { runId });
-
-  for (const runId of listActiveRunIds(uow.db)) {
-    summary.runsExamined += 1;
-    const live = new Set(listLiveAttempts(uow.db, runId).map((attempt) => attempt.attemptId));
+  const summary: RecoverySummary = {
+    runsExamined: 0,
+    controlsReconciled: 0,
+    attemptsSettled: 0,
+    attemptsLostOnRestart: 0,
+    runsHeld: 0,
+    runsFailed: 0,
+    complete: true,
+  };
+  const fail = (error: unknown, runId?: string): void => {
     try {
-      for (let step = 0; step < MAX_STEPS_PER_RUN_PASS; step += 1) {
-        if (runSchedulerStep(uow, ports, runId, new Set(), clock, "recovery").kind !== "progressed") break;
-      }
+      options.onError?.(error, runId === undefined ? undefined : { runId });
+    } catch {
+      // a logger that throws must not stop the recovery of the other runs
+    }
+  };
+  /** One run's failure is counted and reported; it never stops the pass or the start of the backend. */
+  const failedRuns = new Set<string>();
+  const isolated = (runId: string, work: () => void): void => {
+    try {
+      work();
     } catch (error) {
+      failedRuns.add(runId);
+      summary.runsFailed = failedRuns.size;
       fail(error, runId);
-      continue;
     }
-    const after = listRunAttempts(uow.db, runId).filter((attempt) => live.has(attempt.attemptId) && attempt.state !== "pending" && attempt.state !== "running");
-    const lost = after.filter((attempt) => isLostOnRestart({ state: attempt.state, reasonCode: attempt.reason })).length;
-    summary.attemptsSettled += after.length;
-    summary.attemptsLostOnRestart += lost;
-    if (after.length > 0) {
-      withTransaction(uow, (tx) => {
-        const at = new Date(clock()).toISOString();
-        announceRunEvent(tx, { now: () => at, correlationId: randomUUID() }, runId, EVENTS.runRecoveryObserved, {
-          runId,
-          attemptsSettled: after.length,
-          attemptsLostOnRestart: lost,
-        });
-      });
+  };
+  /** A failure that belongs to no run (the lists themselves): the pass is incomplete, so the caller keeps dispatch off. */
+  const global = <T>(read: () => T): T | undefined => {
+    try {
+      return read();
+    } catch (error) {
+      summary.complete = false;
+      fail(error);
+      return undefined;
     }
+  };
+
+  const runIds = global(() => listActiveRunIds(uow.db));
+  if (runIds === undefined) return summary;
+  for (const runId of runIds) {
+    summary.runsExamined += 1;
+    isolated(runId, () => recoverRun(options, runId, summary));
   }
-  const before = listUnsettledControls(uow.db);
+  const before = global(() => listUnsettledControls(uow.db));
+  if (before === undefined) return summary;
   for (const control of before) {
     try {
       reconcileControls(uow, options.observeGate, clock, [control.controlId]);
@@ -87,9 +107,34 @@ export function recoverOnStart(options: RecoveryOptions): RecoverySummary {
       fail(error, control.runId);
     }
   }
-  summary.controlsReconciled = before.length - listUnsettledControls(uow.db).length;
-  for (const runId of listActiveRunIds(uow.db)) {
-    if (loadRunFacts(uow.db, ports, runId)?.facts.hold !== undefined) summary.runsHeld += 1;
+  const after = global(() => listUnsettledControls(uow.db));
+  summary.controlsReconciled = after === undefined ? 0 : Math.max(0, before.length - after.length);
+  for (const runId of runIds) {
+    isolated(runId, () => {
+      if (loadRunFacts(uow.db, ports, runId)?.facts.hold !== undefined) summary.runsHeld += 1;
+    });
   }
   return summary;
+}
+
+/** The scheduler's own steps for one run, with the dispatch hold `recovery` (they follow evidence and never dispatch). */
+function recoverRun(options: RecoveryOptions, runId: string, summary: RecoverySummary): void {
+  const { uow, ports, clock } = options;
+  const live = new Set(listLiveAttempts(uow.db, runId).map((attempt) => attempt.attemptId));
+  for (let step = 0; step < MAX_STEPS_PER_RUN_PASS; step += 1) {
+    if (runSchedulerStep(uow, ports, runId, new Set(), clock, "recovery").kind !== "progressed") break;
+  }
+  const settled = listRunAttempts(uow.db, runId).filter((attempt) => live.has(attempt.attemptId) && attempt.state !== "pending" && attempt.state !== "running");
+  const lost = settled.filter((attempt) => isLostOnRestart({ state: attempt.state, reasonCode: attempt.reason })).length;
+  summary.attemptsSettled += settled.length;
+  summary.attemptsLostOnRestart += lost;
+  if (settled.length === 0) return;
+  withTransaction(uow, (tx) => {
+    const at = new Date(clock()).toISOString();
+    announceRunEvent(tx, { now: () => at, correlationId: randomUUID() }, runId, EVENTS.runRecoveryObserved, {
+      runId,
+      attemptsSettled: settled.length,
+      attemptsLostOnRestart: lost,
+    });
+  });
 }

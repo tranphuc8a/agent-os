@@ -167,6 +167,7 @@ describe("a restart with a control that had no verdict", () => {
     expect(read.controls[0]).toMatchObject({ operation: "pause", outcome: "confirmed", gateState: "closed" });
     expect(read.gate.state).toBe("closed");
     expect(env.fake.calls.start).toEqual([]);
+    expect(env.h.container.orchestration.recovery).toMatchObject({ controlsReconciled: 1, runsFailed: 0, complete: true });
   });
 
   it("while a control still has no verdict after the restart nothing new is dispatched, even for a node that is ready and a gate that is open", async () => {
@@ -212,6 +213,35 @@ describe("a restart of a run that had nothing in flight", () => {
 });
 
 describe("recoverOnStart", () => {
+  it("settles every attempt lost on the restart, not only the first one it meets", async () => {
+    env = await setupScheduler({ ...PERSISTENT, extraTasks: 0 });
+    const run = await launch(env, { nodes: [nodeOf("a", env.taskA, env.agentA), nodeOf("b", env.taskB, env.agentB)], edges: [] }, { concurrencyLimit: 2 });
+    const runId = run.run.runId;
+    await until(env, runId, (r) => nodeState(r, "a").state === "running" && nodeState(r, "b").state === "running", "both run");
+    env = await restartScheduler(env, { orchestration: { scheduler: false } });
+    const summary = recoverOnStart({ uow: { db: env.h.container.db, journal: env.h.container.journal, bus: env.h.container.bus }, ports: portsOf(env), clock: Date.now, observeGate: readGateObservation });
+    expect(summary).toMatchObject({ runsExamined: 1, attemptsSettled: 2, attemptsLostOnRestart: 2, runsHeld: 1 });
+    const read = await readRun(env, runId);
+    expect(read.nodes.map((node) => node.attempts[0]?.state)).toEqual(["failed", "failed"]);
+  });
+
+  it("never dispatches, even when the runtime is ready: the hold is the recovery's own, not a side effect of the runtime check", async () => {
+    env = await setupScheduler({ ...PERSISTENT, orchestration: { scheduler: false } });
+    const run = await launch(env, chain(env), { concurrencyLimit: 1 });
+    env = await restartScheduler(env, { orchestration: { scheduler: false } });
+    markRuntimeReady(env);
+    const summary = recoverOnStart({ uow: { db: env.h.container.db, journal: env.h.container.journal, bus: env.h.container.bus }, ports: portsOf(env), clock: Date.now, observeGate: readGateObservation });
+    expect(summary).toMatchObject({ runsExamined: 1, runsFailed: 0 });
+    expect(env.fake.calls.start).toEqual([]);
+    expect(rowCount(env, "node_attempts")).toBe(0);
+    expect(nodeState(await readRun(env, run.run.runId), "build").state).toBe("pending");
+    const scheduler = env.h.container.orchestration.scheduler;
+    scheduler.attach();
+    scheduler.wake();
+    await until(env, run.run.runId, (r) => nodeState(r, "build").state === "running", "the scheduler itself does dispatch afterwards");
+    expect(env.fake.calls.start).toHaveLength(1);
+  });
+
   it("is idempotent: a second call settles nothing and writes nothing", async () => {
     env = await setupScheduler({ ...PERSISTENT });
     await runningBuild();
