@@ -137,6 +137,10 @@ describe("the confirmed time limit of a run (WO-011)", () => {
       ["stop", "confirmed"],
       ["pause", "rejected"],
     ]);
+    const reasons = env.h.container.db
+      .prepare("SELECT o.reason FROM run_control_outcomes o JOIN run_controls c ON c.control_id = o.control_id WHERE c.operation = 'pause' AND o.outcome = 'rejected'")
+      .all();
+    expect(reasons).toEqual([{ reason: "superseded by the time limit of the run" }]);
   });
 
   it("a paused run expires too", async () => {
