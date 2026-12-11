@@ -82,7 +82,7 @@ type Policy = {
 
 const S = "src/server";
 const CONTRACTS = "src/shared/contracts/index";
-const READ_ONLY_REPOSITORIES = new Set(["agentRepository", "taskRepository", "projectRepository", "runtimeRepository"].map((name) => `${S}/infrastructure/sqlite/${name}`));
+const READ_ONLY_REPOSITORIES = new Set(["agentRepository", "taskRepository", "projectRepository", "runtimeRepository", "sessionRepository"].map((name) => `${S}/infrastructure/sqlite/${name}`));
 const READ_ONLY_FUNCTION = /^(find|get|list|latest)[A-Z]/;
 const set = (...values: string[]): ReadonlySet<string> => new Set(values);
 
@@ -105,6 +105,7 @@ const POLICIES: Record<Layer, Policy> = {
       `${S}/application/tasks/taskViews`, // MOD-04's own evaluation of a dependency (read)
       `${S}/application/collaboration/ports`, // the RunLookupPort type
       `${S}/application/permissions/ports`, // the RunPolicyPort type
+      `${S}/domain/sessions/lifecycle`, // MOD-05's own rule for a session that may still have a process (read)
       `${S}/infrastructure/sqlite/orchestrationRepository`,
       ...READ_ONLY_REPOSITORIES,
     ),
@@ -336,9 +337,9 @@ describe("the checkers find every rewrite of what they forbid", () => {
     "a write function of another repository": ['import { insertTask } from "../../infrastructure/sqlite/taskRepository.js";'],
     "a save function of another repository": ['import { saveAgent } from "../../infrastructure/sqlite/agentRepository.js";'],
     "a namespace import of another repository": ['import * as tasks from "../../infrastructure/sqlite/taskRepository.js";'],
-    "a re-export of another repository": ['export * from "../../infrastructure/sqlite/sessionRepository.js";'],
+    "a re-export of another repository": ['export * from "../../infrastructure/sqlite/collaborationRepository.js";'],
     "a default import of another repository": ['import repo from "../../infrastructure/sqlite/projectRepository";'],
-    "a repository that is not on the list": ['import { findSession } from "../../infrastructure/sqlite/sessionRepository.js";'],
+    "a repository that is not on the list": ['import { findMessage } from "../../infrastructure/sqlite/collaborationRepository.js";'],
     "the task domain": ['import { x } from "../../domain/tasks/taskRules.js";'],
     "another file of the permission domain": ['import { x } from "../permissions/policy.js";'],
     "the application layer from the domain": ['import { x } from "../../application/commands.js";', "domain"],

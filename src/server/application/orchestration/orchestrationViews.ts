@@ -16,7 +16,7 @@ import {
   type WorkflowVersion,
 } from "../../../shared/contracts/index.js";
 import { abandonableAtMs } from "../../domain/orchestration/controls.js";
-import { abandonBasisOf } from "./abandonFacts.js";
+import { abandonBasisOf, tasksWithUnverifiedProcess } from "./abandonFacts.js";
 import { dispatchHoldOf, recoveryOf } from "../../domain/orchestration/recovery.js";
 import { effectiveCause, waitingOnKeys } from "../../domain/orchestration/scheduling.js";
 import { isTerminalRunState } from "../../domain/orchestration/stateMachine.js";
@@ -247,7 +247,9 @@ export function loadRunDetail(db: Db, runId: string): RunDetail | undefined {
     };
   });
   const abandonableAt = abandonableAtMs(abandonBasisOf(db, run));
+  const earlier = isTerminalRunState(run.status) ? new Map<string, string>() : tasksWithUnverifiedProcess(db, storedNodes.map((node) => node.taskId), { excludeRunId: runId });
   const recovery = recoveryOf({
+    earlierProcessUnverified: storedNodes.filter((node) => earlier.has(node.taskId)).map((node) => node.nodeKey),
     nodes: nodeAttempts,
     hold: isTerminalRunState(run.status) ? undefined : dispatchHoldOf(latestControl, nodeAttempts),
     abandoned: findAbandonment(db, runId) !== undefined,

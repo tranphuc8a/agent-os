@@ -78,6 +78,12 @@ export const ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS = 60_000;
  * automatic tries have had every chance before the user is asked to take the responsibility.
  */
 export const ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS = 2 * ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS;
+/**
+ * After an abandonment the scheduler keeps asking the sessions the abandoned attempts ran in to stop (best effort, nothing
+ * is recorded on the run): this many tries that were not confirmed, per session and per process, then it stops asking.
+ * A start that had not concluded is waited for, not counted.
+ */
+export const ORCHESTRATION_ABANDONED_STOP_MAX_TRIES = 5;
 /** Attempt `reason` of an attempt the user abandoned: the attempt is `cancelled` but nothing proved its process ended. */
 export const ABANDONED_UNVERIFIED_REASON = "abandoned_unverified";
 /** Controls shown inline in a run's detail (newest first); `GET /api/runs/:id/controls` pages through all of them. */
@@ -461,6 +467,8 @@ export const PLAN_RISK_CODES = [
   "node_blocked_by_prerequisite",
   "node_waits_for_prerequisite",
   "runtime_not_ready",
+  /** An earlier run of the task was abandoned and a process of it was never proven stopped (a risk, never a blocker). */
+  "task_process_unverified",
 ] as const;
 export const planRiskCodeSchema = z.enum(PLAN_RISK_CODES);
 
@@ -839,7 +847,13 @@ export type RunActiveWork = z.infer<typeof runActiveWorkSchema>;
  * Why a run needs the user's attention after a restart or a stop that was never proven: stable codes with a text label
  * each (the interface shows the label, never a pid, a path or output).
  */
-export const RUN_RECOVERY_REASONS = ["session_lost_on_restart", "control_unsettled", "stop_unverified", "abandoned_unverified"] as const;
+export const RUN_RECOVERY_REASONS = [
+  "session_lost_on_restart",
+  "control_unsettled",
+  "stop_unverified",
+  "abandoned_unverified",
+  "earlier_process_unverified",
+] as const;
 export const runRecoveryReasonSchema = z.enum(RUN_RECOVERY_REASONS);
 export type RunRecoveryReason = z.infer<typeof runRecoveryReasonSchema>;
 
@@ -851,6 +865,8 @@ export const runRecoverySchema = z.object({
   dispatchHeld: z.boolean(),
   /** The user closed the run knowing nothing proved its process stopped (`workflow.run.abandon`). */
   abandoned: z.boolean(),
+  /** Nodes whose task had an earlier run abandoned with a process never proven stopped: that process may still touch the task's work. */
+  earlierProcessUnverified: z.array(nodeKeySchema),
   /** Nothing proves that the process of the run's work stopped: abandoned, or stopped after the process was lost. */
   processStopUnverified: z.boolean(),
   /**

@@ -38,6 +38,7 @@ const LABELS: Readonly<Record<RunRecoveryReason, string>> = {
   control_unsettled: "Một điều khiển của run (tạm dừng, tiếp tục hoặc dừng) chưa có kết quả được xác minh; hệ thống không giao việc mới",
   stop_unverified: "Run đã dừng nhưng chưa có bằng chứng rằng tiến trình đã dừng",
   abandoned_unverified: "Người dùng đã xác nhận bỏ qua; chưa xác minh tiến trình đã dừng",
+  earlier_process_unverified: "Một run trước đây của task này đã bị bỏ qua mà chưa xác minh tiến trình đã dừng; tiến trình đó có thể vẫn đang chạy trên cùng công việc",
 };
 
 export type RecoveryFacts = {
@@ -48,6 +49,8 @@ export type RecoveryFacts = {
   abandoned: boolean;
   /** The run has a stop control of any outcome (asked, or time limit). */
   hasStop: boolean;
+  /** Keys of the nodes whose task had an earlier run abandoned with a process never proven stopped. */
+  earlierProcessUnverified?: readonly string[];
   /** When the abandonment becomes available (see `abandonableAtMs`); absent when it cannot be. */
   abandonableAt?: string | undefined;
 };
@@ -67,11 +70,14 @@ export function recoveryOf(facts: RecoveryFacts): RunRecovery {
   if (facts.hold === "control_unsettled") codes.push("control_unsettled");
   if (processStopUnverified && !facts.abandoned) codes.push("stop_unverified");
   if (facts.abandoned) codes.push("abandoned_unverified");
+  const earlier = facts.earlierProcessUnverified ?? [];
+  if (earlier.length > 0) codes.push("earlier_process_unverified");
   return {
     reasons: codes.map((code) => ({ code, label: LABELS[code] })),
     lostOnRestart: lost,
     dispatchHeld: facts.hold !== undefined,
     abandoned: facts.abandoned,
+    earlierProcessUnverified: [...earlier],
     processStopUnverified,
     ...(facts.abandonableAt === undefined ? {} : { abandonableAt: facts.abandonableAt }),
   };

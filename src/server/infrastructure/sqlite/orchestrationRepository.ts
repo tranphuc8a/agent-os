@@ -1117,6 +1117,37 @@ export function findAbandonment(db: Db, runId: string): StoredAbandonment | unde
       };
 }
 
+/**
+ * The attempts the user abandoned and the session each ran in: the sessions that may still be alive, because the
+ * abandonment touched none of them. Whether one still lives is MOD-05's to say.
+ */
+export function listAbandonedAttemptSessions(db: Db): { attemptId: string; sessionId: string; runId: string }[] {
+  return (
+    db
+      .prepare(
+        `SELECT a.attempt_id, a.session_id, n.run_id FROM run_abandonments b
+           JOIN run_nodes n ON n.run_id = b.run_id
+           JOIN node_attempts a ON a.node_id = n.node_id
+          WHERE EXISTS (SELECT 1 FROM node_attempt_state_history h WHERE h.attempt_id = a.attempt_id AND h.reason = 'abandoned_unverified')
+          ORDER BY a.seq`,
+      )
+      .all() as { attempt_id: string; session_id: string; run_id: string }[]
+  ).map((row) => ({ attemptId: row.attempt_id, sessionId: row.session_id, runId: row.run_id }));
+}
+
+/** The runs of which the user recorded an abandonment and that held one of these tasks, oldest first. */
+export function listAbandonedRunIdsOfTasks(db: Db, taskIds: readonly string[]): string[] {
+  if (taskIds.length === 0) return [];
+  const marks = taskIds.map(() => "?").join(", ");
+  return (
+    db
+      .prepare(
+        `SELECT DISTINCT b.run_id, b.seq FROM run_abandonments b JOIN run_nodes n ON n.run_id = b.run_id WHERE n.task_id IN (${marks}) ORDER BY b.seq`,
+      )
+      .all(...taskIds) as { run_id: string }[]
+  ).map((row) => row.run_id);
+}
+
 /** Whether a stop (the user's or the time limit's) was ever asked for the run, whatever came of it. */
 export function hasStopControl(db: Db, runId: string): boolean {
   return db.prepare("SELECT 1 AS found FROM run_controls WHERE run_id = ? AND operation = 'stop' LIMIT 1").get(runId) !== undefined;

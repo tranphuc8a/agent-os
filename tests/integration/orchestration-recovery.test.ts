@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { mentionsPath } from "../helpers/fsKit.js";
+import { createWorkflow, planRequestOf, previewOf } from "./helpers/orchestrationKit.js";
 import { ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS, SESSION_ERROR_CODES } from "../../src/shared/contracts/index.js";
 import { readGateObservation, type GateObserver } from "../../src/server/application/orchestration/runControlCommands.js";
 import { recoverOnStart } from "../../src/server/application/orchestration/recovery.js";
@@ -149,6 +150,20 @@ describe("a restart while an attempt ran (the backend lost its session)", () => 
     expect(env.fake.calls.stop).toEqual([]);
     const types = env.h.container.journal.readAfter(0, 5000).filter((event) => event.entityType === "run").map((event) => event.eventType);
     for (const type of ["RunAbandoned", "NodeStateChanged", "RunStateChanged"]) expect(types).toContain(type);
+  });
+});
+
+describe("a task whose run was abandoned after its attempt was lost on a restart", () => {
+  it("carries the risk into the plan of a later run for good (nothing can prove that process stopped), without blocking it", async () => {
+    env = await setupScheduler({ ...PERSISTENT });
+    const runId = await runningBuild();
+    env = await restartScheduler(env);
+    await until(env, runId, (r) => nodeState(r, "build").attempts[0]?.state === "failed", "lost");
+    expect((await abandonOf(env, runId)).status).toBe(200);
+    const detail = await createWorkflow(env, chain(env));
+    const preview = await previewOf(env, planRequestOf(env, detail, { agentIds: [env.agentA, env.agentB], concurrencyLimit: 1 }));
+    expect(preview.blockers.map((blocker) => blocker.code)).not.toContain("task_in_active_run");
+    expect(preview.risks.filter((risk) => risk.code === "task_process_unverified").map((risk) => risk.nodeKey)).toEqual(["build"]);
   });
 });
 

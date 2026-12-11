@@ -283,7 +283,7 @@ describe("the recovery view of a run", () => {
   const base = { nodes: [], hold: undefined, abandoned: false, hasStop: false };
 
   it("is empty for a run that needs nothing", () => {
-    expect(recoveryOf(base)).toEqual({ reasons: [], lostOnRestart: [], dispatchHeld: false, abandoned: false, processStopUnverified: false });
+    expect(recoveryOf(base)).toEqual({ reasons: [], lostOnRestart: [], dispatchHeld: false, abandoned: false, earlierProcessUnverified: [], processStopUnverified: false });
   });
 
   it("names a lost attempt by node and number, holds dispatch, and does not call the process stop unverified without a stop", () => {

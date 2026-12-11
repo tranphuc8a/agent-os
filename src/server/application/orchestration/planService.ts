@@ -17,6 +17,7 @@ import { findTasks, listCriteria, listDependencyRows } from "../../infrastructur
 import type { CommandFailure } from "../commands.js";
 import { payloadHashOf } from "../canonicalJson.js";
 import { buildDependencies } from "../tasks/taskViews.js";
+import { tasksWithUnverifiedProcess } from "./abandonFacts.js";
 import { orchestrationFailure } from "./orchestrationSupport.js";
 
 export type PlanComputation = {
@@ -42,6 +43,11 @@ export function agentConfigHash(
     defaultProjectId: agent.defaultProjectId ?? null,
     limits: agent.limits ?? null,
   });
+}
+
+function unverifiedOf(unverified: ReadonlyMap<string, string>, taskId: string): { unverifiedProcessRunId?: string } {
+  const unverifiedProcessRunId = unverified.get(taskId);
+  return unverifiedProcessRunId === undefined ? {} : { unverifiedProcessRunId };
 }
 
 function activeRun(db: Db, taskId: string): { activeRunId?: string } {
@@ -127,6 +133,7 @@ export function computePlan(db: Db, request: PlanRequest): PlanComputation | Com
   const taskIds = version.nodes.map((node) => node.taskId);
   const tasks = new Map<string, TaskFact>();
   const dependencyRows = listDependencyRows(db, workflow.projectId);
+  const unverified = tasksWithUnverifiedProcess(db, taskIds);
   for (const [taskId, task] of findTasks(db, taskIds)) {
     tasks.set(taskId, {
       taskId,
@@ -135,6 +142,7 @@ export function computePlan(db: Db, request: PlanRequest): PlanComputation | Com
       lifecycle: task.lifecycle,
       contentHash: taskContentHash(db, task, dependencyRows),
       ...activeRun(db, taskId),
+      ...unverifiedOf(unverified, taskId),
       ...(task.ownerAgentId === undefined ? {} : { ownerAgentId: task.ownerAgentId }),
       contributorAgentIds: task.contributorAgentIds,
       reviewerAgentIds: task.reviewerAgentIds,

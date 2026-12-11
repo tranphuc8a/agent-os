@@ -1,13 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { mentionsPath } from "../helpers/fsKit.js";
 import {
+  ORCHESTRATION_ABANDONED_STOP_MAX_TRIES,
   ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS,
+  ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS,
   RUN_TIME_LIMIT_MIN_MS,
   abandonOutcomeSchema,
   apiResultSchema,
+  runDetailSchema,
   type ApiResult,
 } from "../../src/shared/contracts/index.js";
+import { createWorkflow, planRequestOf, previewOf, startPayload } from "./helpers/orchestrationKit.js";
 import { command } from "./helpers/agentsKit.js";
 import {
   abandonOf,
@@ -22,6 +26,7 @@ import {
   readRun,
   rowCount,
   schedulerOf,
+  sessionIdsOf,
   setupScheduler,
   stopOf,
   until,
@@ -114,7 +119,8 @@ describe("workflow.run.abandon: the way out of a stop the runtime never proved",
 
     expect(sessionLifecycle(sessionId)).toBe("running");
     expect(liveSessionCount(env)).toBe(1);
-    expect(env.fake.calls.stop).toHaveLength(stopCalls);
+    // The abandonment itself asks no session; only the scheduler's bounded best-effort stop does (and it records nothing on the run).
+    expect(env.fake.calls.stop.length - stopCalls).toBeLessThanOrEqual(ORCHESTRATION_ABANDONED_STOP_MAX_TRIES);
     expect(rowCount(env, "active_run_tasks")).toBe(0);
     expect(rowCount(env, "active_run_attempts")).toBe(0);
     expect(rowCount(env, "run_abandonments")).toBe(1);
@@ -358,5 +364,111 @@ describe("workflow.run.abandon publishes what a stop's end publishes", () => {
       ["review", "cancelled"],
     ]);
     expect(read.run.status).toBe("cancelled");
+  });
+});
+
+describe("after an abandonment the scheduler goes on stopping the sessions, best effort", () => {
+  it("a session that was still starting when the run was abandoned is stopped as soon as it starts, without touching the run", async () => {
+    const clock = movableClock();
+    env = await setupScheduler({ app: { clock: clock.now }, orchestration: { clock: clock.now } });
+    release = env.fake.holdStart();
+    const runId = (await launch(env, chain(env), { concurrencyLimit: 1 })).run.runId;
+    await vi.waitFor(() => expect(rowCount(env, "node_attempts")).toBe(1), { timeout: 20_000 });
+    const sessionId = sessionIdsOf(env, runId)[0] as string;
+    expect(sessionLifecycle(sessionId)).toBe("creating");
+    await stopOf(env, runId);
+    clock.advance(WAIT);
+    expect((await abandonOf(env, runId)).status).toBe(200);
+    const written = snapshotOfWrites();
+    release();
+    release = undefined;
+    await vi.waitFor(() => expect(sessionLifecycle(sessionId)).toBe("stopped"), { timeout: 20_000 });
+    await quiesce(env);
+    expect(liveSessionCount(env)).toBe(0);
+    const read = await readRun(env, runId);
+    expect(read.run.status).toBe("cancelled");
+    expect(read.controls[0]).toMatchObject({ operation: "stop", outcome: "rejected" });
+    expect({ ...snapshotOfWrites(), events: undefined }).toEqual({ ...written, events: undefined });
+    expect(rowCount(env, "active_run_tasks")).toBe(0);
+  });
+
+  it("a session that never confirms its stop is asked a bounded number of times, then left alone", async () => {
+    const { clock, runId, sessionId } = await stuckStop();
+    await stopOf(env, runId);
+    await quiesce(env);
+    clock.advance(WAIT);
+    const before = env.fake.calls.stop.length;
+    expect((await abandonOf(env, runId)).status).toBe(200);
+    for (let round = 0; round < ORCHESTRATION_ABANDONED_STOP_MAX_TRIES + 4; round += 1) {
+      clock.advance(ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS + 1);
+      schedulerOf(env).wake();
+      await quiesce(env);
+    }
+    expect(env.fake.calls.stop.length - before).toBe(ORCHESTRATION_ABANDONED_STOP_MAX_TRIES);
+    expect(sessionLifecycle(sessionId)).toBe("running");
+    expect((await readRun(env, runId)).run.status).toBe("cancelled");
+  });
+
+  it("a session that ended is not asked again", async () => {
+    const { clock, runId, sessionId } = await stuckStop();
+    await stopOf(env, runId);
+    await quiesce(env);
+    clock.advance(WAIT);
+    env.fake.stopMode = "stopped";
+    expect((await abandonOf(env, runId)).status).toBe(200);
+    await vi.waitFor(() => expect(sessionLifecycle(sessionId)).toBe("stopped"), { timeout: 20_000 });
+    await quiesce(env);
+    const calls = env.fake.calls.stop.length;
+    for (let round = 0; round < 3; round += 1) {
+      clock.advance(ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS + 1);
+      schedulerOf(env).wake();
+      await quiesce(env);
+    }
+    expect(env.fake.calls.stop.length).toBe(calls);
+  });
+});
+
+describe("a task whose earlier run was abandoned with a process not proven stopped", () => {
+  /** A second run over the same tasks: its plan, as the browser asks for it, and its start. */
+  async function secondPlan() {
+    const detail = await createWorkflow(env, chain(env));
+    const request = planRequestOf(env, detail, { agentIds: [env.agentA, env.agentB], concurrencyLimit: 1 });
+    return { request, preview: await previewOf(env, request) };
+  }
+
+  it("is a RISK in the plan of a later run (never a blocker), until the process is proven ended", async () => {
+    const { clock, runId, sessionId } = await stuckStop();
+    await stopOf(env, runId);
+    await quiesce(env);
+    clock.advance(WAIT);
+    expect((await abandonOf(env, runId)).status).toBe(200);
+    expect(sessionLifecycle(sessionId)).toBe("running");
+    const { preview } = await secondPlan();
+    expect(preview.blockers).toEqual([]);
+    expect(preview.startable).toBe(true);
+    expect(preview.risks.filter((risk) => risk.code === "task_process_unverified").map((risk) => [risk.nodeKey, risk.entityId])).toEqual([["build", env.taskA]]);
+
+    // The session owner records the end later (the best-effort stop gets through): the risk goes.
+    env.fake.stopMode = "stopped";
+    clock.advance(ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS + 1);
+    schedulerOf(env).wake();
+    await vi.waitFor(() => expect(sessionLifecycle(sessionId)).toBe("stopped"), { timeout: 20_000 });
+    expect((await secondPlan()).preview.risks.map((risk) => risk.code)).not.toContain("task_process_unverified");
+  });
+
+  it("starts anyway, and the new run says so in its recovery view", async () => {
+    const { clock, runId } = await stuckStop();
+    await stopOf(env, runId);
+    await quiesce(env);
+    clock.advance(WAIT);
+    expect((await abandonOf(env, runId)).status).toBe(200);
+    const { request, preview } = await secondPlan();
+    const res = await command(env.h, env.auth, "workflow.run.start", startPayload(request, preview.planHash));
+    expect(res.status).toBe(200);
+    const second = runDetailSchema.parse(res.body.ok ? res.body.data : undefined);
+    const read = await until(env, second.run.runId, (detail) => nodeState(detail, "build").state === "running", "the second run's build runs");
+    expect(read.recovery.earlierProcessUnverified).toEqual(["build"]);
+    expect(read.recovery.reasons.map((reason) => reason.code)).toContain("earlier_process_unverified");
+    expect((await readRun(env, runId)).recovery.earlierProcessUnverified).toEqual([]);
   });
 });
