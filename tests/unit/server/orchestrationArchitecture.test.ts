@@ -819,3 +819,11 @@ describe("MOD-07 source scan", () => {
     expect(seen.sort()).toEqual([...STRICT_SCHEMAS].sort());
   });
 });
+
+describe("derived read fields are never stored", () => {
+  it("the schema has no column for what a node waits on: it is computed from the predecessors on every read", () => {
+    const migrations = read(path.join(SRC, "infrastructure/sqlite/migrations.ts"));
+    expect(migrations).not.toMatch(/waiting_on|waitingOn/i);
+    expect(read(path.join(SRC, "infrastructure/sqlite/orchestrationRepository.ts"))).not.toMatch(/waiting_on|waitingOn/i);
+  });
+});

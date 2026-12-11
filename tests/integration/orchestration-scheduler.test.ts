@@ -35,6 +35,8 @@ describe("a queued run runs through MOD-05 with the fake runtime", () => {
     const seen = await until(env, run.run.runId, (read) => nodeState(read, "build").state === "running", "build runs");
     expect(seen.run.status).toBe("running");
     expect(nodeState(seen, "review").state).toBe("pending");
+    expect(nodeState(seen, "review").waitingOn).toEqual([nodeState(seen, "build").nodeId]);
+    expect(nodeState(seen, "build").waitingOn).toEqual([]);
     const build = nodeState(seen, "build");
     expect(build.attempts).toHaveLength(1);
     expect(build.attempts[0]).toMatchObject({ attemptNumber: 1, state: "running", sessionId: build.sessionId });
@@ -59,6 +61,7 @@ describe("a queued run runs through MOD-05 with the fake runtime", () => {
     await endSession(env, nodeState(second, "review").sessionId!);
     const done = await until(env, run.run.runId, (read) => read.run.status === "completed", "run completes");
     expect(done.nodes.map((node) => node.state)).toEqual(["completed", "completed"]);
+    expect(done.nodes.flatMap((node) => node.waitingOn)).toEqual([]);
     expect(done.history.at(-1)?.cause).toEqual({ kind: "completed_required_nodes" });
     expect(done.activeWork).toEqual([]);
     expect(sessionIdsOf(env, run.run.runId)).toHaveLength(2);
