@@ -775,31 +775,37 @@ describe("MOD-07 source scan", () => {
     const http = files(path.join(SRC, "http"));
     expect(http.length).toBeGreaterThan(5);
     for (const file of http) {
-      expect(namesAny(read(file), /^(runSchedulerStep|RunScheduler|startForRun|createRunDispatch|SessionDispatchPort|insertAttempt|appendAttemptTransition|appendGateChange)$/), rel(file)).toEqual([]);
+      expect(namedUses(read(file), /^(runSchedulerStep|RunScheduler|startForRun|createRunDispatch|SessionDispatchPort|insertAttempt|appendAttemptTransition|appendGateChange)$/), rel(file)).toEqual([]);
     }
     const commands = files(path.join(SRC, "application/orchestration"));
     for (const file of commands) {
       if (file === STEPS_FILE || file === PORTS_FILE) continue;
-      expect(namesAny(read(file), /^(startForRun|insertAttempt)$/), rel(file)).toEqual([]);
+      expect(namedUses(read(file), /^(startForRun|insertAttempt)$/), rel(file)).toEqual([]);
       // Ending an attempt other than by its session's evidence is the abandonment's alone (cancelled, reason abandoned_unverified).
-      if (file !== ABANDON_FILE) expect(namesAny(read(file), /^appendAttemptTransition$/), rel(file)).toEqual([]);
+      if (file !== ABANDON_FILE) expect(namedUses(read(file), /^appendAttemptTransition$/), rel(file)).toEqual([]);
     }
   });
 
   it("the abandonment and the startup recovery have one owner each, and the browser reaches neither except through the one command", () => {
-    const callers = (name: RegExp): string[] => files(SRC).filter((file) => namesAny(read(file), name).length > 0).map(rel).sort();
+    const callers = (name: RegExp): string[] => files(SRC).filter((file) => namedUses(read(file), name).length > 0).map(rel).sort();
     expect(callers(/^insertAbandonment$/)).toEqual(["src/server/application/orchestration/runAbandon.ts", "src/server/infrastructure/sqlite/orchestrationRepository.ts"]);
     expect(callers(/^abandonRun$/)).toEqual(["src/server/application/orchestration/runAbandon.ts"]);
     expect(callers(/^recoverOnStart$/)).toEqual(["src/server/application/orchestration/module.ts", "src/server/application/orchestration/recovery.ts"]);
     for (const file of files(path.join(SRC, "http"))) {
-      expect(namesAny(read(file), /^(abandonRun|insertAbandonment|findAbandonment|recoverOnStart|createRunAbandonCommand)$/), rel(file)).toEqual([]);
+      expect(namedUses(read(file), /^(abandonRun|insertAbandonment|findAbandonment|recoverOnStart|createRunAbandonCommand)$/), rel(file)).toEqual([]);
     }
     for (const file of files(path.join(SRC, "application/sessions"))) {
-      expect(namesAny(read(file), /^(abandonRun|insertAbandonment|recoverOnStart|ABANDONED_UNVERIFIED_REASON)$/), rel(file)).toEqual([]);
+      expect(namedUses(read(file), /^(abandonRun|insertAbandonment|recoverOnStart|ABANDONED_UNVERIFIED_REASON)$/), rel(file)).toEqual([]);
     }
     // The recovery pass never dispatches: its steps run with the hold that closes the dispatch, and it names no dispatch writer.
     expect(textsOf(parse(read(RECOVERY_FILE)))).toContain("recovery");
-    expect(namesAny(read(RECOVERY_FILE), /^(startForRun|insertAttempt|appendAttemptTransition|appendRunTransition|appendNodeTransition|insertRetryAuthorization)$/)).toEqual([]);
+    expect(namedUses(read(RECOVERY_FILE), /^(startForRun|insertAttempt|appendAttemptTransition|appendRunTransition|appendNodeTransition|insertRetryAuthorization)$/)).toEqual([]);
+  });
+
+  it("the ownership scan sees a name built by concatenation, which an identifier scan would miss", () => {
+    const evasive = 'import * as repo from "../../infrastructure/sqlite/orchestrationRepository.js"; export const f = (db: unknown) => repo["insert" + "Abandonment"](db, {});';
+    expect(namesAny(evasive, /^insertAbandonment$/)).toEqual([]);
+    expect(namedUses(evasive, /^insertAbandonment$/)).toEqual(["insertAbandonment"]);
   });
 
   it("the sessions module is the only implementer of the dispatch port and calls nothing of the scheduler", () => {
