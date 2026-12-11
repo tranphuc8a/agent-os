@@ -13,7 +13,6 @@ import {
   manualScheduler,
   nodeState,
   pendingApproval,
-  portsOf,
   readRun,
   rowCount,
   schedulerErrors,
@@ -45,11 +44,10 @@ function clockAt(start = Date.now()) {
 
 function refusing(code: () => string) {
   const requests: SessionDispatchRequest[] = [];
-  const real = portsOf(env).dispatch;
   return {
     requests,
     port: {
-      startForRun: (tx: Parameters<typeof real.startForRun>[0], ctx: Parameters<typeof real.startForRun>[1], request: SessionDispatchRequest): SessionDispatchOutcome => {
+      startForRun: (_tx: unknown, _ctx: unknown, request: SessionDispatchRequest): SessionDispatchOutcome => {
         requests.push(request);
         return { kind: "refused", code: code() };
       },
