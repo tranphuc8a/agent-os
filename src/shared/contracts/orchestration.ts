@@ -16,6 +16,9 @@ export const WORKFLOW_RUN_START = "workflow.run.start";
 export const WORKFLOW_RUN_CANCEL = "workflow.run.cancel";
 export const WORKFLOW_RUN_PAUSE = "workflow.run.pause";
 export const WORKFLOW_RUN_RESUME = "workflow.run.resume";
+export const WORKFLOW_RUN_STOP = "workflow.run.stop";
+export const WORKFLOW_NODE_RETRY = "workflow.node.retry";
+export const WORKFLOW_NODE_INSTRUCT = "workflow.node.instruct";
 /** Name of the read-only plan computation (`POST WORKFLOW_PLAN_PATH`); it is not a command and stores nothing. */
 export const WORKFLOW_RUN_PLAN = "workflow.run.plan";
 
@@ -49,6 +52,8 @@ export const RUN_GOAL_MAX_LENGTH = 2000;
 export const ORCHESTRATION_LIST_DEFAULT_LIMIT = 50;
 export const ORCHESTRATION_LIST_MAX_LIMIT = 200;
 export const RUN_REASON_MAX_LENGTH = 500;
+/** Longest additional instruction one `workflow.node.instruct` carries (characters). */
+export const NODE_INSTRUCTION_MAX_LENGTH = 4000;
 /** The safety sweep of the scheduler: it also wakes on events, so this only catches what no event announced. */
 export const ORCHESTRATION_SCHEDULER_SWEEP_INTERVAL_MS = 5_000;
 /**
@@ -130,6 +135,8 @@ export const ORCHESTRATION_EVENT_TYPES = {
   attemptStateChanged: "AttemptStateChanged",
   runControlRecorded: "RunControlRecorded",
   runGateChanged: "RunDispatchGateChanged",
+  nodeRetryAuthorized: "NodeRetryAuthorized",
+  nodeInstructionRecorded: "NodeInstructionRecorded",
 } as const;
 
 export const ORCHESTRATION_ERROR_CODES = {
@@ -153,6 +160,12 @@ export const ORCHESTRATION_ERROR_CODES = {
   hasActiveAttempt: "RUN_HAS_ACTIVE_ATTEMPT",
   notPausable: "RUN_NOT_PAUSABLE",
   notResumable: "RUN_NOT_RESUMABLE",
+  notStoppable: "RUN_NOT_STOPPABLE",
+  nodeNotFound: "NODE_NOT_FOUND",
+  retryNotAvailable: "NODE_RETRY_NOT_AVAILABLE",
+  retryLimitReached: "NODE_RETRY_LIMIT_REACHED",
+  instructionNotAccepted: "NODE_INSTRUCTION_NOT_ACCEPTED",
+  capabilityUnverified: "CAPABILITY_UNVERIFIED",
 } as const;
 export type OrchestrationErrorCode = (typeof ORCHESTRATION_ERROR_CODES)[keyof typeof ORCHESTRATION_ERROR_CODES];
 
@@ -352,6 +365,38 @@ export const pauseRunInputSchema = z.strictObject({ runId: runIdSchema, reason: 
 export type PauseRunInput = z.infer<typeof pauseRunInputSchema>;
 export const resumeRunInputSchema = z.strictObject({ runId: runIdSchema, reason: controlReasonSchema.optional() });
 export type ResumeRunInput = z.infer<typeof resumeRunInputSchema>;
+
+/**
+ * `workflow.run.stop` (WO-009/WO-010): closes the dispatch gate, stops the live sessions of the run through MOD-05 and
+ * ends the run only once every attempt has ended with evidence. `confirmed` must be sent explicitly and be `true`.
+ */
+export const stopRunInputSchema = z.strictObject({ runId: runIdSchema, confirmed: z.boolean(), reason: controlReasonSchema.optional() });
+export type StopRunInput = z.infer<typeof stopRunInputSchema>;
+
+/**
+ * `workflow.node.retry` (WO-010): the user confirms one more attempt of a node whose latest attempt failed or was
+ * cancelled, within the run's confirmed `retryPolicy`. The attempt itself is dispatched by the scheduler.
+ */
+export const retryNodeInputSchema = z.strictObject({
+  runId: runIdSchema,
+  nodeKey: nodeKeySchema,
+  confirmed: z.boolean(),
+  reason: controlReasonSchema.optional(),
+});
+export type RetryNodeInput = z.infer<typeof retryNodeInputSchema>;
+
+/** `workflow.node.instruct` (WO-014): an additional instruction for the live session of a node. */
+export const instructNodeInputSchema = z.strictObject({
+  runId: runIdSchema,
+  nodeKey: nodeKeySchema,
+  message: z
+    .string()
+    .min(1)
+    .max(NODE_INSTRUCTION_MAX_LENGTH)
+    .refine((value) => value.trim().length > 0, { message: "the instruction is empty" })
+    .refine(noControls, { message: "the instruction contains control characters" }),
+});
+export type InstructNodeInput = z.infer<typeof instructNodeInputSchema>;
 
 /**
  * A blocker refuses the start (PLAN_NOT_STARTABLE). The baseline a run cannot do without is a blocker: a workspace
@@ -628,7 +673,14 @@ export const nodeCauseSchema = z.strictObject({
 });
 export type NodeCause = z.infer<typeof nodeCauseSchema>;
 
-export const RUN_CAUSE_KINDS = ["bridge", "no_progress_possible", "work_available", "completed_required_nodes"] as const;
+export const RUN_CAUSE_KINDS = [
+  "bridge",
+  "no_progress_possible",
+  "work_available",
+  "completed_required_nodes",
+  "stopped_by_user",
+  "time_limit",
+] as const;
 export const runCauseSchema = z.strictObject({
   kind: z.enum(RUN_CAUSE_KINDS),
   via: runStateSchema.optional(),
@@ -673,6 +725,10 @@ export const runNodeSchema = z.object({
   /** The latest attempt, and the session it started. */
   currentAttemptId: z.uuid().optional(),
   sessionId: z.uuid().optional(),
+  /** Attempts beyond the first (each one was a confirmed retry); never more than the run's `retryPolicy` allows. */
+  retriesUsed: z.number().int().min(0),
+  /** The user confirmed a retry of the latest attempt that the scheduler has not dispatched yet. */
+  retryAuthorized: z.boolean(),
 });
 export type RunNode = z.infer<typeof runNodeSchema>;
 
@@ -689,7 +745,7 @@ export const runStateRecordSchema = z.object({
 });
 export type RunStateRecord = z.infer<typeof runStateRecordSchema>;
 
-/** Scheduler-level controls (design RunControlOutcome). `stop` is declared for 7b-2; 7b-1 only writes pause and resume. */
+/** Scheduler-level controls (design RunControlOutcome). */
 export const RUN_CONTROL_OPERATIONS = ["pause", "resume", "stop"] as const;
 export const runControlOperationSchema = z.enum(RUN_CONTROL_OPERATIONS);
 export type RunControlOperation = z.infer<typeof runControlOperationSchema>;
@@ -700,10 +756,16 @@ export const DISPATCH_GATE_STATES = ["open", "closed"] as const;
 export const dispatchGateStateSchema = z.enum(DISPATCH_GATE_STATES);
 export type DispatchGateState = z.infer<typeof dispatchGateStateSchema>;
 
+/** Who set a control off: the user's own request, or the time limit the user confirmed for the run (a `stop`). */
+export const RUN_CONTROL_ORIGINS = ["user", "time_limit"] as const;
+export const runControlOriginSchema = z.enum(RUN_CONTROL_ORIGINS);
+export type RunControlOrigin = z.infer<typeof runControlOriginSchema>;
+
 export const runControlSchema = z.object({
   controlId: z.uuid(),
   runId: runIdSchema,
   operation: runControlOperationSchema,
+  origin: runControlOriginSchema,
   /** `confirmed` only after the dispatch gate was evidenced in the state the operation asks for. */
   outcome: runControlOutcomeSchema,
   /** The state of the gate this control evidenced; absent while the outcome is not `confirmed`. */
@@ -750,6 +812,38 @@ export type RunDetail = z.infer<typeof runDetailSchema>;
 /** What `workflow.run.pause` / `workflow.run.resume` answer. */
 export const runControlResultSchema = z.object({ control: runControlSchema, run: runSchema, gate: runGateSchema });
 export type RunControlResult = z.infer<typeof runControlResultSchema>;
+
+/** What `workflow.node.retry` answers: the retry is authorized; the scheduler creates the linked attempt. */
+export const retryOutcomeSchema = z.object({
+  runId: runIdSchema,
+  nodeKey: nodeKeySchema,
+  previousAttemptId: z.uuid(),
+  decision: z.literal("authorized"),
+  retriesUsed: z.number().int().min(0),
+  retriesAllowed: z.number().int().min(0),
+  authorizedAt: z.iso.datetime(),
+  evidence: z.array(evidenceRefSchema).min(1),
+});
+export type RetryOutcome = z.infer<typeof retryOutcomeSchema>;
+
+/**
+ * What `workflow.node.instruct` answers. `sent` means the runtime accepted the message (never that the agent read it);
+ * `unknown` means there is no evidence either way. The text is never part of any answer, event or log.
+ */
+export const INSTRUCTION_DELIVERIES = ["sent", "failed", "unknown"] as const;
+export const instructionDeliverySchema = z.enum(INSTRUCTION_DELIVERIES);
+export const instructionOutcomeSchema = z.object({
+  instructionId: z.uuid(),
+  runId: runIdSchema,
+  nodeKey: nodeKeySchema,
+  attemptId: z.uuid(),
+  sessionId: z.uuid(),
+  delivery: instructionDeliverySchema,
+  length: z.number().int().min(1).max(NODE_INSTRUCTION_MAX_LENGTH),
+  recordedAt: z.iso.datetime(),
+  evidence: z.array(evidenceRefSchema).min(1),
+});
+export type InstructionOutcome = z.infer<typeof instructionOutcomeSchema>;
 
 export const runControlListSchema = z.object({ controls: z.array(runControlSchema), nextCursor: z.string().optional() });
 export type RunControlList = z.infer<typeof runControlListSchema>;

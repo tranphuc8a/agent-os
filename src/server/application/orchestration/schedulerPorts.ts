@@ -1,4 +1,5 @@
 import type { EvidenceRef } from "../../../shared/contracts/index.js";
+import type { InstructionCapability } from "../../domain/orchestration/controls.js";
 import type { ExternalFact, SessionObservation } from "../../domain/orchestration/scheduling.js";
 import type { Tx } from "../unitOfWork.js";
 import type { OrchestrationContext } from "./orchestrationSupport.js";
@@ -51,10 +52,45 @@ export type ApprovalStatePort = {
   stateOf(approvalId: string): "pending" | "approved" | "closed" | undefined;
 };
 
+/**
+ * What stopping the session of an attempt came to. `stopped`: the runtime confirmed the stop with verified evidence and
+ * MOD-05 recorded the session as stopped (reason `run_stop`). `ended`: the session had already ended, MOD-05 has the
+ * evidence. `unconfirmed`: nothing proves the session stopped (the runtime failed, did not answer, or no live process
+ * is known): the run must not be reported as stopped.
+ */
+export type SessionStopResult = { kind: "stopped" | "ended" } | { kind: "unconfirmed"; code: string };
+
+/**
+ * The one way a run stops a session. Defined here, implemented by the sessions module over the same supervisor stop
+ * and the same lifecycle transition as `session.stop`: an async internal function (no route, no command) that
+ * changes nothing in this module's tables; the scheduler follows the session's own evidence afterwards.
+ */
+export type SessionStopPort = {
+  stop(sessionId: string, correlationId: string): Promise<SessionStopResult>;
+};
+
+/** What delivering an additional instruction came to; `sent` means the runtime accepted it, never that the agent read it. */
+export type InstructionDelivery =
+  | { kind: "sent"; evidence: EvidenceRef[] }
+  | { kind: "failed"; code: string; evidence: EvidenceRef[] }
+  | { kind: "unknown" }
+  | { kind: "not_accepting"; code: string };
+
+/**
+ * The way an instruction reaches the live session of a node (WO-014): implemented by the sessions module over the same
+ * send path as `session.continue`. `capability` is the runtime's verified ability to take input; anything but
+ * `verified` means nothing is sent.
+ */
+export type SessionInstructionPort = {
+  capability(sessionId: string): InstructionCapability;
+  deliver(sessionId: string, message: string): Promise<InstructionDelivery>;
+};
+
 export type SchedulerPorts = {
   dispatch: SessionDispatchPort;
   acceptance: AcceptanceEvidencePort;
   prerequisites: PrerequisitePort;
   observation: SessionObservationPort;
   approvals: ApprovalStatePort;
+  sessionStop: SessionStopPort;
 };

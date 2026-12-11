@@ -17,6 +17,7 @@ import { demoteReadyRuntimesAfterRestart } from "../application/runtime/restartR
 import { createSessionModule, type SessionModule, type SessionModuleOptions } from "../application/sessions/index.js";
 import { createRunDispatch } from "../application/sessions/runDispatch.js";
 import { createRunSessionObservation } from "../application/sessions/runObservation.js";
+import { createRunSessionStop } from "../application/sessions/runStop.js";
 import { externalPrerequisites, readAcceptanceEvidence } from "../application/tasks/runFacts.js";
 import { createDefaultSessionPort } from "../infrastructure/runtime-adapters/defaultSessionPort.js";
 import { killRunningFixedCommandsSync } from "../infrastructure/runtime-adapters/runFixedCommand.js";
@@ -123,6 +124,7 @@ export function createContainer(config: Config, options: ContainerOptions = {}):
         prerequisites: { externalsOf: (taskId, inside) => externalPrerequisites(db, taskId, inside) },
         observation: createRunSessionObservation(db),
         approvals: createApprovalState(db),
+        sessionStop: createRunSessionStop({ db, supervisor: sessions.supervisor }),
       },
       { ...(options.sessions?.clock === undefined ? {} : { clock: options.sessions.clock }), ...options.orchestration },
     );

@@ -20,6 +20,7 @@ import { readGateObservation, type GateObserver } from "../../../src/server/appl
 import { createApprovalState } from "../../../src/server/application/permissions/approvalState.js";
 import { createRunDispatch } from "../../../src/server/application/sessions/runDispatch.js";
 import { createRunSessionObservation } from "../../../src/server/application/sessions/runObservation.js";
+import { createRunSessionStop } from "../../../src/server/application/sessions/runStop.js";
 import { externalPrerequisites, readAcceptanceEvidence } from "../../../src/server/application/tasks/runFacts.js";
 import { FakeSessionRuntime } from "../../../src/server/infrastructure/runtime-adapters/fakeSessionRuntime.js";
 import { makeTempDir, type TempDir } from "../../helpers/fsKit.js";
@@ -227,6 +228,17 @@ export async function controlOf(env: SchedulerEnv, operation: "pause" | "resume"
   return { status: res.status, headers: res.headers, body: res.body };
 }
 
+export async function stopOf(env: SchedulerEnv, runId: string, options: { confirmed?: boolean; commandId?: string; reason?: string } = {}) {
+  const res = await command(
+    env.h,
+    env.auth,
+    "workflow.run.stop",
+    { runId, confirmed: options.confirmed ?? true, ...(options.reason === undefined ? {} : { reason: options.reason }) },
+    options.commandId ?? randomUUID(),
+  );
+  return { status: res.status, headers: res.headers, body: res.body };
+}
+
 export const controlData = (body: ApiResult<unknown>): RunControlResult => {
   const parsed = apiResultSchema(runControlResultSchema).parse(body);
   if (!parsed.ok) throw new Error(`control failed: ${parsed.error.code} ${parsed.error.message}`);
@@ -258,6 +270,7 @@ export function portsOf(env: SchedulerEnv, overrides: Partial<SchedulerPorts> = 
     prerequisites: { externalsOf: (taskId, inside) => externalPrerequisites(db, taskId, inside) },
     observation: createRunSessionObservation(db),
     approvals: createApprovalState(db),
+    sessionStop: createRunSessionStop({ db, supervisor: env.h.container.sessions.supervisor }),
     ...overrides,
   };
 }

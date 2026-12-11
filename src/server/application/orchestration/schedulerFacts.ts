@@ -4,6 +4,7 @@ import type { Db } from "../../infrastructure/sqlite/database.js";
 import {
   countActiveAttempts,
   findRun,
+  listRetryAuthorizedAttemptIds,
   listRunAttempts,
   listRunNodes,
   readGate,
@@ -49,6 +50,7 @@ export function loadRunFacts(db: Db, ports: SchedulerPorts, runId: string): Load
   if (snapshot === undefined) throw new Error(`run ${runId} has no snapshot`);
   const storedNodes = listRunNodes(db, runId);
   const attempts = listRunAttempts(db, runId);
+  const authorizedRetries = listRetryAuthorizedAttemptIds(db, runId);
   const edges = snapshot.content.dependencyGraph.edges;
   const inside = new Set(storedNodes.map((node) => node.taskId));
   const nodes: NodeFacts[] = storedNodes.map((node) => {
@@ -70,6 +72,7 @@ export function loadRunFacts(db: Db, ports: SchedulerPorts, runId: string): Load
       acceptanceVerified: acceptance.verified,
       externals: ports.prerequisites.externalsOf(node.taskId, inside),
       ...(approval === undefined ? {} : { approval }),
+      ...(latest !== undefined && authorizedRetries.has(latest.attemptId) ? { retryAuthorized: true } : {}),
     };
   });
   const gate = readGate(db, runId);

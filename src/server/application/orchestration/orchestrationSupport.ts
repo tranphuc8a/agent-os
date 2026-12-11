@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   ORCHESTRATION_EVENT_SOURCE,
   type EvidenceRef,
@@ -44,4 +45,24 @@ export function appendOrchestrationEvent(
     ...(eventId === undefined ? {} : { eventId }),
     payload,
   });
+}
+
+export const ownerEvidence = (at: string, eventId: string, status: EvidenceRef["status"] = "verified"): EvidenceRef => ({
+  source: ORCHESTRATION_EVENT_SOURCE,
+  occurredAt: at,
+  eventId,
+  status,
+});
+
+/** Appends an owner event for a run and returns its id (the id the evidence of the same step names). */
+export function announceRunEvent(
+  tx: Tx,
+  ctx: OrchestrationContext,
+  runId: string,
+  eventType: string,
+  payload: Record<string, string | number | boolean | string[] | null>,
+): string {
+  const eventId = randomUUID();
+  appendOrchestrationEvent(tx, ctx, "run", runId, eventType, payload, eventId);
+  return eventId;
 }

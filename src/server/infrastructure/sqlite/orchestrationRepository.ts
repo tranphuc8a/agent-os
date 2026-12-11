@@ -13,6 +13,7 @@ import {
   type NodeState,
   type RunCause,
   type RunControlOperation,
+  type RunControlOrigin,
   type RunControlOutcomeState,
   type RunState,
   type RunStateSource,
@@ -828,6 +829,8 @@ export type NewControl = {
   controlId: string;
   runId: string;
   operation: RunControlOperation;
+  /** Absent = the user's own request; `time_limit` = the scheduler's stop once the confirmed time limit passed. */
+  origin?: RunControlOrigin;
   reason?: string;
   eventId: string;
   correlationId: string;
@@ -839,6 +842,7 @@ export type StoredControl = {
   controlId: string;
   runId: string;
   operation: RunControlOperation;
+  origin: RunControlOrigin;
   outcome: RunControlOutcomeState;
   outcomeStep: number;
   gateStep?: number;
@@ -853,6 +857,7 @@ type ControlRow = {
   control_id: string;
   run_id: string;
   operation: RunControlOperation;
+  origin: RunControlOrigin;
   reason: string | null;
   requested_at: string;
   outcome: RunControlOutcomeState;
@@ -862,7 +867,7 @@ type ControlRow = {
   evidence_json: string;
 };
 
-const CONTROL_SELECT = `SELECT c.seq, c.control_id, c.run_id, c.operation, c.reason, c.requested_at,
+const CONTROL_SELECT = `SELECT c.seq, c.control_id, c.run_id, c.operation, c.origin, c.reason, c.requested_at,
        o.outcome, o.step AS outcome_step, o.gate_step, o.occurred_at AS updated_at, o.evidence_json
   FROM run_controls c
   JOIN run_control_outcomes o ON o.control_id = c.control_id
@@ -873,6 +878,7 @@ const toControl = (row: ControlRow): StoredControl => ({
   controlId: row.control_id,
   runId: row.run_id,
   operation: row.operation,
+  origin: row.origin,
   outcome: row.outcome,
   outcomeStep: row.outcome_step,
   ...(row.gate_step === null ? {} : { gateStep: row.gate_step }),
@@ -886,9 +892,9 @@ const toControl = (row: ControlRow): StoredControl => ({
 export function insertControl(db: Db, control: NewControl, pending: { evidence: readonly EvidenceRef[]; eventId: string }): void {
   if (pending.evidence.length === 0) throw new TransitionRejectedError("a control outcome needs evidence");
   db.prepare(
-    `INSERT INTO run_controls (control_id, run_id, operation, requested_by, reason, event_id, correlation_id, requested_at)
-     VALUES (?, ?, ?, 'user', ?, ?, ?, ?)`,
-  ).run(control.controlId, control.runId, control.operation, control.reason ?? null, control.eventId, control.correlationId, control.requestedAt);
+    `INSERT INTO run_controls (control_id, run_id, operation, origin, requested_by, reason, event_id, correlation_id, requested_at)
+     VALUES (?, ?, ?, ?, 'user', ?, ?, ?, ?)`,
+  ).run(control.controlId, control.runId, control.operation, control.origin ?? "user", control.reason ?? null, control.eventId, control.correlationId, control.requestedAt);
   db.prepare(
     `INSERT INTO run_control_outcomes
        (control_id, step, from_outcome, outcome, gate_step, evidence_json, reason, event_id, correlation_id, occurred_at)
@@ -962,4 +968,83 @@ export function listControls(db: Db, runId: string, page: { cursor?: number; lim
 /** Controls still `pending` or `unknown`: the ones the scheduler must try to settle (oldest first). */
 export function listUnsettledControls(db: Db): StoredControl[] {
   return (db.prepare(`${CONTROL_SELECT} WHERE o.outcome IN ('pending', 'unknown') ORDER BY c.seq`).all() as ControlRow[]).map(toControl);
+}
+
+/** The attempts of a run that are pending or running, from the claim table, with the session each one started. */
+export function listLiveAttempts(db: Db, runId: string): { attemptId: string; nodeId: string; sessionId: string }[] {
+  return (
+    db
+      .prepare(
+        `SELECT a.attempt_id, a.node_id, a.session_id FROM active_run_attempts c
+           JOIN node_attempts a ON a.attempt_id = c.attempt_id WHERE c.run_id = ? ORDER BY a.seq`,
+      )
+      .all(runId) as { attempt_id: string; node_id: string; session_id: string }[]
+  ).map((row) => ({ attemptId: row.attempt_id, nodeId: row.node_id, sessionId: row.session_id }));
+}
+
+export type NewRetryAuthorization = {
+  retryId: string;
+  runId: string;
+  nodeId: string;
+  previousAttemptId: string;
+  reason?: string;
+  eventId: string;
+  correlationId: string;
+  requestedAt: string;
+};
+
+/** The user's confirmed retry of the latest attempt of a node; the database re-checks the policy and the node's state. */
+export function insertRetryAuthorization(db: Db, retry: NewRetryAuthorization): void {
+  db.prepare(
+    `INSERT INTO node_retry_authorizations
+       (retry_id, run_id, node_id, previous_attempt_id, requested_by, reason, event_id, correlation_id, requested_at)
+     VALUES (?, ?, ?, ?, 'user', ?, ?, ?, ?)`,
+  ).run(retry.retryId, retry.runId, retry.nodeId, retry.previousAttemptId, retry.reason ?? null, retry.eventId, retry.correlationId, retry.requestedAt);
+}
+
+/** The attempts of a run whose retry the user confirmed (a retry attempt is made from each one, then it is spent). */
+export function listRetryAuthorizedAttemptIds(db: Db, runId: string): Set<string> {
+  return new Set(
+    (db.prepare("SELECT previous_attempt_id FROM node_retry_authorizations WHERE run_id = ?").all(runId) as { previous_attempt_id: string }[]).map(
+      (row) => row.previous_attempt_id,
+    ),
+  );
+}
+
+export type NewInstruction = {
+  instructionId: string;
+  runId: string;
+  nodeId: string;
+  attemptId: string;
+  sessionId: string;
+  delivery: "sent" | "failed" | "unknown";
+  contentSha256: string;
+  length: number;
+  evidence: readonly EvidenceRef[];
+  eventId: string;
+  correlationId: string;
+  recordedAt: string;
+};
+
+/** Records that an instruction was handed over (or not): who, when, which attempt, the hash and length, never the text. */
+export function insertInstruction(db: Db, instruction: NewInstruction): void {
+  if (instruction.evidence.length === 0) throw new TransitionRejectedError("an instruction record needs evidence");
+  db.prepare(
+    `INSERT INTO node_instructions
+       (instruction_id, run_id, node_id, attempt_id, session_id, delivery, content_sha256, length, evidence_json, event_id, correlation_id, recorded_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    instruction.instructionId,
+    instruction.runId,
+    instruction.nodeId,
+    instruction.attemptId,
+    instruction.sessionId,
+    instruction.delivery,
+    instruction.contentSha256,
+    instruction.length,
+    JSON.stringify(instruction.evidence),
+    instruction.eventId,
+    instruction.correlationId,
+    instruction.recordedAt,
+  );
 }

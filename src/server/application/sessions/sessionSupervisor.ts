@@ -452,17 +452,27 @@ export class SessionSupervisor {
     }
   }
 
-  private async stopAndApply(live: LiveSession, reason: StopSessionInput["reason"]): Promise<void> {
-    this.live.set(live.sessionId, live);
-    const outcome = await this.stop(live.sessionId, reason, live.correlationId);
-    if (outcome.kind !== "result") return;
+  /**
+   * Stops a live session and records it: the same supervisor stop and the same lifecycle transition (`stopped`, with
+   * the stop reason) as `session.stop` and the shutdown. `stopped` only when the runtime confirmed with verified
+   * evidence and the transition was committed; `unconfirmed` leaves the stored session as it was.
+   */
+  async stopAndRecord(sessionId: string, reason: StopSessionInput["reason"], correlationId: string): Promise<"stopped" | "unconfirmed" | "not_live"> {
+    const outcome = await this.stop(sessionId, reason, correlationId);
+    if (outcome.kind !== "result") return "not_live";
     const { result } = outcome;
-    if (result.lifecycle !== "stopped" || !hasVerified(result.evidence)) return;
-    this.transact(live.correlationId, (tx, ctx) => {
-      const session = findSession(tx.db, live.sessionId);
+    if (result.lifecycle !== "stopped" || !hasVerified(result.evidence)) return "unconfirmed";
+    this.transact(correlationId, (tx, ctx) => {
+      const session = findSession(tx.db, sessionId);
       if (session === undefined) return;
       applySessionTransition(tx, ctx, session, { to: "stopped", evidence: result.evidence, reasonCode: reason });
     });
+    return "stopped";
+  }
+
+  private async stopAndApply(live: LiveSession, reason: StopSessionInput["reason"]): Promise<void> {
+    this.live.set(live.sessionId, live);
+    await this.stopAndRecord(live.sessionId, reason, live.correlationId);
   }
 
   /**
