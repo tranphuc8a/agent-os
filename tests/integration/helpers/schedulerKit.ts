@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { expect, vi } from "vitest";
 import {
+  RUNTIME_EVENT_TYPES,
   apiResultSchema,
   approvalRequestSchema,
   requestApprovalDataSchema,
@@ -51,13 +52,14 @@ export type SchedulerEnv = OrchEnv & {
  * A real project (a workspace directory with a granted grant), a ready runtime, two agents and tasks that each have one
  * required acceptance criterion; the scheduler runs against a FakeSessionRuntime, so no process ever starts.
  */
-export async function setupScheduler(options: HarnessOptions & { extraTasks?: number } = {}): Promise<SchedulerEnv> {
+export async function setupScheduler(options: HarnessOptions & { extraTasks?: number; persistent?: boolean } = {}): Promise<SchedulerEnv> {
   const dir = makeTempDir("agent-os-scheduler-");
   const workspace = `${dir.root}/ws`;
   fs.mkdirSync(workspace);
   const fake = new FakeSessionRuntime();
-  const { extraTasks: extraCount = 0, ...harnessOptions } = options;
+  const { extraTasks: extraCount = 0, persistent = false, ...harnessOptions } = options;
   const h = await startHarness({
+    ...(persistent ? { dataDir: `${dir.root}/data`, dbPath: `${dir.root}/data/agent-os.db` } : {}),
     ...harnessOptions,
     sessions: { port: fake, supervisor: { flushIntervalMs: 5 }, ...harnessOptions.sessions },
     orchestration: { scheduler: true, ...harnessOptions.orchestration },
@@ -107,6 +109,48 @@ export async function setupScheduler(options: HarnessOptions & { extraTasks?: nu
       dir.cleanup();
     },
   };
+}
+
+/**
+ * The backend dies and starts again on the SAME database file: the old processes are not stopped with proof (the
+ * runtime never confirms), so MOD-05 finds sessions that were running and cannot verify them; the new container has a
+ * supervisor that holds nothing and a runtime that knows no session. `persistent: true` is needed at setup.
+ */
+export async function restartScheduler(env: SchedulerEnv, options: HarnessOptions = {}): Promise<SchedulerEnv> {
+  env.fake.stopMode = "unknown";
+  await env.h.close();
+  const fake = new FakeSessionRuntime();
+  const h = await startHarness({
+    dataDir: `${env.dir.root}/data`,
+    dbPath: `${env.dir.root}/data/agent-os.db`,
+    ...options,
+    sessions: { port: fake, supervisor: { flushIntervalMs: 5, shutdownTimeoutMs: 100 }, ...options.sessions },
+    orchestration: { scheduler: true, ...options.orchestration },
+  });
+  const auth = await h.login();
+  return {
+    ...env,
+    h,
+    auth,
+    fake,
+    close: () => h.close(),
+    cleanup: async () => {
+      await h.close();
+      env.dir.cleanup();
+    },
+  };
+}
+
+/**
+ * The runtime check the user runs after a restart (MOD-01 demotes `ready` runtimes when the backend starts): the stored
+ * state is made `ready` again and the scheduler is told, the way a probe's event would.
+ */
+export function markRuntimeReady(env: SchedulerEnv): void {
+  env.h.container.db
+    .prepare("UPDATE runtimes SET lifecycle = 'ready', probe_state = 'authenticated', reason_code = NULL, reason_message = NULL, reason_next_action = NULL WHERE runtime_id = ?")
+    .run(env.runtimeId);
+  schedulerOf(env).noteEvent(RUNTIME_EVENT_TYPES.lifecycleChanged);
+  schedulerOf(env).wake();
 }
 
 type NodeSpec = WorkflowInput["nodes"][number];
@@ -237,6 +281,26 @@ export async function stopOf(env: SchedulerEnv, runId: string, options: { confir
     options.commandId ?? randomUUID(),
   );
   return { status: res.status, headers: res.headers, body: res.body };
+}
+
+export async function abandonOf(
+  env: SchedulerEnv,
+  runId: string,
+  options: { confirmed?: boolean; acknowledgeUnverifiedStop?: boolean; commandId?: string; reason?: string } = {},
+) {
+  const res = await command(
+    env.h,
+    env.auth,
+    "workflow.run.abandon",
+    {
+      runId,
+      confirmed: options.confirmed ?? true,
+      acknowledgeUnverifiedStop: options.acknowledgeUnverifiedStop ?? true,
+      ...(options.reason === undefined ? {} : { reason: options.reason }),
+    },
+    options.commandId ?? randomUUID(),
+  );
+  return { status: res.status, body: res.body };
 }
 
 export async function retryOf(env: SchedulerEnv, runId: string, nodeKey: string, options: { confirmed?: boolean; commandId?: string } = {}) {

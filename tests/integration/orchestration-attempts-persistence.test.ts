@@ -143,7 +143,7 @@ describe("migration 13 on a database that holds version 12 data", () => {
         db.prepare("SELECT node_id, step, from_state, to_state, source, evidence_json, event_id FROM run_node_state_history").all(),
       );
 
-      expect(runMigrations(db)).toEqual({ applied: [13, 14], currentVersion: 14 });
+      expect(runMigrations(db)).toEqual({ applied: [13, 14, 15], currentVersion: 15 });
 
       expect(tables.map((table) => db.prepare(`SELECT * FROM ${table}`).all())).toEqual(before);
       expect(
@@ -163,7 +163,7 @@ describe("migration 13 on a database that holds version 12 data", () => {
       expect(() =>
         db.prepare("INSERT INTO node_attempts (attempt_id, node_id, attempt_number, retry_of_attempt_id, session_id, created_at) VALUES (?, ?, 2, ?, NULL, ?)").run(randomUUID(), nodeId, randomUUID(), STAMP),
       ).toThrow();
-      expect(runMigrations(db)).toEqual({ applied: [], currentVersion: 14 });
+      expect(runMigrations(db)).toEqual({ applied: [], currentVersion: 15 });
     } finally {
       db.close();
     }

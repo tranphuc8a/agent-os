@@ -53,6 +53,7 @@ const OWN_TABLES = new Set([
   "run_dispatch_gate_history",
   "node_retry_authorizations",
   "node_instructions",
+  "run_abandonments",
 ]);
 /** `active_run_tasks` and `active_run_attempts` are kept by triggers only: no code of the module writes them, and no other module may either. */
 const ORCHESTRATION_TABLES = new Set([...OWN_TABLES, "active_run_tasks", "active_run_attempts"]);
@@ -61,6 +62,8 @@ const STEPS_FILE = path.join(SRC, "application/orchestration/schedulerSteps.ts")
 const PORTS_FILE = path.join(SRC, "application/orchestration/schedulerPorts.ts");
 const CONTROLS_FILE = path.join(SRC, "application/orchestration/runControlCommands.ts");
 const STOP_FILE = path.join(SRC, "application/orchestration/runStop.ts");
+const ABANDON_FILE = path.join(SRC, "application/orchestration/runAbandon.ts");
+const RECOVERY_FILE = path.join(SRC, "application/orchestration/recovery.ts");
 /** The only timers of the module: a sweep and a deferred wake-up, both in the one file that owns the loop. */
 const SCHEDULER_TIMERS = /^(setInterval|setImmediate)$/i;
 const sqlViolations = (source: string, isRepository: boolean): string[] => scanSql(source, isRepository, OWN_TABLES);
@@ -79,7 +82,7 @@ type Policy = {
 
 const S = "src/server";
 const CONTRACTS = "src/shared/contracts/index";
-const READ_ONLY_REPOSITORIES = new Set(["agentRepository", "taskRepository", "projectRepository", "runtimeRepository"].map((name) => `${S}/infrastructure/sqlite/${name}`));
+const READ_ONLY_REPOSITORIES = new Set(["agentRepository", "taskRepository", "projectRepository", "runtimeRepository", "sessionRepository"].map((name) => `${S}/infrastructure/sqlite/${name}`));
 const READ_ONLY_FUNCTION = /^(find|get|list|latest)[A-Z]/;
 const set = (...values: string[]): ReadonlySet<string> => new Set(values);
 
@@ -102,6 +105,7 @@ const POLICIES: Record<Layer, Policy> = {
       `${S}/application/tasks/taskViews`, // MOD-04's own evaluation of a dependency (read)
       `${S}/application/collaboration/ports`, // the RunLookupPort type
       `${S}/application/permissions/ports`, // the RunPolicyPort type
+      `${S}/domain/sessions/lifecycle`, // MOD-05's own rule for a session that may still have a process (read)
       `${S}/infrastructure/sqlite/orchestrationRepository`,
       ...READ_ONLY_REPOSITORIES,
     ),
@@ -333,9 +337,9 @@ describe("the checkers find every rewrite of what they forbid", () => {
     "a write function of another repository": ['import { insertTask } from "../../infrastructure/sqlite/taskRepository.js";'],
     "a save function of another repository": ['import { saveAgent } from "../../infrastructure/sqlite/agentRepository.js";'],
     "a namespace import of another repository": ['import * as tasks from "../../infrastructure/sqlite/taskRepository.js";'],
-    "a re-export of another repository": ['export * from "../../infrastructure/sqlite/sessionRepository.js";'],
+    "a re-export of another repository": ['export * from "../../infrastructure/sqlite/collaborationRepository.js";'],
     "a default import of another repository": ['import repo from "../../infrastructure/sqlite/projectRepository";'],
-    "a repository that is not on the list": ['import { findSession } from "../../infrastructure/sqlite/sessionRepository.js";'],
+    "a repository that is not on the list": ['import { findMessage } from "../../infrastructure/sqlite/collaborationRepository.js";'],
     "the task domain": ['import { x } from "../../domain/tasks/taskRules.js";'],
     "another file of the permission domain": ['import { x } from "../permissions/policy.js";'],
     "the application layer from the domain": ['import { x } from "../../application/commands.js";', "domain"],
@@ -675,6 +679,7 @@ describe("MOD-07 source scan", () => {
   it("writes states only through the two repository transition writers: literals in the run commands, plans of the domain elsewhere", () => {
     const writers = files(SRC).filter((file) => namesAny(read(file), STATE_WRITERS).length > 0);
     expect(writers.map(rel).sort()).toEqual([
+      "src/server/application/orchestration/runAbandon.ts",
       "src/server/application/orchestration/runCommands.ts",
       "src/server/application/orchestration/runControlCommands.ts",
       "src/server/application/orchestration/runStop.ts",
@@ -693,6 +698,11 @@ describe("MOD-07 source scan", () => {
       "appendNodeTransition:cancelled",
       "appendRunTransition:cancelled",
       "appendRunTransition:failed",
+    ]);
+    const abandonStates = writtenStates(read(ABANDON_FILE));
+    expect(abandonStates.map((state) => `${state.call}:${state.to}`).sort()).toEqual([
+      "appendNodeTransition:cancelled",
+      "appendRunTransition:cancelled",
     ]);
     for (const file of [STEPS_FILE, CONTROLS_FILE]) {
       const source = read(file);
@@ -766,13 +776,37 @@ describe("MOD-07 source scan", () => {
     const http = files(path.join(SRC, "http"));
     expect(http.length).toBeGreaterThan(5);
     for (const file of http) {
-      expect(namesAny(read(file), /^(runSchedulerStep|RunScheduler|startForRun|createRunDispatch|SessionDispatchPort|insertAttempt|appendAttemptTransition|appendGateChange)$/), rel(file)).toEqual([]);
+      expect(namedUses(read(file), /^(runSchedulerStep|RunScheduler|startForRun|createRunDispatch|SessionDispatchPort|insertAttempt|appendAttemptTransition|appendGateChange)$/), rel(file)).toEqual([]);
     }
     const commands = files(path.join(SRC, "application/orchestration"));
     for (const file of commands) {
       if (file === STEPS_FILE || file === PORTS_FILE) continue;
-      expect(namesAny(read(file), /^(startForRun|insertAttempt|appendAttemptTransition)$/), rel(file)).toEqual([]);
+      expect(namedUses(read(file), /^(startForRun|insertAttempt)$/), rel(file)).toEqual([]);
+      // Ending an attempt other than by its session's evidence is the abandonment's alone (cancelled, reason abandoned_unverified).
+      if (file !== ABANDON_FILE) expect(namedUses(read(file), /^appendAttemptTransition$/), rel(file)).toEqual([]);
     }
+  });
+
+  it("the abandonment and the startup recovery have one owner each, and the browser reaches neither except through the one command", () => {
+    const callers = (name: RegExp): string[] => files(SRC).filter((file) => namedUses(read(file), name).length > 0).map(rel).sort();
+    expect(callers(/^insertAbandonment$/)).toEqual(["src/server/application/orchestration/runAbandon.ts", "src/server/infrastructure/sqlite/orchestrationRepository.ts"]);
+    expect(callers(/^abandonRun$/)).toEqual(["src/server/application/orchestration/runAbandon.ts"]);
+    expect(callers(/^recoverOnStart$/)).toEqual(["src/server/application/orchestration/module.ts", "src/server/application/orchestration/recovery.ts"]);
+    for (const file of files(path.join(SRC, "http"))) {
+      expect(namedUses(read(file), /^(abandonRun|insertAbandonment|findAbandonment|recoverOnStart|createRunAbandonCommand)$/), rel(file)).toEqual([]);
+    }
+    for (const file of files(path.join(SRC, "application/sessions"))) {
+      expect(namedUses(read(file), /^(abandonRun|insertAbandonment|recoverOnStart|ABANDONED_UNVERIFIED_REASON)$/), rel(file)).toEqual([]);
+    }
+    // The recovery pass never dispatches: its steps run with the hold that closes the dispatch, and it names no dispatch writer.
+    expect(textsOf(parse(read(RECOVERY_FILE)))).toContain("recovery");
+    expect(namedUses(read(RECOVERY_FILE), /^(startForRun|insertAttempt|appendAttemptTransition|appendRunTransition|appendNodeTransition|insertRetryAuthorization)$/)).toEqual([]);
+  });
+
+  it("the ownership scan sees a name built by concatenation, which an identifier scan would miss", () => {
+    const evasive = 'import * as repo from "../../infrastructure/sqlite/orchestrationRepository.js"; export const f = (db: unknown) => repo["insert" + "Abandonment"](db, {});';
+    expect(namesAny(evasive, /^insertAbandonment$/)).toEqual([]);
+    expect(namedUses(evasive, /^insertAbandonment$/)).toEqual(["insertAbandonment"]);
   });
 
   it("the sessions module is the only implementer of the dispatch port and calls nothing of the scheduler", () => {

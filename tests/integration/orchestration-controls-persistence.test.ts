@@ -136,7 +136,7 @@ describe("migration 14 on a database that holds version 13 data", () => {
       const tables = ["runs", "run_nodes", "run_state_history", "run_node_state_history", "run_control_outcomes", "events"];
       const before = tables.map((table) => db.prepare(`SELECT * FROM ${table}`).all());
 
-      expect(runMigrations(db)).toEqual({ applied: [14], currentVersion: 14 });
+      expect(runMigrations(db, MIGRATIONS.slice(0, 14))).toEqual({ applied: [14], currentVersion: 14 });
 
       expect(tables.map((table) => db.prepare(`SELECT * FROM ${table}`).all())).toEqual(before);
       expect(db.prepare("SELECT control_id, operation, requested_by, origin FROM run_controls").all()).toEqual([
@@ -165,7 +165,7 @@ describe("migration 14 on a database that holds version 13 data", () => {
           randomUUID(), runId, event(), randomUUID(), STAMP,
         ),
       ).toThrow(/time-limit control/);
-      expect(runMigrations(db)).toEqual({ applied: [], currentVersion: 14 });
+      expect(runMigrations(db, MIGRATIONS.slice(0, 14))).toEqual({ applied: [], currentVersion: 14 });
     } finally {
       db.close();
     }

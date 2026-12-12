@@ -1048,3 +1048,107 @@ export function insertInstruction(db: Db, instruction: NewInstruction): void {
     instruction.recordedAt,
   );
 }
+
+export type NewAbandonment = {
+  abandonmentId: string;
+  runId: string;
+  /** The stop that had no verdict; absent when the run is abandoned only because of attempts lost on a restart. */
+  controlId?: string;
+  /** Attempts alive (pending or running) that the abandonment cancels. */
+  unresolvedAttempts: number;
+  /** Attempts lost on a restart that it closes with the run (they stay `failed`). */
+  lostAttempts: number;
+  reason?: string;
+  evidence: readonly EvidenceRef[];
+  eventId: string;
+  correlationId: string;
+  abandonedAt: string;
+};
+
+/**
+ * The user's recorded decision to close a run whose stop was never proven; written BEFORE the attempts, nodes and run
+ * are ended, because the database accepts those ends only for a run that has this row (and this row only while
+ * attempts are alive and the stop has gone without a verdict for the whole wait).
+ */
+export function insertAbandonment(db: Db, abandonment: NewAbandonment): void {
+  if (abandonment.evidence.length === 0) throw new TransitionRejectedError("an abandonment needs evidence");
+  db.prepare(
+    `INSERT INTO run_abandonments
+       (abandonment_id, run_id, control_id, requested_by, acknowledged_unverified_stop, unresolved_attempts, lost_attempts, reason, evidence_json, event_id, correlation_id, abandoned_at)
+     VALUES (?, ?, ?, 'user', 1, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    abandonment.abandonmentId,
+    abandonment.runId,
+    abandonment.controlId ?? null,
+    abandonment.unresolvedAttempts,
+    abandonment.lostAttempts,
+    abandonment.reason ?? null,
+    JSON.stringify(abandonment.evidence),
+    abandonment.eventId,
+    abandonment.correlationId,
+    abandonment.abandonedAt,
+  );
+}
+
+export type StoredAbandonment = {
+  abandonmentId: string;
+  runId: string;
+  controlId?: string;
+  unresolvedAttempts: number;
+  lostAttempts: number;
+  abandonedAt: string;
+};
+
+export function findAbandonment(db: Db, runId: string): StoredAbandonment | undefined {
+  const row = db
+    .prepare("SELECT abandonment_id, run_id, control_id, unresolved_attempts, lost_attempts, abandoned_at FROM run_abandonments WHERE run_id = ?")
+    .get(runId) as
+    | { abandonment_id: string; run_id: string; control_id: string | null; unresolved_attempts: number; lost_attempts: number; abandoned_at: string }
+    | undefined;
+  return row === undefined
+    ? undefined
+    : {
+        abandonmentId: row.abandonment_id,
+        runId: row.run_id,
+        ...(row.control_id === null ? {} : { controlId: row.control_id }),
+        unresolvedAttempts: row.unresolved_attempts,
+        lostAttempts: row.lost_attempts,
+        abandonedAt: row.abandoned_at,
+      };
+}
+
+/**
+ * The attempts the user abandoned and the session each ran in: the sessions that may still be alive, because the
+ * abandonment touched none of them. Whether one still lives is MOD-05's to say.
+ */
+export function listAbandonedAttemptSessions(db: Db): { attemptId: string; sessionId: string; runId: string }[] {
+  return (
+    db
+      .prepare(
+        `SELECT a.attempt_id, a.session_id, n.run_id FROM run_abandonments b
+           JOIN run_nodes n ON n.run_id = b.run_id
+           JOIN node_attempts a ON a.node_id = n.node_id
+          WHERE EXISTS (SELECT 1 FROM node_attempt_state_history h WHERE h.attempt_id = a.attempt_id AND h.reason = 'abandoned_unverified')
+          ORDER BY a.seq`,
+      )
+      .all() as { attempt_id: string; session_id: string; run_id: string }[]
+  ).map((row) => ({ attemptId: row.attempt_id, sessionId: row.session_id, runId: row.run_id }));
+}
+
+/** The runs of which the user recorded an abandonment and that held one of these tasks, oldest first. */
+export function listAbandonedRunIdsOfTasks(db: Db, taskIds: readonly string[]): string[] {
+  if (taskIds.length === 0) return [];
+  const marks = taskIds.map(() => "?").join(", ");
+  return (
+    db
+      .prepare(
+        `SELECT DISTINCT b.run_id, b.seq FROM run_abandonments b JOIN run_nodes n ON n.run_id = b.run_id WHERE n.task_id IN (${marks}) ORDER BY b.seq`,
+      )
+      .all(...taskIds) as { run_id: string }[]
+  ).map((row) => row.run_id);
+}
+
+/** Whether a stop (the user's or the time limit's) was ever asked for the run, whatever came of it. */
+export function hasStopControl(db: Db, runId: string): boolean {
+  return db.prepare("SELECT 1 AS found FROM run_controls WHERE run_id = ? AND operation = 'stop' LIMIT 1").get(runId) !== undefined;
+}

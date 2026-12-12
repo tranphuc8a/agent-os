@@ -15,11 +15,18 @@ import {
   type WorkflowDetail,
   type WorkflowVersion,
 } from "../../../shared/contracts/index.js";
+import { abandonableAtMs } from "../../domain/orchestration/controls.js";
+import { abandonBasisOf, tasksWithUnverifiedProcess } from "./abandonFacts.js";
+import { dispatchHoldOf, recoveryOf } from "../../domain/orchestration/recovery.js";
 import { effectiveCause, waitingOnKeys } from "../../domain/orchestration/scheduling.js";
+import { isTerminalRunState } from "../../domain/orchestration/stateMachine.js";
 import type { Db } from "../../infrastructure/sqlite/database.js";
 import {
+  findAbandonment,
+  findLatestControl,
   findRun,
   findRunSnapshot,
+  hasStopControl,
   findWorkflow,
   findWorkflowVersion,
   lifecycleOf,
@@ -230,6 +237,25 @@ export function loadRunDetail(db: Db, runId: string): RunDetail | undefined {
         sessionId: attempt.sessionId,
       })),
   );
+  const latestControl = findLatestControl(db, runId);
+  const nodeAttempts = storedNodes.map((node) => {
+    const latest = attempts.filter((attempt) => attempt.nodeId === node.nodeId).at(-1);
+    return {
+      key: node.nodeKey,
+      retryAuthorized: latest !== undefined && authorizedRetries.has(latest.attemptId),
+      ...(latest === undefined ? {} : { attempt: { state: latest.state, attemptNumber: latest.attemptNumber, ...(latest.reason === undefined ? {} : { reasonCode: latest.reason }) } }),
+    };
+  });
+  const abandonableAt = abandonableAtMs(abandonBasisOf(db, run));
+  const earlier = isTerminalRunState(run.status) ? new Map<string, string>() : tasksWithUnverifiedProcess(db, storedNodes.map((node) => node.taskId), { excludeRunId: runId });
+  const recovery = recoveryOf({
+    earlierProcessUnverified: storedNodes.filter((node) => earlier.has(node.taskId)).map((node) => node.nodeKey),
+    nodes: nodeAttempts,
+    hold: isTerminalRunState(run.status) ? undefined : dispatchHoldOf(latestControl, nodeAttempts),
+    abandoned: findAbandonment(db, runId) !== undefined,
+    hasStop: hasStopControl(db, runId),
+    ...(abandonableAt === undefined ? {} : { abandonableAt: new Date(abandonableAt).toISOString() }),
+  });
   return {
     run: toRun(run),
     snapshot: summaryOf(snapshot),
@@ -238,5 +264,6 @@ export function loadRunDetail(db: Db, runId: string): RunDetail | undefined {
     gate: toGate(gate),
     controls: listControls(db, runId, { limit: RUN_DETAIL_CONTROLS_SHOWN }).map((control) => toControl(control)),
     activeWork,
+    recovery,
   };
 }

@@ -1,4 +1,4 @@
-import { ORCHESTRATION_ERROR_CODES as CODES } from "../../../shared/contracts/index.js";
+import { ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS, ORCHESTRATION_ERROR_CODES as CODES } from "../../../shared/contracts/index.js";
 import type {
   AttemptState,
   DispatchGateState,
@@ -19,7 +19,8 @@ const refuse = (code: string, reason: string): Refusal => ({ ok: false, code, re
 /** What the newest control of a run says; only a control that did not reach a verdict can still be acting. */
 export type OpenControl = { operation: RunControlOperation; origin: RunControlOrigin; outcome: RunControlOutcomeState };
 
-const isUnsettled = (control: OpenControl | undefined): control is OpenControl =>
+/** A control that is asked and has no verdict yet (`pending`, or tried and not verified: `unknown`). */
+export const isUnsettled = (control: Pick<OpenControl, "outcome"> | undefined): boolean =>
   control !== undefined && (control.outcome === "pending" || control.outcome === "unknown");
 
 /** A stop of the run (the user's or the time limit's) is acting: asked, with no verdict yet. */
@@ -36,7 +37,7 @@ export type StopVerdict = { ok: true; redrive: boolean } | Refusal;
 export function checkRunStop(state: RunState, confirmed: boolean, latest: OpenControl | undefined): StopVerdict {
   if (!confirmed) return refuse(CODES.confirmationRequired, "stopping a run needs the user's explicit confirmation");
   if (isTerminalRunState(state)) return refuse(CODES.notStoppable, `a run that is ${state} cannot be stopped`);
-  if (isUnsettled(latest)) {
+  if (latest !== undefined && isUnsettled(latest)) {
     if (latest.operation === "stop") return { ok: true, redrive: true };
     return refuse(CODES.notStoppable, `an earlier ${latest.operation} of this run is still waiting for confirmation`);
   }
@@ -64,12 +65,80 @@ export type StopSettlement =
   /** The gate is closed; attempts live on, the sessions are being stopped. */
   | { kind: "wait"; liveAttempts: number }
   /** The gate could not be read as closed: nothing is claimed. */
-  | { kind: "unverified" };
+  | { kind: "unverified" }
+  /**
+   * Nothing lives on the run side, but an attempt was lost on a restart: its session was only marked ended because the
+   * backend that held it died, so no evidence says its process stopped. The stop stays `unknown` and the run is not ended.
+   */
+  | { kind: "unverified_process"; lostAttempts: number };
 
-/** A stop is confirmed only with the gate observed closed AND every attempt ended; anything else is not a stop yet. */
-export function decideStopSettlement(gate: GateObservation, liveAttempts: number): StopSettlement {
+/**
+ * A stop is confirmed only with the gate observed closed, every attempt ended AND no attempt whose end is only that the
+ * backend restarted; anything else is not a stop yet. The user's way out of the last case is `workflow.run.abandon`.
+ */
+export function decideStopSettlement(gate: GateObservation, liveAttempts: number, lostAttempts = 0): StopSettlement {
   if (gate === "unknown" || gate.state !== "closed") return { kind: "unverified" };
-  return liveAttempts === 0 ? { kind: "confirm" } : { kind: "wait", liveAttempts };
+  if (liveAttempts > 0) return { kind: "wait", liveAttempts };
+  return lostAttempts > 0 ? { kind: "unverified_process", lostAttempts } : { kind: "confirm" };
+}
+
+export type AbandonFacts = {
+  runState: RunState;
+  /** The newest control of the run, with when it was asked. */
+  latest: (OpenControl & { requestedAtMs: number }) | undefined;
+  /** Attempts that are pending or running (no proof of an end). */
+  liveAttempts: number;
+  /** Attempts lost on a restart that nobody accounted for: the latest of their node, `failed` only because the backend restarted. */
+  lostAttempts: number;
+  /** When the latest of those was lost (ms), for `abandonableAt` when no stop is waiting. */
+  lostSinceMs?: number | undefined;
+  nowMs: number;
+};
+
+/**
+ * Whether the user may close a run without proof that its process stopped. Two situations, nothing else:
+ * - a stop (the user's or the time limit's) is the newest control and has had no verdict for the whole wait, while an
+ *   attempt is alive or lost on a restart (the stop cannot be proven, and will not be on its own);
+ * - no stop is waiting, nothing is alive, and an attempt is lost on a restart: its process may still run and nothing else
+ *   will ever settle it (`workflow.run.cancel` refuses, a retry may not be allowed).
+ * A live attempt with no stop asked is refused: stop the run first, which is what proves (or fails to prove) that it ended.
+ */
+export function abandonAvailability(facts: AbandonFacts): ControlVerdict {
+  if (isTerminalRunState(facts.runState)) return refuse(CODES.notAbandonable, `a run that is ${facts.runState} cannot be abandoned`);
+  const stop = isStopUnsettled(facts.latest) ? facts.latest : undefined;
+  if (stop !== undefined) {
+    const waited = facts.nowMs - stop.requestedAtMs;
+    if (waited < ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS) {
+      return refuse(
+        CODES.notAbandonable,
+        `the stop has waited ${Math.max(0, Math.floor(waited / 1000))} s of the ${ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS / 1000} s that must pass before a run can be abandoned`,
+      );
+    }
+    if (facts.liveAttempts + facts.lostAttempts === 0) {
+      return refuse(CODES.notAbandonable, "no attempt of the run is alive or lost: the stop settles without being abandoned");
+    }
+    return { ok: true };
+  }
+  if (facts.liveAttempts > 0) return refuse(CODES.notAbandonable, "an attempt of the run is alive: stop the run first, and abandon it only if that stop is never verified");
+  if (facts.lostAttempts === 0) return refuse(CODES.notAbandonable, "only a run whose stop has no verdict, or that has an attempt lost on a restart, can be abandoned");
+  return { ok: true };
+}
+
+/** The moment (ms) from which the run can be abandoned, or `undefined` when it cannot be, whatever the time. */
+export function abandonableAtMs(facts: Omit<AbandonFacts, "nowMs">): number | undefined {
+  if (isTerminalRunState(facts.runState)) return undefined;
+  if (isStopUnsettled(facts.latest) && facts.latest !== undefined) {
+    return facts.liveAttempts + facts.lostAttempts === 0 ? undefined : facts.latest.requestedAtMs + ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS;
+  }
+  return facts.liveAttempts === 0 && facts.lostAttempts > 0 ? (facts.lostSinceMs ?? 0) : undefined;
+}
+
+/** `workflow.run.abandon`: the user must confirm AND acknowledge that nothing proves the process stopped. */
+export function checkAbandon(facts: AbandonFacts, confirmed: boolean, acknowledgedUnverifiedStop: boolean): ControlVerdict {
+  if (!confirmed || !acknowledgedUnverifiedStop) {
+    return refuse(CODES.confirmationRequired, "abandoning a run needs the user's confirmation and the acknowledgement that its process is not proven stopped");
+  }
+  return abandonAvailability(facts);
 }
 
 export type RetryFacts = {

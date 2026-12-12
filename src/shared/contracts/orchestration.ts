@@ -17,6 +17,7 @@ export const WORKFLOW_RUN_CANCEL = "workflow.run.cancel";
 export const WORKFLOW_RUN_PAUSE = "workflow.run.pause";
 export const WORKFLOW_RUN_RESUME = "workflow.run.resume";
 export const WORKFLOW_RUN_STOP = "workflow.run.stop";
+export const WORKFLOW_RUN_ABANDON = "workflow.run.abandon";
 export const WORKFLOW_NODE_RETRY = "workflow.node.retry";
 export const WORKFLOW_NODE_INSTRUCT = "workflow.node.instruct";
 /** Name of the read-only plan computation (`POST WORKFLOW_PLAN_PATH`); it is not a command and stores nothing. */
@@ -71,6 +72,20 @@ export const ORCHESTRATION_RETRY_BACKOFF_MAX_MS = 600_000;
  */
 export const ORCHESTRATION_STOP_RETRY_BACKOFF_BASE_MS = 5_000;
 export const ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS = 60_000;
+/**
+ * How long a stop must have gone without a verdict before the user may abandon the run without proof that its process
+ * stopped (`workflow.run.abandon`). Twice the longest wait between the scheduler's own tries to stop the sessions, so the
+ * automatic tries have had every chance before the user is asked to take the responsibility.
+ */
+export const ORCHESTRATION_ABANDON_MIN_UNSETTLED_MS = 2 * ORCHESTRATION_STOP_RETRY_BACKOFF_MAX_MS;
+/**
+ * After an abandonment the scheduler keeps asking the sessions the abandoned attempts ran in to stop (best effort, nothing
+ * is recorded on the run): this many tries that were not confirmed, per session and per process, then it stops asking.
+ * A start that had not concluded is waited for, not counted.
+ */
+export const ORCHESTRATION_ABANDONED_STOP_MAX_TRIES = 5;
+/** Attempt `reason` of an attempt the user abandoned: the attempt is `cancelled` but nothing proved its process ended. */
+export const ABANDONED_UNVERIFIED_REASON = "abandoned_unverified";
 /** Controls shown inline in a run's detail (newest first); `GET /api/runs/:id/controls` pages through all of them. */
 export const RUN_DETAIL_CONTROLS_SHOWN = 20;
 
@@ -145,6 +160,8 @@ export const ORCHESTRATION_EVENT_TYPES = {
   runGateChanged: "RunDispatchGateChanged",
   nodeRetryAuthorized: "NodeRetryAuthorized",
   nodeInstructionRecorded: "NodeInstructionRecorded",
+  runAbandoned: "RunAbandoned",
+  runRecoveryObserved: "RunRecoveryObserved",
 } as const;
 
 export const ORCHESTRATION_ERROR_CODES = {
@@ -174,6 +191,9 @@ export const ORCHESTRATION_ERROR_CODES = {
   retryLimitReached: "NODE_RETRY_LIMIT_REACHED",
   instructionNotAccepted: "NODE_INSTRUCTION_NOT_ACCEPTED",
   capabilityUnverified: "CAPABILITY_UNVERIFIED",
+  notAbandonable: "RUN_NOT_ABANDONABLE",
+  /** `workflow.run.cancel` of a run with an attempt lost on a restart: its process may still run, only `abandon` closes it. */
+  hasUnverifiedProcess: "RUN_HAS_UNVERIFIED_PROCESS",
 } as const;
 export type OrchestrationErrorCode = (typeof ORCHESTRATION_ERROR_CODES)[keyof typeof ORCHESTRATION_ERROR_CODES];
 
@@ -382,6 +402,20 @@ export const stopRunInputSchema = z.strictObject({ runId: runIdSchema, confirmed
 export type StopRunInput = z.infer<typeof stopRunInputSchema>;
 
 /**
+ * `workflow.run.abandon`: the way out of a run whose process nothing proves ended: a stop that never got proof, or an
+ * attempt lost on a restart. The user must say twice
+ * that they understand: `confirmed` and `acknowledgeUnverifiedStop`, both literally `true`. Only the run and an optional
+ * reason come from the browser; the evidence, the states and the time are the server's.
+ */
+export const abandonRunInputSchema = z.strictObject({
+  runId: runIdSchema,
+  confirmed: z.boolean(),
+  acknowledgeUnverifiedStop: z.boolean(),
+  reason: controlReasonSchema.optional(),
+});
+export type AbandonRunInput = z.infer<typeof abandonRunInputSchema>;
+
+/**
  * `workflow.node.retry` (WO-010): the user confirms one more attempt of a node whose latest attempt failed or was
  * cancelled, within the run's confirmed `retryPolicy`. The attempt itself is dispatched by the scheduler.
  */
@@ -433,6 +467,8 @@ export const PLAN_RISK_CODES = [
   "node_blocked_by_prerequisite",
   "node_waits_for_prerequisite",
   "runtime_not_ready",
+  /** An earlier run of the task was abandoned and a process of it was never proven stopped (a risk, never a blocker). */
+  "task_process_unverified",
 ] as const;
 export const planRiskCodeSchema = z.enum(PLAN_RISK_CODES);
 
@@ -665,6 +701,7 @@ export const NODE_CAUSE_KINDS = [
   "attempt_cancelled",
   "session_waiting_input",
   "session_stopped_by_user",
+  "session_lost_on_restart",
   "awaiting_acceptance_evidence",
   "not_needed",
   "bridge",
@@ -688,6 +725,7 @@ export const RUN_CAUSE_KINDS = [
   "completed_required_nodes",
   "stopped_by_user",
   "time_limit",
+  "abandoned_unverified",
 ] as const;
 export const runCauseSchema = z.strictObject({
   kind: z.enum(RUN_CAUSE_KINDS),
@@ -805,6 +843,41 @@ export const runActiveWorkSchema = z.object({
 });
 export type RunActiveWork = z.infer<typeof runActiveWorkSchema>;
 
+/**
+ * Why a run needs the user's attention after a restart or a stop that was never proven: stable codes with a text label
+ * each (the interface shows the label, never a pid, a path or output).
+ */
+export const RUN_RECOVERY_REASONS = [
+  "session_lost_on_restart",
+  "control_unsettled",
+  "stop_unverified",
+  "abandoned_unverified",
+  "earlier_process_unverified",
+] as const;
+export const runRecoveryReasonSchema = z.enum(RUN_RECOVERY_REASONS);
+export type RunRecoveryReason = z.infer<typeof runRecoveryReasonSchema>;
+
+export const runRecoverySchema = z.object({
+  reasons: z.array(z.object({ code: runRecoveryReasonSchema, label: z.string() })),
+  /** Attempts whose session MOD-05 could no longer verify after the backend restarted (the process may still run). */
+  lostOnRestart: z.array(z.object({ nodeKey: nodeKeySchema, attemptNumber: z.number().int().min(1) })),
+  /** The scheduler dispatches nothing new for this run on its own (an unsettled control, or an attempt lost on restart). */
+  dispatchHeld: z.boolean(),
+  /** The user closed the run knowing nothing proved its process stopped (`workflow.run.abandon`). */
+  abandoned: z.boolean(),
+  /** Nodes whose task had an earlier run abandoned with a process never proven stopped: that process may still touch the task's work. */
+  earlierProcessUnverified: z.array(nodeKeySchema),
+  /** Nothing proves that the process of the run's work stopped: abandoned, or stopped after the process was lost. */
+  processStopUnverified: z.boolean(),
+  /**
+   * When `workflow.run.abandon` becomes available: a stop has no verdict and an attempt is alive or lost on a restart (the
+   * wait the server enforces ends at this time), or an attempt is lost on a restart and no stop is waiting (available since
+   * it was lost). Absent when the run cannot be abandoned (the server decides at the command).
+   */
+  abandonableAt: z.iso.datetime().optional(),
+});
+export type RunRecovery = z.infer<typeof runRecoverySchema>;
+
 export const runDetailSchema = z.object({
   run: runSchema,
   snapshot: runSnapshotSummarySchema,
@@ -814,12 +887,26 @@ export const runDetailSchema = z.object({
   /** The latest controls, newest first (see RUN_DETAIL_CONTROLS_SHOWN); the rest is paged at `/controls`. */
   controls: z.array(runControlSchema),
   activeWork: z.array(runActiveWorkSchema),
+  recovery: runRecoverySchema,
 });
 export type RunDetail = z.infer<typeof runDetailSchema>;
 
 /** What `workflow.run.pause` / `workflow.run.resume` answer. */
 export const runControlResultSchema = z.object({ control: runControlSchema, run: runSchema, gate: runGateSchema });
 export type RunControlResult = z.infer<typeof runControlResultSchema>;
+
+/** What `workflow.run.abandon` answers: the run is `cancelled` with the cause `abandoned_unverified`, flagged as not proven stopped. */
+export const abandonOutcomeSchema = z.object({
+  run: runSchema,
+  abandonmentId: z.uuid(),
+  abandonedAttempts: z.array(z.object({ nodeKey: nodeKeySchema, attemptId: z.uuid(), attemptNumber: z.number().int().min(1) })),
+  /** Attempts lost on a restart that the abandonment closed with the run (they stay `failed`: nothing proved their end). */
+  lostAttempts: z.array(z.object({ nodeKey: nodeKeySchema, attemptNumber: z.number().int().min(1) })),
+  processStopUnverified: z.literal(true),
+  abandonedAt: z.iso.datetime(),
+  evidence: z.array(evidenceRefSchema).min(1),
+});
+export type AbandonOutcome = z.infer<typeof abandonOutcomeSchema>;
 
 /** What `workflow.node.retry` answers: the retry is authorized; the scheduler creates the linked attempt. */
 export const retryOutcomeSchema = z.object({

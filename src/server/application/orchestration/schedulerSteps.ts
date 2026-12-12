@@ -7,6 +7,7 @@ import {
   type RunCause,
   type RunState,
 } from "../../../shared/contracts/index.js";
+import type { DispatchHold } from "../../domain/orchestration/recovery.js";
 import { planNext, describeCause, nodeStepsTo, runStepsTo, sameNodeCause, type NodeStep, type Plan } from "../../domain/orchestration/scheduling.js";
 import { verifyCompletion, verifyNodeCompletion, type VerifiedNodeCompletion } from "../../domain/orchestration/stateMachine.js";
 import type { Db } from "../../infrastructure/sqlite/database.js";
@@ -344,9 +345,10 @@ export function runSchedulerStep(
   runId: string,
   skip: ReadonlySet<string>,
   clock: () => number,
+  hold?: DispatchHold,
 ): StepResult {
   return withTransaction(uow, (tx): StepResult => {
-    const loaded = loadRunFacts(tx.db, ports, runId);
+    const loaded = loadRunFacts(tx.db, ports, runId, hold);
     if (loaded === undefined) return { kind: "idle" };
     const plan = planNext(loaded.facts, skip);
     if (plan.kind === "none") return { kind: "idle" };

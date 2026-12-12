@@ -34,6 +34,14 @@ function probeSymlinks(): boolean {
 export const symlinksSupported: boolean = probeSymlinks();
 
 export const isWindows = process.platform === "win32";
+
+/**
+ * Whether serialized JSON text mentions `root` in any form it can take: as is, with its backslashes escaped the way
+ * `JSON.stringify` writes them (the only form on Windows), or with forward slashes. A `not.toContain(root)` on JSON is
+ * vacuous on Windows; assert `mentionsPath(text, root)` is false instead.
+ */
+export const mentionsPath = (text: string, root: string): boolean =>
+  [root, JSON.stringify(root).slice(1, -1), root.replaceAll("\\", "/")].some((form) => form.length > 0 && text.includes(form));
 export const isPosixRoot = !isWindows && typeof process.getuid === "function" && process.getuid() === 0;
 
 type FakeNode = { type: "dir" } | { type: "file" } | { type: "link"; target: string };

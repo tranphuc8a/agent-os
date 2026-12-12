@@ -25,6 +25,8 @@ export type TaskFact = {
   contentHash: string;
   /** The run that holds the task and has not ended, if any: a task is in at most one such run. */
   activeRunId?: string;
+  /** An earlier run of the task was abandoned and a process of it was never proven stopped (the run that was). */
+  unverifiedProcessRunId?: string;
   ownerAgentId?: string;
   contributorAgentIds: readonly string[];
   reviewerAgentIds: readonly string[];
@@ -134,6 +136,14 @@ export function buildPlanBody(facts: PlanFacts): PlanBody {
       blockers.push({ code: "task_in_active_run", nodeKey: node.key, entityId: node.taskId, message: `Node "${node.key}": the task already belongs to a run that has not ended` });
       reasons.push("the task belongs to a run that has not ended");
       blocked = true;
+    }
+    if (task?.unverifiedProcessRunId !== undefined) {
+      risks.push({
+        code: "task_process_unverified",
+        nodeKey: node.key,
+        entityId: node.taskId,
+        message: `Node "${node.key}": an earlier run of this task was abandoned and a process of it was never proven stopped; it may still be working on the same files`,
+      });
     }
     const agent = facts.agents.get(node.agentId);
     if (agent === undefined) {

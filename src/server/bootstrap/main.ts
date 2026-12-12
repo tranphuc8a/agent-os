@@ -2,6 +2,7 @@ import { describeSchedulerError } from "../application/orchestration/index.js";
 import { buildApp } from "../http/app.js";
 import { loadConfig } from "./config.js";
 import { createContainer, type Container } from "./container.js";
+import { acquireInstance, StartupRefusedError } from "./instanceGuard.js";
 
 /**
  * Total time a shutdown may take before the process exits anyway: the supervisor waits up to 5 s for its
@@ -10,9 +11,18 @@ import { createContainer, type Container } from "./container.js";
  */
 const SHUTDOWN_DEADLINE_MS = 8000;
 
-// Startup order: config -> open DB -> migrations -> (recovery, later) -> build app -> listen.
+// Startup order: config -> take the data directory and check the port (a second backend stops here, before anything
+// is read or written) -> open DB -> migrations -> session and orchestration recovery -> build app -> listen.
 const config = loadConfig(process.env);
 const { host, port } = config;
+
+let instance: Awaited<ReturnType<typeof acquireInstance>>;
+try {
+  instance = await acquireInstance(config);
+} catch (error) {
+  console.error(error instanceof StartupRefusedError ? `agent-os: ${error.message}` : `agent-os: cannot start: ${String(error)}`);
+  process.exit(1);
+}
 
 // The logger belongs to the app, which is built after the container; bind it late.
 let logListenerError: (error: unknown) => void = (error) => {
@@ -32,6 +42,7 @@ try {
   });
 } catch (error) {
   console.error(`agent-os: cannot initialize database at ${config.dbPath}: ${String(error)}`);
+  instance.release();
   process.exit(1);
 }
 
@@ -48,6 +59,10 @@ app.log.info({ dataDir: config.dataDir, schemaVersion: container.schemaVersion }
 app.log.info(container.projectRevalidation, "project workspaces revalidated");
 app.log.info({ runtimesNeedingReprobe: container.runtimesNeedingReprobe }, "runtimes are checked only on request");
 app.log.info({ sessionsFailedAfterRestart: container.sessions.recoveredSessions }, "unsettled sessions settled");
+app.log.info({ ...container.orchestration.recovery }, "orchestration recovery after start");
+if (container.orchestration.recovery?.complete === false) {
+  app.log.error("orchestration recovery could not read the stored runs: the scheduler stays off (nothing is dispatched) until the next start");
+}
 
 let closing = false;
 function shutdown(): void {
@@ -61,6 +76,7 @@ function shutdown(): void {
       if (result.status === "rejected") app.log.error(result.reason, "error during shutdown");
     }
     container.close();
+    instance.release();
     process.exit(results.every((result) => result.status === "fulfilled") ? 0 : 1);
   });
 }
@@ -75,5 +91,6 @@ try {
   const reason = code === "EADDRINUSE" ? `port ${port} is already in use` : String(error);
   console.error(`agent-os: cannot listen on ${host}:${port}: ${reason}`);
   container.close();
+  instance.release();
   process.exit(1);
 }

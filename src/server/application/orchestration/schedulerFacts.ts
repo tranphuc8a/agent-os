@@ -1,5 +1,6 @@
 import type { NodeCause, RunSnapshot } from "../../../shared/contracts/index.js";
 import { isStopUnsettled } from "../../domain/orchestration/controls.js";
+import { dispatchHoldOf, type DispatchHold } from "../../domain/orchestration/recovery.js";
 import type { AttemptFacts, NodeFacts, RunFacts } from "../../domain/orchestration/scheduling.js";
 import type { Db } from "../../infrastructure/sqlite/database.js";
 import {
@@ -45,7 +46,7 @@ const approvalIdOf = (cause: NodeCause | undefined): string | undefined =>
  * Everything the planner needs about one run, read from stored state through the ports; nothing is cached, so a
  * caller that reads it inside a transaction plans on exactly what that transaction will write against.
  */
-export function loadRunFacts(db: Db, ports: SchedulerPorts, runId: string): LoadedRun | undefined {
+export function loadRunFacts(db: Db, ports: SchedulerPorts, runId: string, holdOverride?: DispatchHold): LoadedRun | undefined {
   const run = findRun(db, runId);
   if (run === undefined) return undefined;
   const snapshot = loadRunSnapshot(db, run.snapshotId);
@@ -78,6 +79,8 @@ export function loadRunFacts(db: Db, ports: SchedulerPorts, runId: string): Load
     };
   });
   const gate = readGate(db, runId);
+  const latestControl = findLatestControl(db, runId);
+  const hold = holdOverride ?? dispatchHoldOf(latestControl, nodes);
   return {
     run,
     snapshot,
@@ -88,7 +91,8 @@ export function loadRunFacts(db: Db, ports: SchedulerPorts, runId: string): Load
       gate: gate.state,
       concurrencyLimit: run.concurrencyLimit,
       activeAttempts: countActiveAttempts(db, runId),
-      ending: isStopUnsettled(findLatestControl(db, runId)),
+      ending: isStopUnsettled(latestControl),
+      ...(hold === undefined ? {} : { hold }),
       nodes,
     },
   };
