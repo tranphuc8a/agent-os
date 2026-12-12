@@ -250,6 +250,12 @@ describe("workflow.run.abandon rules", () => {
     }
   });
 
+  it("refuses a run with nothing alive and nothing lost whatever the newest control is: there is nothing to abandon", () => {
+    for (const latest of [undefined, { operation: "pause" as const, origin: "user" as const, outcome: "unknown" as const, requestedAtMs: T0 }]) {
+      expect(abandonAvailability(facts({ liveAttempts: 0, lostAttempts: 0, latest })), String(latest?.operation)).toMatchObject({ ok: false, code: ORCHESTRATION_ERROR_CODES.notAbandonable });
+    }
+  });
+
   it("refuses a live attempt with no stop waiting, even beside a lost one: stop the run first", () => {
     expect(abandonAvailability(facts({ liveAttempts: 1, lostAttempts: 1, latest: undefined }))).toMatchObject({ ok: false, code: ORCHESTRATION_ERROR_CODES.notAbandonable });
     expect(abandonAvailability(facts({ liveAttempts: 1, lostAttempts: 0, latest: undefined }))).toMatchObject({ ok: false });

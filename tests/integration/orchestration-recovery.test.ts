@@ -153,6 +153,24 @@ describe("a restart while an attempt ran (the backend lost its session)", () => 
   });
 });
 
+describe("an attempt lost on a restart that the user retried", () => {
+  it("no longer counts as unaccounted for: the new attempt is the node's latest, so a stop of the run confirms from the new session's evidence", async () => {
+    env = await setupScheduler({ ...PERSISTENT });
+    const runId = await runningBuild({ concurrencyLimit: 1, retryPolicy: { maxRetriesPerNode: 1 } });
+    env = await restartScheduler(env);
+    await until(env, runId, (r) => nodeState(r, "build").attempts[0]?.state === "failed", "lost");
+    expect((await retryOf(env, runId, "build")).status).toBe(200);
+    markRuntimeReady(env);
+    await until(env, runId, (r) => nodeState(r, "build").attempts.length === 2 && nodeState(r, "build").state === "running", "the retry runs");
+    expect((await readRun(env, runId)).recovery.lostOnRestart).toEqual([]);
+    const stopped = controlData((await stopOf(env, runId)).body);
+    expect(stopped.control.operation).toBe("stop");
+    const read = await until(env, runId, (r) => r.run.status === "cancelled", "the stop is confirmed");
+    expect(read.controls[0]).toMatchObject({ operation: "stop", outcome: "confirmed" });
+    expect(read.history.at(-1)?.cause).toEqual({ kind: "stopped_by_user" });
+  });
+});
+
 describe("a task whose run was abandoned after its attempt was lost on a restart", () => {
   it("carries the risk into the plan of a later run for good (nothing can prove that process stopped), without blocking it", async () => {
     env = await setupScheduler({ ...PERSISTENT });
