@@ -1,0 +1,88 @@
+<h2>Kanban hai tầng: bố cục nào hợp bạn?</h2>
+<p class="subtitle">Tầng 1 là việc của bạn (dự án, story, task). Tầng 2 là job của agent trong một session. Ví dụ dùng task "Giải giả thuyết Riemann".</p>
+
+<style>
+  .kb { display:flex; gap:6px; font-size:11px; }
+  .col { flex:1; background:rgba(127,127,127,.12); border-radius:6px; padding:6px; min-width:0; }
+  .col h5 { margin:0 0 6px; font-size:10px; text-transform:uppercase; opacity:.7; }
+  .tk { background:rgba(127,127,127,.22); border-radius:5px; padding:5px 6px; margin-bottom:5px; }
+  .tk.ag { border-left:3px solid #4c8bf5; }
+  .tk.me { border-left:3px solid #e0a030; }
+  .tk.run { border-left:3px solid #2fb26a; }
+  .tk.err { border-left:3px solid #d9534f; }
+  .tag { font-size:9px; opacity:.7; display:block; }
+  .lane { background:rgba(127,127,127,.08); border-radius:6px; padding:6px; margin-bottom:6px; }
+  .lane > b { font-size:11px; display:block; margin-bottom:5px; }
+  .tabs { display:flex; gap:4px; margin-bottom:6px; font-size:11px; }
+  .tabs span { padding:3px 8px; border-radius:4px; background:rgba(127,127,127,.18); }
+  .tabs span.on { background:#4c8bf5; color:#fff; }
+  .side { display:flex; gap:6px; font-size:11px; }
+  .side .l { width:34%; } .side .r { flex:1; }
+  .dag { display:flex; align-items:center; gap:4px; font-size:10px; margin-top:4px; flex-wrap:wrap; }
+  .nd { padding:3px 6px; border-radius:10px; background:rgba(76,139,245,.25); }
+  .nd.ok { background:rgba(47,178,106,.3); } .nd.wait { background:rgba(127,127,127,.25); }
+</style>
+
+<div class="cards">
+
+  <div class="card" data-choice="a" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="tabs"><span class="on">Việc của tôi</span><span>Job của agent</span></div>
+      <div class="kb">
+        <div class="col"><h5>Backlog</h5><div class="tk me">Chứng minh Riemann<span class="tag">Story</span></div></div>
+        <div class="col"><h5>Đang làm</h5><div class="tk me">Khảo sát tài liệu<span class="tag">Task</span></div></div>
+        <div class="col"><h5>Xong</h5><div class="tk me">Chọn hướng tiếp cận<span class="tag">Task</span></div></div>
+      </div>
+      <p style="font-size:10px;opacity:.7;margin:6px 0 0">Bấm tab sang board thứ hai để xem job của agent.</p>
+    </div>
+    <div class="card-body">
+      <h3>A. Hai board riêng, đổi tab</h3>
+      <p>Đơn giản, mỗi board gọn. Nhưng phải chuyển tab liên tục để biết task của bạn đang được agent làm tới đâu.</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="b" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="lane"><b>Story: Chứng minh Riemann</b>
+        <div class="kb">
+          <div class="col"><h5>Chờ</h5><div class="tk ag">Đọc bài báo<span class="tag">Agent: Researcher</span></div></div>
+          <div class="col"><h5>Đang chạy</h5><div class="tk run">Thử hướng zeta<span class="tag">Agent: Mathematician</span></div></div>
+          <div class="col"><h5>Kiểm chứng</h5><div class="tk err">Lean check lỗi<span class="tag">Agent: Verifier</span></div></div>
+          <div class="col"><h5>Xong</h5><div class="tk ag">Tóm tắt hướng cũ<span class="tag">Agent: Writer</span></div></div>
+        </div>
+      </div>
+      <div class="lane"><b>Story: Viết báo cáo tổng quan</b><div class="kb"><div class="col"><div class="tk me">...</div></div></div></div>
+    </div>
+    <div class="card-body">
+      <h3>B. Một board, mỗi story một làn</h3>
+      <p>Thấy toàn cảnh trên một màn hình, thẻ của agent lồng ngay dưới story. Dễ rối khi story có nhiều job.</p>
+    </div>
+  </div>
+
+  <div class="card" data-choice="c" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="side">
+        <div class="l">
+          <div class="tk me">Chứng minh Riemann<span class="tag">Story · đang chạy · 3/7 job</span></div>
+          <div class="tk me">Viết báo cáo<span class="tag">Story · chờ</span></div>
+          <div class="tk me">Dọn cấu hình agent<span class="tag">Task</span></div>
+        </div>
+        <div class="r">
+          <div class="kb">
+            <div class="col"><h5>Chờ</h5><div class="tk ag">Đọc bài báo</div></div>
+            <div class="col"><h5>Chạy</h5><div class="tk run">Thử hướng zeta</div></div>
+            <div class="col"><h5>Xong</h5><div class="tk ag">Tóm tắt</div></div>
+          </div>
+          <div class="dag"><span class="nd ok">Director</span>→<span class="nd">Researcher</span>→<span class="nd">Mathematician</span>→<span class="nd wait">Verifier</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      <h3>C. Trái: việc của bạn. Phải: kanban và DAG của story đang chọn</h3>
+      <p>Chọn một story ở trái thì bên phải hiện kanban job của agent và DAG của đúng story đó. Gọn, ít chuyển trang. Cần màn hình đủ rộng.</p>
+    </div>
+  </div>
+
+</div>
+
+<p class="subtitle" style="margin-top:12px">Tôi nghiêng về C vì nó khớp luồng "chọn việc → xem đội agent → can thiệp". Bạn thấy sao? Bấm chọn một thẻ, và nói thêm trong terminal nếu có chỗ muốn khác.</p>

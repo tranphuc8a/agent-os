@@ -1,0 +1,68 @@
+<h2>Canvas đội agent: chỉnh sửa một agent theo cách nào?</h2>
+<p class="subtitle">Canvas hiển thị cả đội. Khi bạn muốn xem hoặc sửa vai trò, model, system prompt, vào/ra, chat riêng của một agent thì bạn làm ở đâu?</p>
+
+<style>
+  .cv { position:relative; height:250px; background:rgba(127,127,127,.08); border-radius:8px; overflow:hidden; font-size:11px; }
+  .n { position:absolute; width:118px; padding:6px 8px; border-radius:8px; background:rgba(127,127,127,.25); border:1px solid rgba(127,127,127,.4); }
+  .n b { display:block; font-size:11px; } .n i { font-style:normal; font-size:9px; opacity:.75; display:block; }
+  .n .bar { height:4px; border-radius:2px; background:rgba(127,127,127,.35); margin-top:5px; } .n .bar u { display:block; height:4px; border-radius:2px; background:#2fb26a; text-decoration:none; }
+  .n.run { border-color:#2fb26a; } .n.err { border-color:#d9534f; } .n.sel { outline:2px solid #4c8bf5; }
+  .n.dir { background:rgba(224,160,48,.28); border-color:#e0a030; }
+  .ln { position:absolute; height:2px; background:rgba(127,127,127,.55); transform-origin:0 0; }
+  .ln.loop { background:repeating-linear-gradient(90deg,rgba(127,127,127,.7) 0 5px,transparent 5px 9px); }
+  .insp { position:absolute; top:0; right:0; bottom:0; width:42%; background:rgba(40,40,50,.92); color:#eee; padding:8px; border-left:1px solid rgba(255,255,255,.15); }
+  .insp .tb { display:flex; gap:3px; margin-bottom:6px; font-size:9px; flex-wrap:wrap; }
+  .insp .tb span { padding:2px 6px; border-radius:4px; background:rgba(255,255,255,.12); } .insp .tb span.on { background:#4c8bf5; }
+  .insp .f { background:rgba(255,255,255,.08); border-radius:4px; padding:4px 6px; margin-bottom:4px; font-size:10px; }
+  .exp { position:absolute; left:150px; top:60px; width:230px; background:rgba(40,40,50,.95); color:#eee; border:2px solid #4c8bf5; border-radius:8px; padding:8px; z-index:3; font-size:10px; }
+  .exp .f { background:rgba(255,255,255,.08); border-radius:4px; padding:4px 6px; margin-bottom:4px; }
+  .legend { font-size:10px; opacity:.8; margin-top:6px; }
+</style>
+
+<div class="split">
+
+  <div class="mockup" data-choice="a" onclick="toggleSelect(this)" style="cursor:pointer">
+    <div class="mockup-header">A. Ngăn chi tiết bên phải (inspector)</div>
+    <div class="mockup-body">
+      <div class="cv">
+        <div class="n dir" style="left:10px;top:90px"><b>Director</b><i>claude · điều phối</i><div class="bar"><u style="width:100%"></u></div></div>
+        <div class="n run" style="left:150px;top:30px"><b>Researcher</b><i>gemini · đọc tài liệu</i><div class="bar"><u style="width:60%"></u></div></div>
+        <div class="n run sel" style="left:150px;top:150px"><b>Mathematician</b><i>claude · suy luận</i><div class="bar"><u style="width:35%"></u></div></div>
+        <div class="ln" style="left:128px;top:104px;width:30px;transform:rotate(-38deg)"></div>
+        <div class="ln" style="left:128px;top:118px;width:30px;transform:rotate(38deg)"></div>
+        <div class="insp">
+          <b style="font-size:11px">Mathematician</b>
+          <div class="tb"><span class="on">Vai trò</span><span>Prompt</span><span>Vào/Ra</span><span>Chat</span><span>Log</span></div>
+          <div class="f">Động cơ: cli:claude</div>
+          <div class="f">Trạng thái: đang chạy · 35%</div>
+          <div class="f">Token: 18k · Công cụ: bash, web</div>
+        </div>
+      </div>
+      <div class="legend">Canvas luôn nhìn thấy toàn đội, chi tiết nằm cố định ở bên phải. Giống Figma hoặc n8n.</div>
+    </div>
+  </div>
+
+  <div class="mockup" data-choice="b" onclick="toggleSelect(this)" style="cursor:pointer">
+    <div class="mockup-header">B. Node mở rộng ngay trên canvas</div>
+    <div class="mockup-body">
+      <div class="cv">
+        <div class="n dir" style="left:10px;top:90px"><b>Director</b><i>claude · điều phối</i><div class="bar"><u style="width:100%"></u></div></div>
+        <div class="n run" style="left:150px;top:10px"><b>Researcher</b><i>gemini · đọc tài liệu</i><div class="bar"><u style="width:60%"></u></div></div>
+        <div class="n" style="left:420px;top:150px"><b>Verifier</b><i>opencode · kiểm chứng</i></div>
+        <div class="exp">
+          <b style="font-size:11px">Mathematician · cli:claude</b>
+          <div class="f">System prompt: Bạn là nhà toán học giải tích số...</div>
+          <div class="f">Vào: bài báo từ Researcher · Ra: chứng minh nháp</div>
+          <div class="f">Chat với agent này ▸ [ nhập tin nhắn ]</div>
+        </div>
+      </div>
+      <div class="legend">Sửa ngay tại chỗ, không rời mắt khỏi đồ thị. Nhưng node phình ra che các node khác khi đội đông.</div>
+    </div>
+  </div>
+
+</div>
+
+<div class="section" style="margin-top:10px">
+  <h3>Loại cạnh trên canvas (đề xuất)</h3>
+  <p class="subtitle">─ bàn giao kết quả · ⇉ chạy song song và gộp lại · ┄ vòng phản biện (có giới hạn lượt, ví dụ tối đa 3) · ◆ cổng chờ bạn duyệt</p>
+</div>
